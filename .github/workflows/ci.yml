@@ -76,8 +76,10 @@ jobs:
 
       - name: Build and test (Make)
         if: matrix.build == 'make'
-        # The Makefile bakes the standard into CXX ("g++ -std=c++17"), so an
-        # override must carry the flag or the standard is silently dropped.
+        # The Makefile gives the standard itself (STD, the last compile flag of
+        # every line) and takes CXX from the environment, so plain `make` would
+        # do. The flag stays here as it was written when the standard was part of
+        # CXX; given twice, it is the same standard.
         run: |
           make CXX="$CXX -std=c++17"
           make test CXX="$CXX -std=c++17"
