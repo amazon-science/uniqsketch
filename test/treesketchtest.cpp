@@ -13,6 +13,7 @@
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
@@ -2855,6 +2856,143 @@ void testCarrierListOrder() {
     std::cerr << "PASSED: Test carrier lists are in leaf order, not in the order the scans end\n";
 }
 
+// --cluster --exact (clusterReferencesExact, which no suite called): two references
+// are one cluster when the one listed later has fewer than `threshold` k-mers that
+// the one listed earlier lacks, and clusters join through any such pair. The count
+// is taken that way round only, so the list order is part of the rule, recorded
+// here as it is:
+//   A, then Ain (a part of A)       Ain has no k-mer of its own: one cluster from
+//                                   a threshold of 1 up
+//   B, then Bsub (B with four       84 k-mers of Bsub are not in B (21 over each
+//   substitutions), then Bsub2      substitution) and 84 of Bsub2 not in Bsub, 168
+//   (Bsub with four more)           not in B: three clusters at 84, one at 85,
+//                                   Bsub2 joining B through Bsub
+//   Cin (a part of C), then C       C has 500 k-mers that Cin lacks: two clusters
+//                                   up to 500 and one at 501, though Cin has no
+//                                   k-mer of its own; with C listed first they
+//                                   are one from 1 up
+//   D                               unrelated, alone
+//   AD (a part of A and a part      1 480 k-mers that A lacks and 1 480 that D
+//   of D, two records)              lacks, none that the two together lack: alone
+//                                   at every threshold. A count is taken against
+//                                   one reference, in a filter emptied for it; a
+//                                   filter that kept the references a thread had
+//                                   before would join AD to D from 1 up
+//   E (two blocks), then F (E's     F has 2 000 k-mers that E lacks, and E and F
+//   second block and one of its     are still one cluster from 1 up: G has no
+//   own), G (the block they         k-mer that either lacks, H none that E lacks,
+//   share), H (a part of E's        and F joins the cluster that E, G and H have
+//   first block)                    become by then. H is the last of the list
+//                                   and has to be counted like the others
+// A cluster is named after its member with the most k-mers, the first of them in
+// list order when several have as many. The thresholds stay below the k-mers of the
+// shortest reference (980): a reference with fewer k-mers than the threshold
+// joins every reference listed before it. The pairs are counted side by side, a
+// reference a thread, and the unions are made as the counts come in: the clusters
+// and their representatives are the same on 1, 2, 4 and 8 threads. The cluster ids
+// and the order of the rows in clusters.tsv follow the unions and are not compared.
+void testClusterReferencesExact() {
+    std::cerr << "START: Test exact clustering... \t";
+    const unsigned k = 21;
+    const std::string a = randDNA(3000, 811), b = randDNA(3000, 812), c = randDNA(3000, 813);
+    std::string bsub = b;
+    for (size_t p : {400u, 1100u, 1800u, 2500u}) bsub[p] = (b[p] == 'A') ? 'C' : 'A';
+    std::string bsub2 = bsub;
+    for (size_t p : {700u, 1400u, 2100u, 2800u}) bsub2[p] = (b[p] == 'A') ? 'C' : 'A';
+    writeFasta("ex_A.fa", a);
+    writeFasta("ex_Ain.fa", a.substr(500, 1500));
+    writeFasta("ex_B.fa", b);
+    writeFasta("ex_Bsub.fa", bsub);
+    writeFasta("ex_Bsub2.fa", bsub2);
+    writeFasta("ex_Cin.fa", c.substr(0, 2500));
+    writeFasta("ex_C.fa", c);
+    const std::string d = randDNA(2000, 814);
+    writeFasta("ex_D.fa", d);
+    {
+        std::ofstream o("ex_AD.fa");                        // two records: no k-mer spans the two parts
+        o << ">part_of_A\n" << a.substr(1000, 1500) << "\n>part_of_D\n" << d.substr(250, 1500) << "\n";
+    }
+    const std::string first = randDNA(2000, 815), shared = randDNA(1000, 816);
+    writeFasta("ex_E.fa", first + shared);
+    writeFasta("ex_F.fa", shared + randDNA(2000, 817));
+    writeFasta("ex_G.fa", shared);
+    writeFasta("ex_H.fa", first.substr(0, 1500));
+    const std::vector<std::string> refs = {"ex_A.fa", "ex_Ain.fa", "ex_B.fa", "ex_Bsub.fa", "ex_Bsub2.fa", "ex_Cin.fa",
+                                           "ex_C.fa", "ex_D.fa", "ex_AD.fa", "ex_E.fa", "ex_F.fa", "ex_G.fa", "ex_H.fa"};
+    std::vector<std::string> cFirst = refs;
+    std::swap(cFirst[5], cFirst[6]);
+    const std::map<std::string, unsigned> kmers = {{"ex_A", 2980}, {"ex_Ain", 1480}, {"ex_B", 2980}, {"ex_Bsub", 2980},
+                                                   {"ex_Bsub2", 2980}, {"ex_Cin", 2480}, {"ex_C", 2980}, {"ex_D", 1980},
+                                                   {"ex_AD", 2960}, {"ex_E", 2980}, {"ex_F", 2980}, {"ex_G", 980},
+                                                   {"ex_H", 1480}};
+
+    // The clusters as {representative: members}, read from clusters.tsv, which has to
+    // agree with the representatives the function returns and with the k-mer counts.
+    // The filter of a count is 128 bits for each of 20 000 k-mers: no false positive.
+    using Clusters = std::map<std::string, std::set<std::string>>;
+    auto cluster = [&](const std::vector<std::string>& files, unsigned threshold, bool dispatcher) {
+        std::remove("ex_clusters.tsv");
+        const std::vector<std::string> reps = dispatcher
+            ? clusterReferences(files, threshold, k, 5, 128, 20000, "ex_clusters.tsv", true)
+            : clusterReferencesExact(files, threshold, k, 5, 128, 20000, "ex_clusters.tsv");
+        Clusters clusters;
+        std::set<std::string> ids, members;
+        std::ifstream in("ex_clusters.tsv");
+        std::string line, id, rep, member;
+        unsigned n = 0;
+        std::getline(in, line);
+        assert(line == "cluster_id\trepresentative\tmember\tnum_kmers");
+        while (in >> id >> rep >> member >> n) {
+            assert(kmers.at(member) == n && members.insert(member).second);    // every reference once
+            clusters[rep].insert(member);
+            ids.insert(id);
+        }
+        assert(members.size() == files.size() && ids.size() == clusters.size());
+        std::set<std::string> returned;
+        for (const std::string& r : reps) returned.insert(getBaseId(r));
+        assert(returned.size() == reps.size() && returned.size() == clusters.size());
+        for (const auto& cl : clusters) assert(returned.count(cl.first) && cl.second.count(cl.first));
+        return clusters;
+    };
+    const Clusters apart = {{"ex_A", {"ex_A", "ex_Ain"}}, {"ex_B", {"ex_B"}}, {"ex_Bsub", {"ex_Bsub"}},
+                            {"ex_Bsub2", {"ex_Bsub2"}}, {"ex_Cin", {"ex_Cin"}}, {"ex_C", {"ex_C"}}, {"ex_D", {"ex_D"}},
+                            {"ex_AD", {"ex_AD"}}, {"ex_E", {"ex_E", "ex_F", "ex_G", "ex_H"}}};
+    Clusters bJoined = apart, cJoined, cFirstJoined = apart;
+    bJoined.erase("ex_Bsub");
+    bJoined.erase("ex_Bsub2");
+    bJoined["ex_B"] = {"ex_B", "ex_Bsub", "ex_Bsub2"};      // as many k-mers each: B is listed first
+    cJoined = bJoined;
+    cJoined.erase("ex_Cin");
+    cJoined["ex_C"].insert("ex_Cin");                       // C has more k-mers than Cin, which is listed first
+    cFirstJoined.erase("ex_Cin");
+    cFirstJoined["ex_C"].insert("ex_Cin");
+    auto check = [&]() {
+        assert(cluster(refs, 1, false) == apart);           // a reference joins where it has no k-mer of its own
+        assert(cluster(refs, 84, false) == apart);
+        assert(cluster(refs, 85, false) == bJoined);
+        assert(cluster(refs, 85, true) == bJoined);         // through clusterReferences, as --cluster --exact
+        assert(cluster(refs, 500, false) == bJoined);
+        assert(cluster(refs, 501, false) == cJoined);
+        assert(cluster(cFirst, 1, false) == cFirstJoined);
+    };
+#ifdef _OPENMP
+    const int savedThreads = omp_get_max_threads();
+    for (int threads : {1, 2, 4, 8}) {
+        omp_set_num_threads(threads);
+        check();
+    }
+    omp_set_num_threads(savedThreads);
+#else
+    check();
+#endif
+    // One reference is its own cluster, and no file is written for it.
+    std::remove("ex_clusters.tsv");
+    assert(clusterReferencesExact({refs[0]}, 85, k, 5, 128, 20000, "ex_clusters.tsv") == std::vector<std::string>({refs[0]}));
+    assert(!fileExists("ex_clusters.tsv"));
+    for (const std::string& f : refs) std::remove(f.c_str());
+    std::cerr << "PASSED: Test exact clustering\n";
+}
+
 int main() {
     testRecordIndexFormatExit();     // first: it forks, and has to while the process has one thread
     testLoadTree();
@@ -2890,6 +3028,7 @@ int main() {
     testIndexFormat();
     testCarriedPoolNodeOfTwo();
     testCarrierListOrder();
+    testClusterReferencesExact();
     std::cerr << "TreeSketch: All tests PASSED!\n\n";
     return 0;
 }
