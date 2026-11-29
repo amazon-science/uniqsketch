@@ -87,6 +87,22 @@ struct UniqSketchConfig {
 using SketchHash = std::unordered_map<std::string, unsigned>;
 
 /**
+ * What is said of a reference in which sequence precedes the first header line:
+ * line `lineNo` (from 1) is its first line that holds text and begins with the
+ * byte `first`, which is not '>'. A byte outside the visible ASCII range is given
+ * by its value: a byte-order mark before the '>' (0xEF) and a blank cannot be
+ * seen in the file.
+ */
+inline std::string noHeaderLine(const std::string& fPath, size_t lineNo, char first) {
+    const unsigned byte = static_cast<unsigned char>(first);
+    char shown[8];
+    if (byte > 0x20 && byte < 0x7f) std::snprintf(shown, sizeof shown, "'%c'", first);
+    else std::snprintf(shown, sizeof shown, "0x%02X", byte);
+    return fPath + ": sequence precedes the first header line: line " + std::to_string(lineNo) + " starts with " +
+           shown + ", not '>' (not FASTA, or the first header line is missing?)";
+}
+
+/**
  * Walk a FASTA file contig by contig: fn(header, sequence). `header` is the
  * '>' line without the '>' and with spaces replaced by '_', the form the
  * sketch's contig column uses; `sequence` is the concatenation of the lines up
@@ -101,6 +117,16 @@ using SketchHash = std::unordered_map<std::string, unsigned>;
  * k = 81 with 60-column lines: the reference got no signatures) and every
  * position was shifted by the line breaks before it. The k-mer counts and the
  * tree's sketches, which read through kseq, never saw it.
+ *
+ * The first line that holds text must be a header line: a file in which sequence
+ * precedes it (a FASTA that lost its first line, a FASTQ, bare sequence) is
+ * refused, with a message and exit status 1. The first line used to be taken
+ * for the header whatever it began with: it named the contig, less its first
+ * byte, its k-mers were never indexed and every position was counted from the
+ * second line, with exit status 0 (in a build of two references the contig
+ * column of one was 107 bases of its sequence). Empty lines before that line
+ * are read as they were, as a contig without a name and without sequence, and
+ * so are an empty file and a file of header lines only.
  */
 template <typename Fn>
 inline void scanFasta(const std::string& fPath, Fn fn, unsigned padK = 0) {
@@ -111,16 +137,32 @@ inline void scanFasta(const std::string& fPath, Fn fn, unsigned padK = 0) {
         if (!l.empty() && l.back() == '\r') l.pop_back();
         return more;
     };
+    // Sequence before the first header line. Refused as a file cut short is, at the
+    // end of this function: one string, written once, and the exit taken here. The
+    // scanners call this from inside parallel loops, where several of them may be
+    // writing a message, and none of them has a way to hand an error on.
+    auto noHeader = [&fPath, &line](size_t lineNo) {
+        std::cerr << "Error: " + noHeaderLine(fPath, lineNo, line[0]) + "\n";
+        exit(EXIT_FAILURE);
+    };
     bool good = getLine(line);
+    size_t lineNo = 1;                              // of `line`, until a line that holds text has been read
+    bool headed = good && !line.empty();            // a line that holds text has been read: a header line
+    if (headed && line[0] != '>') noHeader(lineNo);
     std::string header = line.empty() ? std::string() : line.substr(1);
     std::replace(header.begin(), header.end(), ' ', '_');
     while (good) {
         std::string faSeq;
         good = getLine(line);
         while (good && line[0] != '>') {
+            if (!headed) {                          // only empty lines so far
+                ++lineNo;
+                if (!line.empty()) noHeader(lineNo);
+            }
             faSeq += line;
             good = getLine(line);
         }
+        headed = true;                              // the record ended at a header line, or the file has ended
         // Soft-masked (lower-case) sequence is sequence. get_canonical folds the
         // case only of a k-mer it reverse-complements, so a signature spanning a
         // case boundary was written with lower-case letters, which no read k-mer
@@ -167,6 +209,30 @@ inline void scanFasta(const std::string& fPath, Fn fn, unsigned padK = 0) {
                      " (truncated or corrupt file?)\n";
         exit(EXIT_FAILURE);
     }
+}
+
+/**
+ * What scanFasta refuses a reference for at its beginning, asked without scanning
+ * it: noHeaderLine's message when sequence precedes the first header line, an
+ * empty string when the first line that holds text is a header line or no line
+ * holds text. The lines are read as scanFasta reads them.
+ *
+ * uniqsketch asks this of every reference before it reads any. The first scan of
+ * a build comes after the tree is clustered and the k-mers are counted, both
+ * through kseq, which passes over whatever precedes the first header: a build of
+ * such files alone stopped there on "insufficient k-mer content", and a tree
+ * build was refused with its tree already written. --cluster scans the cluster
+ * representatives only: with 16 references, one of them with sequence before its
+ * header and clustered under another, the build ended with exit status 0.
+ */
+inline std::string headerLineDefect(const std::string& fPath) {
+    GzLineReader refFile(fPath, 1 << 13);
+    std::string line;
+    for (size_t lineNo = 1; refFile.getline(line); ++lineNo) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!line.empty()) return line[0] == '>' ? std::string() : noHeaderLine(fPath, lineNo, line[0]);
+    }
+    return std::string();
 }
 
 /** Wrap padding for a build: k-1 bases with --circular, none without. */

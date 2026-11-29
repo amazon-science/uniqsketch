@@ -386,6 +386,21 @@ int main(int argc, char** argv) {
         }
         if (bad) exit(EXIT_FAILURE);
     }
+    // Sequence before the first header line of a reference (a FASTA that lost its
+    // first line, a FASTQ, bare sequence). scanFasta refuses such a file; every one
+    // is named here, before any reference is read (headerLineDefect says why the
+    // first scan is too late for that).
+    {
+        bool bad = false;
+        for (const std::string& f : refFiles) {
+            const std::string defect = headerLineDefect(f);
+            if (!defect.empty()) {
+                std::cerr << "Error: " << defect << "\n";
+                bad = true;
+            }
+        }
+        if (bad) exit(EXIT_FAILURE);
+    }
 
     // A reference is named by its file's base name, in the sketch and in the
     // candidate file it gets under -f. Two references with the same base name

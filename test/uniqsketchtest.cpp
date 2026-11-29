@@ -532,6 +532,128 @@ void testScanFastaLineEndings() {
     std::cerr << "PASSED: Test scanFasta line endings\n";
 }
 
+#include <sys/wait.h>
+#include <unistd.h>
+
+// The exit status of `call` run in a child process, what it writes to stderr going
+// to the file `errPath`: for a check that ends the process, as scanFasta does on a
+// reference it refuses. Nothing the child does reaches this process. It runs on one
+// thread: the threads of this process's OpenMP team do not exist in it.
+//
+// The test that asks this has to be the first one main() runs, so that the process
+// has one thread when it forks. The child of a process with an OpenMP team ends
+// without the team's threads, and a leak checker that looks at the child then
+// (-fsanitize=address with detect_leaks=1, the CI's sanitizer job) cannot stop
+// them: the runtime of GCC 11.2 writes "Running thread N was not suspended. False
+// leaks are possible." to the child's stderr, which is then not the one line it is
+// compared with (that of g++ 7.3.1 writes nothing), and what only those threads
+// held may be counted as leaked, which changes the exit status.
+template <typename Call>
+static int exitStatusOf(Call call, const std::string& errPath) {
+    std::cout.flush();
+    std::fflush(nullptr);
+    const pid_t child = fork();
+    assert(child >= 0);
+    if (child == 0) {
+#ifdef _OPENMP
+        omp_set_num_threads(1);
+#endif
+        if (!std::freopen(errPath.c_str(), "w", stderr)) _exit(99);
+        call();
+        _exit(0);
+    }
+    int status = 0;
+    const pid_t waited = waitpid(child, &status, 0);
+    assert(waited == child);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+// What a reference file can begin with. Sequence before the first header line is
+// refused by headerLineDefect, which uniqsketch asks of every reference before it
+// reads any, and by scanFasta, which ends the process on it, in the same words. A
+// file whose first line that holds text is a header line, and one without such a
+// line, is read as it was before the check.
+void testScanFastaHeaderLine() {
+    std::cerr << "START: Test scanFasta header line... \t";
+    using Contigs = std::vector<std::pair<std::string, std::string>>;
+    auto write = [](const std::string& path, const std::string& bytes, bool gz) {
+        if (gz) writeGzip(path, bytes);
+        else { std::ofstream o(path, std::ios::binary); o << bytes; }
+    };
+    auto contigs = [](const std::string& path) {
+        Contigs got;
+        scanFasta(path, [&](const std::string& header, std::string& seq, size_t) { got.emplace_back(header, seq); });
+        return got;
+    };
+    const std::string plain = "hdr_probe.fa", gzip = "hdr_probe.fa.gz", err = "hdr_probe.err";
+
+    struct Read { std::string bytes; Contigs contigs; };
+    const std::vector<Read> read = {
+        {">c1 first\nACGT\nAC\n>c2\nTTGG\n", {{"c1_first", "ACGTAC"}, {"c2", "TTGG"}}},
+        {"", {}},                                                           // an empty file
+        {"\n\n", {{"", ""}}},                                               // empty lines only
+        {"\n\n>c1\nACGT\n", {{"", ""}, {"c1", "ACGT"}}},                    // empty lines, then the header
+        {"\r\n\r\n>c1\r\nACGT\r\n", {{"", ""}, {"c1", "ACGT"}}},            // the same with CRLF line endings
+        {">c1\n>c2\n", {{"c1", ""}, {"c2", ""}}},                           // header lines only
+        {">\nACGT\n>c2\nTT\n", {{"", "ACGT"}, {"c2", "TT"}}},               // '>' alone is a header line
+    };
+    for (const Read& r : read) {
+        for (const std::string& path : {plain, gzip}) {
+            write(path, r.bytes, path == gzip);
+            assert(headerLineDefect(path).empty());
+            assert(contigs(path) == r.contigs);
+        }
+    }
+
+    struct Refused { std::string bytes; int line; std::string first; };
+    const std::vector<Refused> refused = {
+        {"ACGT\nACGT\n>B\nGG\n", 1, "'A'"},                 // a FASTA that lost its first line
+        {"ACGT", 1, "'A'"},                                 // one line of sequence, no newline
+        {"\n\nACGT\n>B\nGG\n", 3, "'A'"},                   // empty lines, then sequence
+        {"\r\n\r\nACGT\r\n>B\r\nGG\r\n", 3, "'A'"},         // the same with CRLF line endings
+        {"@r1\nACGT\n+\nIIII\n", 1, "'@'"},                 // a FASTQ file
+        {" \n>c1\nACGT\n", 1, "0x20"},                      // a line that holds a blank holds text
+        {"\xEF\xBB\xBF>c1\nACGT\n", 1, "0xEF"},             // a byte-order mark before the '>'
+    };
+    for (const Refused& r : refused) {
+        for (const std::string& path : {plain, gzip}) {
+            write(path, r.bytes, path == gzip);
+            const std::string said = headerLineDefect(path);
+            assert(said == path + ": sequence precedes the first header line: line " + std::to_string(r.line) +
+                           " starts with " + r.first + ", not '>' (not FASTA, or the first header line is missing?)");
+            // scanFasta: exit status 1, that message and nothing else, no contig handed over.
+            const int status = exitStatusOf([&] {
+                scanFasta(path, [](const std::string&, std::string&, size_t) { std::cerr << "a contig\n"; });
+            }, err);
+            assert(status == 1);
+            assert(slurp(err) == "Error: " + said + "\n");
+        }
+    }
+
+    // A reference cut short ends the scan the same way: exit status 1 and one line
+    // that names the file. Lines that do not compress away, as in testGzLineReader.
+    {
+        std::string body = ">c1\n";
+        unsigned x = 2024;
+        for (int i = 0; i < 4000; i++) {
+            for (int j = 0; j < 60; j++) { x = x * 1103515245u + 12345u; body += "ACGT"[(x >> 16) & 3]; }
+            body += '\n';
+        }
+        writeGzip(gzip, body);
+        const std::string bytes = slurp(gzip);
+        { std::ofstream o(gzip, std::ios::binary); o.write(bytes.data(), static_cast<std::streamsize>(bytes.size() / 2)); }
+        assert(headerLineDefect(gzip).empty());             // it begins as a FASTA file does
+        const int status = exitStatusOf([&] { scanFasta(gzip, [](const std::string&, std::string&, size_t) {}); }, err);
+        const std::string said = slurp(err);
+        const std::string tail = " (truncated or corrupt file?)\n";
+        assert(status == 1);
+        assert(said.find("Error: " + gzip + ": ") == 0 && std::count(said.begin(), said.end(), '\n') == 1);
+        assert(said.size() > tail.size() && said.compare(said.size() - tail.size(), tail.size(), tail) == 0);
+    }
+    for (const std::string& f : {plain, gzip, err}) std::remove(f.c_str());
+    std::cerr << "PASSED: Test scanFasta header line\n";
+}
+
 // GzLineReader has std::getline's contract on plain and gzip files alike:
 // empty lines are lines, the last line needs no newline, a trailing newline
 // does not make an extra empty line, and a line longer than the read buffer
@@ -1606,6 +1728,8 @@ void testSelectionFilterOrder() {
 }
 
 int main() {
+    testScanFastaHeaderLine();       // first: it forks (exitStatusOf), and has to while the process has one thread
+
     // Shared fixture for the two-reference, k=10 index tests. m1/m2 are now
     // derived (bits * size) rather than set by hand.
     UniqSketchConfig cfg;
