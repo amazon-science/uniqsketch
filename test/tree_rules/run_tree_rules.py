@@ -26,9 +26,12 @@ follow there: the index with the default size spelled out, and a tree and a
 --cluster build with one hash a sketch; the rebuild from the tree file is given a
 size as well, which must do nothing there. The build with the default size
 spelled out runs on another number of threads than the first build, so that its
-comparison also holds the build to one index whatever the thread count. Nothing
-is committed but the generators and the expectations; the whole run takes a few
-seconds.
+comparison also holds the build to one index whatever the thread count. A last
+block runs the flat query, which lives in querysketch's main(): the leaf sketch
+queried without --tree, for the flat breadth floor and --breadth, and the sketch
+of a uniqsketch --cluster build of the same genomes, queried with reads of a
+member that the clustering left out of it. Nothing is committed but the
+generators and the expectations; the whole run takes a few seconds.
 
 Three stages, so that a failure says what moved:
   INDEX  the index holds the structures the samples rely on (read from the index
@@ -95,6 +98,8 @@ SIZE_DEFAULT = "minhash_2000"   # the index with --minhash-size=2000 (rebuild_wi
 SIZE_ONE = "minhash_1"          # the index with one hash in a reference's sketch
 CLUSTER_ONE = "cluster_minhash_1"   # a flat --cluster build with one hash a sketch
 SIZE_REFUSED = "minhash_0"      # a build that has to be refused
+CLUSTER = "cluster_1500"        # a flat --cluster=1500 build (build_cluster), under variants/
+FLAT = "flat:"                  # before an index name in expected.tsv: its sketch_uniq.tsv queried without --tree
 
 checks = []                # (stage, case, description, ok, detail)
 
@@ -615,6 +620,42 @@ def leaf_size_checks(bindir, work, threads, reuse, tiny):
             "a level sketch, and a leaf level sized from the k-mer total its node levels were measured with (%d), as "
             "the flat build's is from the total it measures" % (TINY, kmers),
             os.path.join(work, "variants", TINY_TREE, "build.log"), TINY_FLAT, TINY_TREE, node_level=True, total=kmers)
+
+
+def build_cluster(bindir, work, threads):
+    """A flat index of the genomes with uniqsketch --cluster=1500; its exit status.
+
+    --cluster replaces the reference list by one representative of each cluster before
+    the flat build, in uniqsketch's main(), which no suite calls. At 1 500 distinguishing
+    k-mers the clusters are four of the tree's level-1 nodes (X, Y, QA and QB); they are
+    the same at every threshold tried from 1 000 to 2 300, and at 2 500 W and V join too.
+    """
+    out = os.path.join("variants", CLUSTER)
+    os.makedirs(os.path.join(work, out))
+    flat = [o for o in BUILD if not o.startswith(("--tree", "--node-carriers"))]
+    return run([os.path.join(bindir, "uniqsketch")] + flat + ["--cluster=1500", "-t", str(threads), "-o", out + "/sketch_uniq.tsv",
+                "-f", out + "/outdir", "-r", out + "/db.tsv", "@list.txt"], work, os.path.join(work, out, "build.log"))
+
+
+def cluster_checks(work, rc):
+    """INDEX: the --cluster build names its clusters in clusters.tsv and sketches their representatives only."""
+    what = "built with --cluster=1500: X1 stands for X1, X1s, X2 and X3, Y1 for Y2, A1 for A2, B1 for B2, the seven others " \
+           "for themselves; the sketch holds signatures of representatives only (of all but W and SL, which have " \
+           "nothing of their own among them)"
+    top = os.path.join(work, "variants", CLUSTER)
+    if rc != 0 or not os.path.exists(os.path.join(top, "sketch_uniq.tsv")):
+        check("INDEX", "-", what, False, "uniqsketch --cluster: exit %d, or no index (--reuse of a run without one); see %s" %
+              (rc, os.path.join(top, "build.log")))
+        return
+    members = {}
+    for r in tsv(os.path.join(top, "outdir", "clusters.tsv"), 1):
+        members.setdefault(r[1], set()).add(r[2])
+    want = dict(X1=set(["X1", "X1s", "X2", "X3"]), Y1=set(["Y1", "Y2"]), A1=set(["A1", "A2"]), B1=set(["B1", "B2"]))
+    want.update((n, set([n])) for n in ("SB", "SL", "D", "W", "V", "U", "T"))
+    sketched = set(r[2] for r in tsv(os.path.join(top, "sketch_uniq.tsv")))
+    check("INDEX", "-", what, members == want and sketched == set(want) - set(["W", "SL"]),
+          "clusters: %s; references with signatures: %s" %
+          (" ".join(sorted("%s=%s" % (k, "|".join(sorted(v))) for k, v in members.items())), ",".join(sorted(sketched))))
 
 
 def index_digest(work, path):
@@ -1275,9 +1316,11 @@ def load_cases():
 
 
 def query(bindir, work, outdir, threads, case):
-    idx = "idx" if case["index"] == "idx" else os.path.join("variants", case["index"])
-    cmd = [os.path.join(bindir, "querysketch"), "-t", str(threads), "--tree=" + os.path.join(idx, "outdir"),
-           "--r1", os.path.join("reads", case["reads"][0])]
+    flat = case["index"].startswith(FLAT)
+    name = case["index"][len(FLAT):] if flat else case["index"]
+    idx = "idx" if name == "idx" else os.path.join("variants", name)
+    cmd = [os.path.join(bindir, "querysketch"), "-t", str(threads)] + ([] if flat else ["--tree=" + os.path.join(idx, "outdir")]) + \
+          ["--r1", os.path.join("reads", case["reads"][0])]
     if len(case["reads"]) > 1:
         cmd += ["--r2", os.path.join("reads", case["reads"][1])]
     cmd += ["--ref", os.path.join(idx, "sketch_uniq.tsv"), "--out", os.path.join(outdir, case["id"] + ".tsv")] + case["options"]
@@ -1439,6 +1482,22 @@ def rule_checks(R, facts, ix):
          g2.get("withheld") == ix["v_u"] + ix["w_group"] and g2.get("used") == ix["v_group"] - ix["v_u"] and
          v0 is not None and v2 == v0 - ix["v_u"],
          "%s; sigs_total %s vs %s; %d of V list U, %d of W" % (g2, v2, v0, ix["v_u"], ix["w_group"]))
+    # Flat queries: the leaf sketch without --tree, and the --cluster sketch.
+    r = R["F_breadth_S15"]
+    rule("F_breadth_S15", "one call is withheld by the flat breadth floor, V's, and named on stderr with its 60 reads",
+         "1 call(s) withheld, hits confined to a few signatures (breadth below 0.5; --breadth=0 to report them)" in r.err and
+         re.search(r"\n  V\tcount \d+\treads 60\tsigs_hit \d+/\d+\tbreadth 0\.0", r.err) is not None,
+         " | ".join(line.strip() for line in r.err.splitlines() if "withheld" in line or line.startswith("  ")) or "nothing withheld")
+    v = R["F_breadth0_S15"].rows.get("V", {})
+    rule("F_breadth0_S15", "V's row is the withheld call: 60 reads on under a tenth of its signatures; nothing is withheld",
+         v.get("reads") == 60 and 0 < v.get("sigs_hit", 0) < 0.1 * v.get("sigs_total", 0) and
+         "withheld" not in R["F_breadth0_S15"].err, str(v))
+    ab = {n: v["abundance"] for n, v in R["F_mix_S22"].rows.items()}
+    rule("F_mix_S22", "abundances within 0.03 of 0.5, 0.25, 0.125, 0.125",
+         all(abs(ab.get(n, 0) - t) < 0.03 for n, t in (("X2", 0.5), ("A1", 0.25), ("U", 0.125), ("D", 0.125))), str(ab))
+    y = R["C_member_S07"].rows.get("Y1", {})
+    rule("C_member_S07", "Y2's reads hit the signatures of Y1 that Y2 carries: more than half of them and not all",
+         0.5 * y.get("sigs_total", 0) < y.get("sigs_hit", 0) < y.get("sigs_total", 0), str(y))
     a, b = R["V_dup_line_S09"].rows.get("cluster_L1_B2", {}), R["S09_B2"].rows.get("cluster_L1_B2", {})
     rule("V_dup_line_S09", "sigs_total is one more than on the index as built; hits and reads are the same",
          a.get("sigs_total") == b.get("sigs_total", 0) + 1 and a.get("count") == b.get("count") and a.get("reads") == b.get("reads"),
@@ -1948,6 +2007,7 @@ def main():
     sized = {}                  # exit statuses of the builds with --minhash-size
     used = {}                   # exit statuses of the builds into a used and into an empty directory
     unnamed = 0                 # exit status of the build with a header line that holds no name
+    clustered = 0               # exit status of the --cluster build
     if reuse:
         B, G = gen_fixture.build()
         G = dict(G, NEG=B["NEG"])
@@ -1960,6 +2020,7 @@ def main():
         sized = rebuild_with_sizes(bindir, work, args.build_threads)
         used = rebuild_into_used(bindir, work, args.build_threads)
         unnamed = build_without_name(bindir, work, args.build_threads)
+        clustered = build_cluster(bindir, work, args.build_threads)
     group_line_variants(work)
     tree_file_check(work, rebuilt)
     tree_file_refusal(bindir, work)
@@ -1974,6 +2035,7 @@ def main():
     in_the_way_checks(bindir, work)
     flat_build_check(bindir, work, args.build_threads)
     no_name_check(work, unnamed)
+    cluster_checks(work, clustered)
     if args.index_digest:
         index_digest(work, os.path.abspath(args.index_digest))
     ix = index_checks(work)
