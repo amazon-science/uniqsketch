@@ -24,8 +24,11 @@ be refused with nothing written. Three more builds hold --minhash-size, which
 main() hands to the tree's clustering and to --cluster and which no unit test can
 follow there: the index with the default size spelled out, and a tree and a
 --cluster build with one hash a sketch; the rebuild from the tree file is given a
-size as well, which must do nothing there. Nothing is committed but the
-generators and the expectations; the whole run takes a few seconds.
+size as well, which must do nothing there. The build with the default size
+spelled out runs on another number of threads than the first build, so that its
+comparison also holds the build to one index whatever the thread count. Nothing
+is committed but the generators and the expectations; the whole run takes a few
+seconds.
 
 Three stages, so that a failure says what moved:
   INDEX  the index holds the structures the samples rely on (read from the index
@@ -382,21 +385,24 @@ def rebuild_with_sizes(bindir, work, threads):
     The size is parsed and handed on in main(): to buildHierarchicalTree, to
     clusterReferences, and to build_params.tsv when it is not the default.
     """
-    def build(name, options):
+    def build(name, options, t=threads):
         out = os.path.join("variants", name)
         os.makedirs(os.path.join(work, out))
-        return run([os.path.join(bindir, "uniqsketch")] + options + ["-t", str(threads), "-o", out + "/sketch_uniq.tsv",
+        return run([os.path.join(bindir, "uniqsketch")] + options + ["-t", str(t), "-o", out + "/sketch_uniq.tsv",
                     "-f", out + "/outdir", "-r", out + "/db.tsv", "@list.txt"], work, os.path.join(work, out, "build.log"))
 
     flat = [o for o in BUILD if not o.startswith(("--tree", "--node-carriers"))]
-    return {SIZE_DEFAULT: build(SIZE_DEFAULT, BUILD + ["--minhash-size=2000"]),
+    # The build that has to give the first index file for file runs on another number
+    # of threads: one, or two when the first build ran on one.
+    other = 1 if threads != 1 else 2
+    return {SIZE_DEFAULT: build(SIZE_DEFAULT, BUILD + ["--minhash-size=2000"], other),
             SIZE_ONE: build(SIZE_ONE, BUILD + ["--minhash-size=1"]),
             CLUSTER_ONE: build(CLUSTER_ONE, flat + ["--cluster=300", "--minhash-size=1"]),
             SIZE_REFUSED: build(SIZE_REFUSED, BUILD + ["--minhash-size=0"])}
 
 
 def minhash_size_checks(work, rcs):
-    """INDEX: --minhash-size reaches the tree and the clusters; 2000 spelled out is the default; 0 is refused."""
+    """INDEX: --minhash-size reaches the tree and the clusters; 2000 spelled out is the default, on any thread count; 0 is refused."""
     idx, vdir = os.path.join(work, "idx"), os.path.join(work, "variants")
 
     def built(name, what):
@@ -406,8 +412,8 @@ def minhash_size_checks(work, rcs):
                   (rcs.get(name, 0), os.path.join(vdir, name, "build.log")))
         return ok
 
-    what = "built with --minhash-size=2000, the index is the same file for file, build_params.tsv included, " \
-           "and stderr names no size"
+    what = "built with --minhash-size=2000 on another number of threads, the index is the same file for file, " \
+           "build_params.tsv included, and stderr names no size"
     if built(SIZE_DEFAULT, what):
         differ, total = index_differences(idx, os.path.join(vdir, SIZE_DEFAULT))
         with open(os.path.join(vdir, SIZE_DEFAULT, "build.log")) as fh:
