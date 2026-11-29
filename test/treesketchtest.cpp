@@ -17,6 +17,9 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -2722,6 +2725,136 @@ void testRecordIndexFormatExit() {
     std::cerr << "PASSED: Test recordIndexFormat exit\n";
 }
 
+// The carried pool of a node of two (checkRefCarried). A k-mer of the
+// representative that genomes outside the node carry enters the pool when at least
+// half the members carry it, the representative included, and at least one member
+// besides it. For a node of two, half the members is the representative alone, and
+// without the second condition its private sequence with a carrier outside would
+// become node signatures (the plasmid k-mers of a two-leaf node that a gut
+// metagenome without Escherichia hit; see checkRefCarried).
+//
+// R is the representative, M is R without [100, 250), B is unrelated sequence
+// followed by R's [100, 400), C is unrelated. Of R's 1 180 k-mers the 280 starting
+// in [100, 380) are carried by B, so they are no plain candidates. M carries those
+// starting in [250, 380) and none of those starting in [100, 250), which reach
+// into the deletion. With one outside carrier allowed the pool is the 130 that M
+// carries too, and not the 150 that R alone holds in the node; with none allowed
+// there is no pool.
+void testCarriedPoolNodeOfTwo() {
+    std::cerr << "START: Test carried pool of a node of two... \t";
+    const unsigned k = 21;
+    std::string r = randDNA(1200, 6161);
+    // The junction of the deletion must not recreate a k-mer of R that overlapped
+    // the deleted region by one base, so the bases on either side are made to differ.
+    for (auto [i, j] : {std::pair<int, int>{99, 249}, {100, 250}})
+        if (r[i] == r[j]) r[j] = (r[j] == 'A') ? 'C' : 'A';
+    writeFasta("two_R.fa", r);
+    writeFasta("two_M.fa", r.substr(0, 100) + r.substr(250));
+    writeFasta("two_B.fa", randDNA(1200, 7272) + r.substr(100, 300));
+    writeFasta("two_C.fa", randDNA(1200, 8383));
+    const std::vector<std::string> refs = {"two_R.fa", "two_M.fa", "two_B.fa", "two_C.fa"};
+    const std::vector<std::vector<std::string>> groups = {{refs[0], refs[1]}, {refs[2]}, {refs[3]}};
+
+    UniqSketchConfig cfg;
+    cfg.kmerLen = k;
+    cfg.threads = 4;
+    cfg.numRef = groups.size();
+    size_t total = 0;
+    getCardinality(total, cfg.dbfSize, cfg.sbfSize, cfg.kmerLen, cfg.threads, refs);
+    assert(resolveBloomSizes(total, cfg.dbfSize, cfg.sbfSize));
+    CarriageCounter cc(cfg.dbfSize);
+    countCarriage(cfg, refs, cc);
+    auto carriage = [&](size_t pos) {
+        const std::string kmer = r.substr(pos, k);
+        ntHashIterator itr(kmer, CarriageCounter::HASHES, k);
+        return cc.count(*itr);
+    };
+    assert(carriage(50) == 2 && carriage(700) == 2);        // R and M
+    assert(carriage(150) == 2 && carriage(240) == 2);       // R and B: no member besides R
+    assert(carriage(250) == 3 && carriage(379) == 3);       // R, M and B
+
+    // The node's two candidate files with `cap` outside carriers allowed: the number
+    // of plain candidates and the positions of the carried ones.
+    auto scan = [&](const std::string& dir, unsigned cap, size_t& plain) {
+        UniqSketchConfig lvl = cfg;
+        lvl.outdir = dir;
+        lvl.refstat = dir + "/db_uniq_count.tsv";
+        mkdir(dir.c_str(), 0777);
+        BloomFilter dbf(lvl.m1(), lvl.nhash1, lvl.kmerLen);
+        identifyGroupUniqKmersCarried(lvl, groups, dbf, &cc, cap);
+        CandidateSet cand, carried;
+        const bool candOk = readCandidates(candidatePath(dir, refs[0]), cand);
+        assert(candOk);
+        plain = cand.total;
+        std::vector<uint32_t> pool;
+        const std::string carriedPath = carriedCandidatePath(candidatePath(dir, refs[0]));
+        if (fileExists(carriedPath)) {
+            const bool carriedOk = readCandidates(carriedPath, carried);
+            assert(carriedOk && carried.runs.size() == 1);
+            pool = carried.runs[0].pos;
+        }
+        const int removed = system(("rm -rf " + dir).c_str());
+        assert(removed == 0);
+        return pool;
+    };
+    size_t plain = 0;
+    std::vector<uint32_t> expected(130);
+    std::iota(expected.begin(), expected.end(), 250u);
+    assert(scan("two_cap1", 1, plain) == expected);
+    assert(plain == 900);                                   // 1 180 less the 280 that B carries
+    assert(scan("two_cap0", 0, plain).empty());
+    assert(plain == 900);
+
+    for (const std::string& f : refs) std::remove(f.c_str());
+    std::cerr << "PASSED: Test carried pool of a node of two\n";
+}
+
+// findCarriers lists the carriers of a signature in leaf order, whatever order the
+// genome scans end in. The scans run side by side, a genome a thread, and the lists
+// go into the index (the last column but one of sketch_group.tsv), which is the same
+// file on any number of threads. Three k-mers of A are carried by a genome of
+// 400 kb and by one of 600 bases listed after it. The scans are given four threads
+// here, so the short genome's is over long before the long one's, and every list
+// still names the long genome first. OMP_DYNAMIC is set aside for the three runs:
+// with it the runtime sizes the team by the machine's load, and on a busy machine
+// the four threads asked for are one. In a suite built without OpenMP, and under
+// OMP_THREAD_LIMIT=1, the scans end in leaf order and the test cannot tell.
+void testCarrierListOrder() {
+    std::cerr << "START: Test carrier lists are in leaf order, not in the order the scans end... \t";
+    const unsigned k = 21;
+    const std::string a = randDNA(1200, 4242);
+    const std::string locus = a.substr(340, 120);
+    writeFasta("ord_A.fa", a);
+    writeFasta("ord_long.fa", locus + randDNA(400000, 2323));
+    writeFasta("ord_short.fa", randDNA(480, 1313) + locus);
+    const std::vector<std::string> refs = {"ord_A.fa", "ord_long.fa", "ord_short.fa"};
+    UniqSketchConfig cfg;
+    cfg.kmerLen = k;
+    std::vector<GroupSignature> sigs;
+    for (size_t pos : {350u, 390u, 430u}) {
+        GroupSignature s;
+        s.seq = get_canonical(a.substr(pos, k)); s.refId = 0; s.refName = "A";
+        s.contig = "seq"; s.pos = static_cast<unsigned>(pos); s.node = "N";
+        sigs.push_back(s);
+    }
+#ifdef _OPENMP
+    const int savedThreads = omp_get_max_threads(), savedDynamic = omp_get_dynamic();
+    omp_set_dynamic(0);
+    omp_set_num_threads(4);
+#endif
+    for (int round = 0; round < 3; round++) {
+        for (GroupSignature& s : sigs) s.carriers.clear();
+        findCarriers(cfg, sigs, refs);
+        for (const GroupSignature& s : sigs) assert(s.carriers == std::vector<unsigned>({1, 2}));
+    }
+#ifdef _OPENMP
+    omp_set_num_threads(savedThreads);
+    omp_set_dynamic(savedDynamic);
+#endif
+    for (const std::string& f : refs) std::remove(f.c_str());
+    std::cerr << "PASSED: Test carrier lists are in leaf order, not in the order the scans end\n";
+}
+
 int main() {
     testRecordIndexFormatExit();     // first: it forks, and has to while the process has one thread
     testLoadTree();
@@ -2755,6 +2888,8 @@ int main() {
     testRecordMinhashSize();
     testBuildParamsLineEndings();
     testIndexFormat();
+    testCarriedPoolNodeOfTwo();
+    testCarrierListOrder();
     std::cerr << "TreeSketch: All tests PASSED!\n\n";
     return 0;
 }

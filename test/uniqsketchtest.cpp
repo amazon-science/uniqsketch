@@ -2038,6 +2038,114 @@ void testCompareFiles() {
     std::cerr << "PASSED: Test compareFiles\n";
 }
 
+// Pass 2 of selection (getUniqSet), for a reference that reaches its quota: a
+// window's share is its share of the candidates capped at a common level, and the
+// share is laid out as equal runs of the window's candidates, one pick per run.
+// Where every run gives a pick, as here, the cap does not decide how many picks a
+// window ends with: the rounds of pass 2 stop at the quota, so without the cap a
+// dense window ends with the same number. It keeps its larger share, is cut into
+// more and narrower runs, the quota runs out after the first of them, and its picks
+// sit at the front of the window. What the cap gives is the layout, picks over the
+// whole of a window that is at the level, so the layout is what is asserted here;
+// the counts alone are the same with the cap removed and with the level replaced
+// by the largest share.
+//
+// One contig of 1 600 bases and a quota of 16: sixteen windows of 100 bases. No
+// margin and ordinary sequence, so every candidate is usable and a run gives its
+// first candidate. Three dense windows (60, 40 and 30 candidates) and five of four
+// candidates. The expectation is restated from the rule, not recorded: one pick
+// for every window that has a candidate, then one more at a time, in position
+// order, to each window still below its candidate share, until the quota is spent;
+// pick j of a window that ends with s picks of its n candidates is candidate
+// floor(j n / s).
+void testSelectionShareCap() {
+    std::cerr << "START: Test selection caps a window's share and lays it over the window... \t";
+    uint64_t x = 5150;
+    auto next = [&x]() { x = x * 6364136223846793005ULL + 1442695040888963407ULL; return x >> 33; };
+    UniqSketchConfig cfg;
+    cfg.kmerLen = 31;
+    cfg.minMargin = 1;                                      // no margin
+    cfg.sketchnum = 16;
+    cfg.numRef = 1;
+    cfg.outdir = ".";
+    const size_t windowLen = 100, windows = 16;
+    std::string genome(windowLen * windows, 'A');
+    for (char& c : genome) c = "ACGT"[next() % 4];
+    const std::string ref = "cap_ref.fa", candFile = "cap_ref.cand";
+    { std::ofstream o(ref); o << ">cap\n" << genome << "\n"; }
+    std::map<size_t, std::vector<uint32_t>> layout;         // window -> positions of its candidates
+    for (uint32_t i = 0; i < 60; i++) layout[0].push_back(i);
+    for (uint32_t i = 0; i < 40; i++) layout[3].push_back(300 + i);
+    for (uint32_t i = 0; i < 30; i++) layout[6].push_back(600 + 2 * i);
+    for (size_t w : {8u, 10u, 12u, 14u, 15u})
+        for (uint32_t i = 0; i < 4; i++) layout[w].push_back(static_cast<uint32_t>(w * windowLen + 10 * i));
+    size_t total = 0;
+    {
+        CandidateWriter w(candFile, cfg.kmerLen, ref);
+        scanFasta(ref, [&](const std::string& header, const std::string& seq, size_t) {
+            w.beginContig(header, seq.size());
+            for (const auto& win : layout)
+                for (uint32_t p : win.second) {
+                    assert(!lowComplexity(cfg, get_canonical(seq.substr(p, cfg.kmerLen))));    // usable, every one
+                    w.add(p);
+                    ++total;
+                }
+            w.endContig();
+        });
+        assert(w.good());
+    }
+    const size_t quota = static_cast<size_t>(cfg.sketchnum);
+    std::map<size_t, size_t> candShare, share;
+    for (const auto& win : layout) {
+        candShare[win.first] = std::max<size_t>(1, (win.second.size() * quota + total - 1) / total);
+        share[win.first] = 1;
+    }
+    size_t dealt = layout.size();
+    assert(dealt < quota);
+    for (bool more = true; more && dealt < quota;) {
+        more = false;
+        for (auto& sh : share) {
+            if (dealt == quota) break;
+            if (sh.second < candShare[sh.first]) { ++sh.second; ++dealt; more = true; }
+        }
+    }
+    assert(dealt == quota);
+    // The fixture is one where the cap binds: the candidate shares (7, 5, 4 and
+    // five of 1) add up to more than the quota, the three dense windows end below
+    // theirs, and not level: the common level is 3, and the two picks left over go
+    // to the first two of them in position order (4, 4, 3).
+    size_t sumShares = 0, capped = 0;
+    for (const auto& cs : candShare) { sumShares += cs.second; capped += share[cs.first] < cs.second; }
+    assert(sumShares > quota && capped == 3 && share[0] == share[3] && share[3] == share[6] + 1);
+
+    BloomFilter dbFilter(1 << 16, cfg.nhash1, cfg.kmerLen); // not read without a margin
+    std::ostringstream out;
+    const SketchStat st = getUniqSet(cfg, candFile, 0, out, dbFilter);
+    std::map<size_t, std::vector<uint32_t>> got;            // window -> picked positions, ascending
+    std::istringstream lines(out.str());
+    for (std::string line; std::getline(lines, line);) {
+        std::istringstream ls(line);
+        std::string seq, name, contig;
+        unsigned id, n;
+        uint32_t pos;
+        ls >> seq >> id >> name >> n >> contig >> pos;
+        assert(seq == get_canonical(genome.substr(pos, cfg.kmerLen)));
+        got[pos / windowLen].push_back(pos);
+    }
+    assert(st.selected == quota);                           // candidates to spare: the quota is reached
+    assert(got.size() == layout.size());                    // every window that has a candidate supplies
+    for (const auto& win : layout) {
+        const std::vector<uint32_t>& cand = win.second;
+        const std::vector<uint32_t>& picks = got[win.first];
+        const size_t s = share[win.first];
+        assert(picks.size() == s);
+        for (size_t j = 0; j < s; j++) assert(picks[j] == cand[j * cand.size() / s]);   // over the whole window
+    }
+    std::remove(ref.c_str());
+    std::remove(candFile.c_str());
+    std::cerr << "PASSED: Test selection caps a window's share and lays it over the window\n";
+}
+
 int main() {
     testScanFastaHeaderLine();       // first: it forks (exitStatusOf), and has to while the process has one thread
 
@@ -2082,6 +2190,7 @@ int main() {
     testStatedGzipSize();
     testGzipCutAtFullBuffer();
     testCompareFiles();
+    testSelectionShareCap();
 
     std::cerr << "UniqSketch: All tests PASSED!\n\n";
     return 0;
