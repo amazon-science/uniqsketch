@@ -35,7 +35,19 @@ if(OpenMP_CXX_FOUND)
     target_link_libraries(uniqsketch PRIVATE OpenMP::OpenMP_CXX)
     target_link_libraries(querysketch PRIVATE OpenMP::OpenMP_CXX)
     target_link_libraries(comparesketch PRIVATE OpenMP::OpenMP_CXX)
+else()
+    # Not an error: the tools build without OpenMP and give the same results. But
+    # their parallel loops are OpenMP's, so -t is accepted and nearly all of the
+    # work stays on one thread, which nothing else tells the user.
+    message(WARNING "OpenMP not found: the tools are built without it. They accept -t, but "
+                    "uniqsketch and comparesketch run on one thread and querysketch "
+                    "searches the reads on one.")
 endif()
+
+# `cmake --install <build directory>` (or the install target) copies the three
+# tools to bin/ under the install prefix.
+include(GNUInstallDirs)
+install(TARGETS uniqsketch querysketch comparesketch RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 # --- Tests ---
 
@@ -49,8 +61,13 @@ if(OpenMP_CXX_FOUND)
     target_link_libraries(uniqsketchtest PRIVATE OpenMP::OpenMP_CXX)
 endif()
 
+# Sorts index keys with parallelSort, whose bucketed path is taken on two or more
+# OpenMP threads only, so it needs OpenMP to reach it.
 add_executable(querysketchtest test/querysketchtest.cpp)
 target_link_libraries(querysketchtest PRIVATE ZLIB::ZLIB Threads::Threads)
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(querysketchtest PRIVATE OpenMP::OpenMP_CXX)
+endif()
 
 add_executable(bloomfiltertest test/bloomfiltertest.cpp)
 # The concurrency test for insert_make_change uses std::thread
