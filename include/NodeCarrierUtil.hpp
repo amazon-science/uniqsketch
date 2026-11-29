@@ -385,6 +385,12 @@ inline std::vector<uint64_t> sampleGenome(const UniqSketchConfig& cfg, const std
         }
     }, wrapPad(cfg));
     std::sort(out.begin(), out.end());
+    // Every genome's sample is held until the levels are built, and push_back
+    // leaves a vector the capacity of its last doubling: 2^17 entries for the
+    // 71 000 to 90 000 of an E. coli genome, 120.0 MiB held for 73.7 MiB of
+    // samples on 120 genomes. Fitted, the 1 000-genome build peaked 396 MiB lower
+    // at 32 threads (18 426 180 kB against 18 831 764, one build each).
+    out.shrink_to_fit();
     return out;
 }
 inline GenomeSamples sampleGenomes(const UniqSketchConfig& cfg, const std::vector<std::string>& refFiles,
