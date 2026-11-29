@@ -948,6 +948,96 @@ void testIndexDirectory() {
     std::cerr << "PASSED: Test index directory against a search of all entries\n";
 }
 
+void testSignatureLog(QuerySketchConfig cfg) {
+    std::cerr << "START: Test signature log and the reads behind its counts... \t";
+
+    /*
+    The log has a line per signature with a count, each with the number of reads of
+    its reference. A reference without reads is passed over, its signatures not
+    walked. First the writer alone, on a reference of each kind; a count without a
+    read, which had a line with 0 reads, has none now. Then the rule that makes this
+    the same log: a read pass leaves no count without a read. One read holds a
+    signature of two references, so the second is counted after the first within the
+    read; its name is empty, which is a read all the same; two reads have one name.
+    Every read that holds a signature is in the sample twice, the nameless one as it
+    is and the named one as its reverse complement: --solid counts a k-mer from its
+    second sighting on, and a read seen once would leave it nothing to hold the rule
+    on.
+    */
+    cfg.out = "out_querysketch_siglog.tsv";
+    auto logLines = [&] {
+        std::vector<std::string> lines;
+        std::ifstream in("log_out_querysketch_siglog.tsv");
+        std::string line;
+        while (std::getline(in, line)) lines.push_back(line);
+        if (lines.size() > 1) std::sort(lines.begin() + 1, lines.end());     // a map's order is not defined
+        return lines;
+    };
+    {
+        const std::vector<std::string> sketchRef = {"two_hit", "silent", "one_hit", "reads_only", "count_only", "beyond"};
+        const std::vector<SketchHash> refSigCount{
+            {{"AAAC", 3}, {"AAAG", 0}, {"AAAT", 1}},        // two of its three signatures hit, on two reads
+            {{"GGGA", 0}, {"GGGC", 0}},                     // nothing hit, no read
+            {{"CCCA", 7}},                                  // after a reference that is passed over
+            {{"TTTA", 0}},                                  // reads (of signatures without a counter) and no count
+            {{"ACGT", 5}},                                  // a count and no read, which no read pass leaves
+            {{"TGCA", 0}}};                                 // past the end of the read sets, no count
+        const std::vector<std::unordered_set<std::string>> refRead{{"r1", "r2"}, {}, {"r3"}, {"r4"}, {}};
+        writeSignatureLog(cfg, sketchRef, refSigCount, refRead);
+        assert(logLines() == std::vector<std::string>({"ref\ttotal_reads\tsignature\tcount",
+                                                        "one_hit\t1\tCCCA\t7", "two_hit\t2\tAAAC\t3", "two_hit\t2\tAAAT\t1"}));
+    }
+
+    const unsigned k = 21;
+    const std::string a = randDNA(60, 7001), b = randDNA(60, 7002), c = randDNA(60, 7003);
+    const std::vector<std::string> sketchRef = {"first_in_read", "second_in_read", "same_name", "unhit"};
+    const std::vector<std::string> sig = {a.substr(5, k), a.substr(30, k), b.substr(10, k), randDNA(k, 7004)};
+    {
+        const std::string qual(60, 'I');
+        std::ofstream out("siglog.fq");
+        out << "@\n" << a << "\n+\n" << qual << "\n@\n" << a << "\n+\n" << qual << "\n"
+            << "@same\n" << b << "\n+\n" << qual << "\n@same\n" << revComp(b) << "\n+\n" << qual << "\n"
+            << "@other\n" << c << "\n+\n" << qual << "\n";
+    }
+    cfg.kmerLen = k;
+    for (int solid : {0, 1}) {
+        cfg.solid = solid;
+        SketchHash sketchHash;
+        std::vector<SketchHash> refSigCount(sig.size());
+        for (unsigned r = 0; r < sig.size(); r++) {
+            sketchHash.emplace(sig[r], r);
+            refSigCount[r].emplace(sig[r], 0);
+        }
+        std::vector<unsigned> sketchCount(sig.size());
+        std::vector<std::unordered_set<std::string>> refRead(sig.size());
+        querySampleBatch(cfg, {"siglog.fq"}, sketchHash, sketchCount, refSigCount, refRead);
+        std::vector<unsigned> counted(sig.size());
+        for (unsigned r = 0; r < sig.size(); r++) {
+            counted[r] = refSigCount[r].at(sig[r]);
+            assert((counted[r] > 0) == !refRead[r].empty() && (sketchCount[r] > 0) == !refRead[r].empty());
+        }
+        // Without --solid both sightings of a signature are counted. With it the read
+        // filter takes the first, or neither where it mistakes the first for a
+        // repeat, which is not this test's: one at least is counted.
+        for (unsigned r = 0; r < 3; r++) assert(solid ? counted[r] >= 1 : counted[r] == 2);
+        assert(counted[3] == 0);
+        if (!solid) assert(sketchCount == std::vector<unsigned>({2, 2, 2, 0}));
+        assert(refRead[0] == std::unordered_set<std::string>({""}) && refRead[1] == refRead[0]);
+        assert(refRead[2] == std::unordered_set<std::string>({"same"}) && refRead[3].empty());
+        generateQueryResult(cfg, sketchCount, sketchRef, refSigCount, refRead, cfg.out);
+        assert(logLines() == std::vector<std::string>({"ref\ttotal_reads\tsignature\tcount",
+                                                        "first_in_read\t1\t" + sig[0] + "\t" + std::to_string(counted[0]),
+                                                        "same_name\t1\t" + sig[2] + "\t" + std::to_string(counted[2]),
+                                                        "second_in_read\t1\t" + sig[1] + "\t" + std::to_string(counted[1])}));
+    }
+    std::remove("siglog.fq");
+    std::remove(cfg.out.c_str());
+    std::remove("log_out_querysketch_siglog.tsv");
+    std::remove("logread_out_querysketch_siglog.tsv");
+
+    std::cerr << "PASSED: Test signature log and the reads behind its counts\n";
+}
+
 int main() {
     QuerySketchConfig cfg;
     cfg.ref = "expected_out_uniqsketch.txt";
@@ -977,6 +1067,7 @@ int main() {
     testCarrierStatus();
     testSampleWithoutKmers(cfg);
     testIndexDirectory();
+    testSignatureLog(cfg);
 
     std::cerr << "QuerySketch: All tests PASSED!\n\n";
     return 0;

@@ -826,6 +826,8 @@ void queryReads(const QuerySketchConfig& cfg, const std::vector<std::string>& sa
             }
 
             // Merge this batch: counts, and the read behind each hit, named once.
+            // A target that is counted here gets a read here: writeSignatureLog
+            // passes over the references without reads on the strength of that.
             if (!mine.empty()) {
                 nameId.assign(seqBatch.size(), UINT32_MAX);
                 std::lock_guard<std::mutex> lk(mergeMu);
@@ -1130,6 +1132,12 @@ inline void writeSignatureLog(const QuerySketchConfig& cfg,
     std::ofstream logSig(prefixBasename(cfg.out, "log_"));
     logSig << "ref\ttotal_reads\tsignature\tcount\n";
     for (unsigned i = 0; i < refSigCount.size(); i++) {
+        // A signature with a count has a read behind it (queryReads leaves the read
+        // of every hit it counts with the hit's target), so a reference without
+        // reads has no line, and its map is not walked: 7.6 M signatures over the
+        // 5 493 leaves of that index, of which 0 to 9 have reads in a mixture of its
+        // validation sweep.
+        if (i < refRead.size() && refRead[i].empty()) continue;
         for (const auto& [sig, count] : refSigCount[i]) {
             if (count) {
                 logSig << sketchRef[i] << "\t" << refRead[i].size()
