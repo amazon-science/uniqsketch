@@ -533,41 +533,8 @@ void testScanFastaLineEndings() {
     std::cerr << "PASSED: Test scanFasta line endings\n";
 }
 
-#include <sys/wait.h>
-#include <unistd.h>
-
-// The exit status of `call` run in a child process, what it writes to stderr going
-// to the file `errPath`: for a check that ends the process, as scanFasta does on a
-// reference it refuses. Nothing the child does reaches this process. It runs on one
-// thread: the threads of this process's OpenMP team do not exist in it.
-//
-// The test that asks this has to be the first one main() runs, so that the process
-// has one thread when it forks. The child of a process with an OpenMP team ends
-// without the team's threads, and a leak checker that looks at the child then
-// (-fsanitize=address with detect_leaks=1, the CI's sanitizer job) cannot stop
-// them: the runtime of GCC 11.2 writes "Running thread N was not suspended. False
-// leaks are possible." to the child's stderr, which is then not the one line it is
-// compared with (that of g++ 7.3.1 writes nothing), and what only those threads
-// held may be counted as leaked, which changes the exit status.
-template <typename Call>
-static int exitStatusOf(Call call, const std::string& errPath) {
-    std::cout.flush();
-    std::fflush(nullptr);
-    const pid_t child = fork();
-    assert(child >= 0);
-    if (child == 0) {
-#ifdef _OPENMP
-        omp_set_num_threads(1);
-#endif
-        if (!std::freopen(errPath.c_str(), "w", stderr)) _exit(99);
-        call();
-        _exit(0);
-    }
-    int status = 0;
-    const pid_t waited = waitpid(child, &status, 0);
-    assert(waited == child);
-    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-}
+// exitStatusOf (TestUtil.hpp) runs a check that ends the process in a child. The test that asks it has
+// to be the first one main() runs, so that the process has one thread when it forks.
 
 // What a reference file can begin with. Sequence before the first header line is
 // refused by headerLineDefect, which uniqsketch asks of every reference before it

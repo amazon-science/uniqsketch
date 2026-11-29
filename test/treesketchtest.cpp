@@ -26,6 +26,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "TestUtil.hpp"
 #include "SketchPairsUtil.hpp"   // before TreeSketchUtil.hpp, as in uniqsketch
 #include "TreeSketchUtil.hpp"
 #include "TreeFileUtil.hpp"
@@ -2746,18 +2747,7 @@ void testIndexFormat() {
 void testRecordIndexFormatExit() {
     std::cerr << "START: Test recordIndexFormat exit... \t";
     const std::string noDir = treeBuildParamsPath("ixf_no_such_directory");
-    std::cout.flush();
-    std::fflush(nullptr);
-    const pid_t child = fork();
-    assert(child >= 0);
-    if (child == 0) {
-        if (!std::freopen("ixf_stderr.txt", "w", stderr)) _exit(3);
-        recordIndexFormat(noDir, 2);
-        _exit(0);                                       // not reached: the function ends the process
-    }
-    int status = 0;
-    assert(waitpid(child, &status, 0) == child);
-    assert(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_FAILURE);
+    assert(exitStatusOf([&] { recordIndexFormat(noDir, 2); }, "ixf_stderr.txt") == EXIT_FAILURE);
     std::ifstream said("ixf_stderr.txt");
     assert(std::string((std::istreambuf_iterator<char>(said)), {}) ==
            "Error: could not write the index's format (index_format) to " + noDir + "\n");

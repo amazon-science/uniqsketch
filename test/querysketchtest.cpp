@@ -447,41 +447,8 @@ void testReadPass(QuerySketchConfig cfg) {
 #include <cstring>
 #include <functional>
 
-// The exit status of `call` run in a child process, what it writes to stderr going
-// to the file `errPath`: for a check that ends the process, as queryReads does on a
-// read file it refuses. Nothing the child does reaches this process. It starts on
-// one thread and with OpenMP set to one: the threads of an OpenMP team of this
-// process would not exist in it. A team that the child asks for by its number of
-// threads, as a load of the index on four does, is its own.
-//
-// The test that asks this has to run before any test that starts an OpenMP team,
-// and to keep this process on one thread itself, so that the process has one
-// thread when it forks. The child of a process with a team ends without the team's
-// threads, and a leak checker that looks at the child then (-fsanitize=address with
-// detect_leaks=1, the CI's sanitizer job) cannot stop them: the runtime of GCC 11.2
-// writes "Running thread N was not suspended. False leaks are possible." to the
-// child's stderr, which is then not the lines it is compared with (that of g++
-// 7.3.1 writes nothing), and what only those threads held may be counted as
-// leaked, which changes the exit status.
-template <typename Call>
-static int exitStatusOf(Call call, const std::string& errPath) {
-    std::cout.flush();
-    std::fflush(nullptr);
-    const pid_t child = fork();
-    assert(child >= 0);
-    if (child == 0) {
-#ifdef _OPENMP
-        omp_set_num_threads(1);
-#endif
-        if (!std::freopen(errPath.c_str(), "w", stderr)) _exit(99);
-        call();
-        _exit(0);
-    }
-    int status = 0;
-    const pid_t waited = waitpid(child, &status, 0);
-    assert(waited == child);
-    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-}
+// exitStatusOf (TestUtil.hpp) runs a check that ends the process in a child. The tests that ask it have
+// to run before any test that starts an OpenMP team, and to keep this process on one thread themselves.
 
 // A FASTQ read file that stops inside a record is refused wherever the cut falls,
 // with the message the cut after the '+' line always had; kseq reports that cut
@@ -805,22 +772,12 @@ void testReadFileCutAtFullBuffer(QuerySketchConfig cfg) {
     // How the pass over the file ends: 0 when it read every read, 1 when it ended the
     // process with one line that names the file, anything else otherwise.
     const auto pass = [&](const std::string& path) {
-        std::cout.flush();
-        std::fflush(nullptr);
-        const pid_t child = fork();
-        assert(child >= 0);
-        if (child == 0) {
-#ifdef _OPENMP
-            omp_set_num_threads(1);                             // the team of this process does not exist in the child
-#endif
-            if (!std::freopen("cutreads.err", "w", stderr)) _exit(99);
+        const int status = exitStatusOf([&] {
             QueryTally tally(index);
             queryReads(cfg, {path}, index, tally);
-            _exit(tally.sampleReads == others + 1 && tally.sampleHasKmer ? 0 : 98);
-        }
-        int status = 0;
-        assert(waitpid(child, &status, 0) == child);
-        if (!WIFEXITED(status) || WEXITSTATUS(status) != 1) return WIFEXITED(status) ? WEXITSTATUS(status) : 97;
+            if (!(tally.sampleReads == others + 1 && tally.sampleHasKmer)) _exit(98);
+        }, "cutreads.err");
+        if (status != 1) return status < 0 ? 97 : status;
         std::ifstream in("cutreads.err", std::ios::binary);
         const std::string said((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         const std::string head = "Error: " + path + ": ", tail = " (unreadable, truncated or corrupt file?)\n";

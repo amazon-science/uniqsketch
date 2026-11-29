@@ -84,8 +84,6 @@ struct UniqSketchConfig {
     }
 };
 
-using SketchHash = std::unordered_map<std::string, unsigned>;
-
 /**
  * What is said of a reference in which sequence precedes the first header line:
  * line `lineNo` (from 1) is its first line that holds text and begins with the
