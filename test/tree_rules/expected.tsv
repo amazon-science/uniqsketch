@@ -61,6 +61,16 @@ S40_D_b1read_qbread	idx	S40_D_b1read_qbread.fq	-	0	D:strain,B1:strain	KNOWN: a l
 S41_V	idx	S41_V.fq	-	0	V:strain	within-group mask, carrier lists of one and of two: with no carrier in the sample every signature is in use
 S42_V_T	idx	S42_V_T.fq	-	0	V:strain,T:strain	within-group mask, a list of two carriers: the signatures that list T are withheld when T is present and U is not
 S43_V_U	idx	S43_V_U.fq	-	0	V:strain,U:strain	within-group mask, a list of two carriers: the signatures that list U are withheld when U is present and T is not, whatever U's place in the list
+# Flat queries: an index named flat:NAME is NAME's sketch_uniq.tsv queried without --tree. flat:idx is the leaf
+# sketch of the tree index. flat:cluster_1500 is the sketch of uniqsketch --cluster=1500 on the same genomes
+# (build_cluster in run_tree_rules.py), which keeps one reference of each cluster: X1 for X1, X1s, X2 and X3,
+# Y1 for Y2, A1 for A2, B1 for B2.
+F_breadth_S15	flat:idx	S15_V_amplicon.fq	-	0	-	flat breadth floor: one locus at depth is withheld
+F_breadth0_S15	flat:idx	S15_V_amplicon.fq	--breadth=0	0	V:strain	--breadth=0 reports the withheld reference
+F_mix_S22	flat:idx	S22_mix.fq	-	0	X2:strain,A1:strain,U:strain,D:strain	flat query of a leaf sketch: the references with signatures of their own, abundance following coverage (20:10:5:5)
+C_member_S07	flat:cluster_1500	S07_Y2.fq	-	0	Y1:strain	--cluster: the reads of a member, which is not in the sketch, come back under its representative, and no other row
+C_rep_S11	flat:cluster_1500	S11_X1.fq	-	0	X1:strain	--cluster: a representative is reported as itself
+C_hidden_S01	flat:cluster_1500	S01_X2.fq	-	0	-	KNOWN: a member is found only through the signatures of its representative that it carries; X2 carries none of X1's, which lie in the block only X1 and X1s hold, and its reads leave no row
 O_rcutoff2_S17	idx	S17_B2_b1read.fq	--rcutoff=2	0	cluster_L1_B2:family:B1|B2	--rcutoff=2: the single read no longer suppresses the family
 O_rcutoff2_S19	idx	S19_D_b1read2.fq	--rcutoff=2	0	D:strain	--rcutoff=2: two reads are not a call
 O_nogroup_S12	idx	S12_W.fq	--no-group-signatures	0	cluster_L1_W:family:V|W	--no-group-signatures: W falls back to its family
