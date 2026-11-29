@@ -10,6 +10,7 @@
 #include "ntcard.hpp"
 #include "UniqSketchUtil.hpp"
 #include "ClusterUtil.hpp"
+#include "SketchPairsUtil.hpp"   // before TreeSketchUtil.hpp: the tree step above 20 000 references
 #include "TreeSketchUtil.hpp"
 #include "TreeFileUtil.hpp"
 #include "GroupSketchUtil.hpp"

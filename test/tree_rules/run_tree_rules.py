@@ -257,6 +257,21 @@ def tree_file_refusal(bindir, work):
           (rc, "given" if reason in said else "not given", "named" if named else "not named", len(left)))
 
 
+def direct_pass_compiled(bindir):
+    """INDEX: uniqsketch is the tool with the direct pair pass of the tree step (SketchPairsUtil.hpp).
+
+    buildHierarchicalTree takes that pass above 20 000 references only where src/uniqsketch.cpp
+    includes SketchPairsUtil.hpp before TreeSketchUtil.hpp. No build of a suite has that many
+    references, so with the include dropped the tool was the one without the pass, byte for byte,
+    and every test passed. The pass's refusal text is in the binary only when it is compiled in.
+    """
+    with open(os.path.join(bindir, "uniqsketch"), "rb") as fh:
+        compiled = b"sketch hashes are held by two references or more" in fh.read()
+    check("INDEX", "-", "uniqsketch holds the direct pair pass of the tree step (sets above 20 000 references)", compiled,
+          "the text of sketchPairsBelow's refusal is not in the binary: src/uniqsketch.cpp does not include "
+          "SketchPairsUtil.hpp before TreeSketchUtil.hpp")
+
+
 def rebuild_with_sizes(bindir, work, threads):
     """Four runs of uniqsketch with --minhash-size; their exit statuses, by directory under variants/.
 
@@ -787,6 +802,7 @@ def main():
         sized = rebuild_with_sizes(bindir, work, args.build_threads)
     tree_file_check(work, rebuilt)
     tree_file_refusal(bindir, work)
+    direct_pass_compiled(bindir)
     minhash_size_checks(work, sized)
     tiny = cardinality_memory_check(bindir, work, args.build_threads)
     leaf_size_checks(bindir, work, args.build_threads, reuse, tiny)

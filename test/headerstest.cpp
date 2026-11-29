@@ -13,6 +13,7 @@
 #include "UniqSketchUtil.hpp"
 #include "QuerySketchUtil.hpp"
 #include "CompareSketchUtil.hpp"
+#include "SketchPairsUtil.hpp"   // before TreeSketchUtil.hpp, as in uniqsketch
 #include "TreeSketchUtil.hpp"
 #include "TreeFileUtil.hpp"
 #include "GroupSketchUtil.hpp"
