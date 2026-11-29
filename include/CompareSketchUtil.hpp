@@ -3,7 +3,11 @@
 
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <cstring>
+#include <iomanip>
+#include <limits>
+#include <sstream>
 
 #include "SequenceUtil.hpp"
 #include "BloomFilter.hpp"
@@ -33,6 +37,20 @@ struct CompareSketchConfig {
 };
 
 /**
+ * Bits per element that give a Bloom filter of `nhash` hash functions the
+ * false-positive rate `fpr` when it holds the elements it was sized for:
+ * FPR p = (1 - e^(-h/b))^h  =>  b = -h / ln(1 - p^(1/h)), rounded up. Not a finite
+ * number when p^(1/h) is too small to be told from 0 beside 1 (p of 1.7e-49 or less
+ * with three hash functions), and 0 when it cannot be told from 1 (the one double
+ * below 1 with three hash functions, the 255 below 1 with 512).
+ */
+double fprBits(double fpr, unsigned nhash) {
+    const double h = static_cast<double>(nhash);
+    const double b = -h / std::log(1.0 - std::pow(fpr, 1.0 / h));
+    return std::ceil(b);
+}
+
+/**
  * Option values no comparison can use. Returns an empty string, or what is wrong.
  *
  * -k 0 and -b 0 were taken as given and wrote a table with exit status 0. With
@@ -47,6 +65,40 @@ struct CompareSketchConfig {
  */
 std::string unusableOptions(const CompareSketchConfig& cfg) {
     if (cfg.kmerLen < 1 || cfg.bits < 1 || cfg.nhash < 1) return "-k, -b and -d must be at least 1";
+    // The bits per element are -b, or what --fpr asks for (fprBits). A rate that asks
+    // for more than the field holds (3.4e-28 or less with three hash functions) was
+    // converted all the same: --fpr 1e-60 gave "0 bits/element", from an infinite
+    // number, and with it the table of the -b 0 that the line above refuses. So did
+    // a rate too close to 1 for the formula (--fpr 0.9999999999999999), which is
+    // written with the 16 digits that tell it from 1.
+    size_t bits = cfg.bits;
+    if (cfg.targetFpr > 0.0 && cfg.targetFpr < 1.0) {
+        const double asked = fprBits(cfg.targetFpr, cfg.nhash);
+        std::ostringstream what;
+        if (asked == 0.0) {
+            what << "--fpr " << std::setprecision(16) << cfg.targetFpr << " gives 0 bits per element with -d "
+                 << cfg.nhash << ": the rate is too close to 1";
+            return what.str();
+        }
+        if (!(asked >= 1.0 && asked <= static_cast<double>(UINT_MAX))) {
+            what << "--fpr " << cfg.targetFpr << " asks for more than " << UINT_MAX << " bits per element with -d "
+                 << cfg.nhash;
+            return what.str();
+        }
+        bits = static_cast<size_t>(asked);
+    }
+    // A LIST1 genome's filter has that many bits for each of -g elements. A product
+    // beyond a size_t wrapped: -g 1152921504606846976 at 16 bits was a filter of no
+    // bits. One within 511 of that limit wrapped where the blocked filter rounds its
+    // bits up to blocks of 512 (-g 1152921504606846945 at 16 bits; the standard
+    // filter rounds up to bytes). Either was the smallest filter, 16 KB, and wrote
+    // its table with exit status 0.
+    if (cfg.dbfSize > (std::numeric_limits<size_t>::max() - 511) / bits) {
+        std::ostringstream what;
+        what << "-g " << cfg.dbfSize << " at " << bits << (bits == 1 ? " bit" : " bits")
+             << " per element is more bits than a filter can have";
+        return what.str();
+    }
     return std::string();
 }
 

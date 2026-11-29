@@ -54,13 +54,14 @@ e2etest: test/e2etest.cpp
 # Rule-stack test of the tree query, through the binaries: runTreeQuery lives in
 # src/querysketch.cpp, where no in-process suite can call it. Generates 16
 # synthetic genomes and their reads, builds a tree index and checks 71 queries
-# against test/tree_rules/expected.tsv (a few seconds; needs python3).
-# The two tools are file targets here, so they are rebuilt only when a source is
+# against test/tree_rules/expected.tsv (a few seconds; needs python3). Its last
+# stage runs command lines of all three tools that main() has to refuse.
+# The tools are file targets here, so they are rebuilt only when a source is
 # newer than the binary (the uniqsketch and querysketch targets always compile).
 bin/%: src/%.cpp $(wildcard include/*.hpp) $(wildcard vendor/*)
 	$(MAKE) bin_dir $*
 
-treerulestest: bin/uniqsketch bin/querysketch
+treerulestest: bin/uniqsketch bin/querysketch bin/comparesketch
 	python3 test/tree_rules/run_tree_rules.py bin test/tree_rules_work
 
 # Suites are chained with && so the first failing one fails the target; joined

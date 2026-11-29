@@ -17,6 +17,7 @@
 #include "GroupSketchUtil.hpp"
 #include "NodeCarrierUtil.hpp"
 #include "FileUtil.hpp"
+#include "OptionUtil.hpp"
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -1130,23 +1131,28 @@ int main(int argc, char* const argv[]) {
     int longIndex = -1;     // set by getopt_long for a long option only, so reset for every option
     for (int c; (c = getopt_long(argc, argv, shortopts, longopts, &longIndex)) != -1; longIndex = -1) {
         std::istringstream arg(optarg != nullptr ? optarg : "");
+        // What is wrong with the argument of a numeric option, if anything (optionValue,
+        // OptionUtil.hpp). A negative -h or -s and a -b of 0 are refused after the loop.
+        std::string refusal;
         switch (c) {
         case '?':
             die = true;
             break;
-        case 't': arg >> cfg.threads;         break;
+        case 't': refusal = optionValue(arg, cfg.threads, 0u, MAX_THREADS); break;
         case 'o': arg >> cfg.out;             break;
         case 'l': arg >> cfg.r1;              break;
         case 'r': arg >> cfg.r2;              break;
         case 'g': arg >> cfg.ref;             break;
-        case 'h': arg >> explicitHit; hitGiven = true; break;
-        case 'a': arg >> cfg.abundanceCutoff; break;
-        case 's': arg >> cfg.readCutoff; readCutoffGiven = true; break;
-        case 'b': arg >> cfg.bits;            break;
-        case OPT_BREADTH: arg >> cfg.breadth; breadthGiven = true; break;
+        case 'h': refusal = optionValue(arg, explicitHit); hitGiven = true; break;
+        case 'a': refusal = optionValue(arg, cfg.abundanceCutoff); break;
+        case 's': refusal = optionValue(arg, cfg.readCutoff); readCutoffGiven = true; break;
+        case 'b': refusal = optionValue(arg, cfg.bits); break;
+        case OPT_BREADTH: refusal = optionValue(arg, cfg.breadth); breadthGiven = true; break;
         case OPT_TREE: arg >> treeDir;         break;
-        case OPT_TREEPRUNE: arg >> cfg.treePruneHit; treeOnly.push_back("--tree-prune"); break;
-        case OPT_TREEBREADTH: arg >> cfg.treeBreadth; treeOnly.push_back("--tree-breadth"); break;
+        // A count of hits, compared as an unsigned number: a negative one was a floor
+        // no node could reach.
+        case OPT_TREEPRUNE: refusal = optionValue(arg, cfg.treePruneHit, 0); treeOnly.push_back("--tree-prune"); break;
+        case OPT_TREEBREADTH: refusal = optionValue(arg, cfg.treeBreadth); treeOnly.push_back("--tree-breadth"); break;
         case OPT_NOGROUPSIGS: cfg.noGroupSignatures = true; treeOnly.push_back("--no-group-signatures"); break;
         case OPT_HELP:
             std::cerr << USAGE_MESSAGE;
@@ -1155,12 +1161,12 @@ int main(int argc, char* const argv[]) {
             std::cerr << VERSION_MESSAGE;
             exit(EXIT_SUCCESS);
         }
-        if (optarg != nullptr && !arg.eof()) {
+        if (optarg != nullptr && (!refusal.empty() || !arg.eof())) {
             // By name: a long option without a short form has a code below 32, which
             // printed as a control character.
             if (longIndex >= 0) std::cerr << PROGRAM ": invalid value for --" << longopts[longIndex].name;
             else std::cerr << PROGRAM ": invalid value for -" << static_cast<char>(c);
-            std::cerr << ": `" << optarg << "'\n";
+            std::cerr << ": `" << optarg << "'" << (refusal.empty() ? "" : " ") << refusal << "\n";
             exit(EXIT_FAILURE);
         }
     }
@@ -1174,6 +1180,17 @@ int main(int argc, char* const argv[]) {
     // reported, with exit status 0.
     if (cfg.sketchHit < 0 || cfg.readCutoff < 0) {
         std::cerr << PROGRAM ": -h and -s cannot be negative\n";
+        die = true;
+    }
+    // -b 0 asks for a read filter of no bit. The blocked filter is then its smallest
+    // size, 16 KB, whatever the sample, and takes first occurrences for repeats: on
+    // the 4 613 reads of a rule-stack sample --solid counted 4 803 hits on one thread
+    // and 4 711 to 4 727 on two or four, as the threads met the filter, where -b 64
+    // counts 4 708. The standard filter ends in a division by zero (exit status 136).
+    // uniqsketch and comparesketch refuse it; it is refused here without --solid
+    // too, where nothing reads it, as comparesketch refuses it beside --fpr.
+    if (cfg.bits < 1) {
+        std::cerr << PROGRAM ": -b must be at least 1\n";
         die = true;
     }
     // Options that do nothing in this mode were ignored without a word: --breadth=0

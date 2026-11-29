@@ -8,6 +8,7 @@
 #include "CompareSketchUtil.hpp"
 #include "ntcard.hpp"
 #include "FileUtil.hpp"
+#include "OptionUtil.hpp"
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -82,20 +83,30 @@ int main(int argc, char** argv) {
     int longIndex = -1;     // set by getopt_long for a long option only, so reset for every option
     for (int c; (c = getopt_long(argc, argv, shortopts, longopts, &longIndex)) != -1; longIndex = -1) {
         std::istringstream arg(optarg != nullptr ? optarg : "");
+        // What is wrong with the argument of a numeric option, if anything (optionValue,
+        // OptionUtil.hpp). Values that are numbers and that no comparison can use are
+        // refused after the loop (unusableOptions).
+        std::string refusal;
         switch (c) {
         case '?':
             die = true;
             break;
-        case 't': arg >> cfg.threads; break;
-        case 'k': arg >> cfg.kmerLen; break;
-        case 'b': arg >> cfg.bits;    break;
-        case 'd': arg >> cfg.nhash;   break;
-        case 'g': arg >> cfg.dbfSize; break;
+        case 't': refusal = optionValue(arg, cfg.threads, 0u, MAX_THREADS); break;
+        case 'k': refusal = optionValue(arg, cfg.kmerLen); break;
+        case 'b': refusal = optionValue(arg, cfg.bits);    break;
+        case 'd': refusal = optionValue(arg, cfg.nhash, 0u, MAX_HASHES); break;
+        case 'g': refusal = optionValue(arg, cfg.dbfSize); break;
         case 'o': arg >> cfg.outfile; break;
-        case 'm': arg >> cfg.memBudgetGB; break;
+        // The budget is turned into bytes: more GB than a size_t of bytes holds wrapped.
+        case 'm': refusal = optionValue(arg, cfg.memBudgetGB, size_t(0), std::numeric_limits<size_t>::max() >> 30); break;
         case OPT_AUTOGSIZE: cfg.autoGsize = true; break;
         case OPT_AUTO: cfg.autoSize = true; break;
-        case OPT_FPR: arg >> cfg.targetFpr; break;
+        // A rate: 0 leaves the bits to -b; a negative one and 1 or more were ignored
+        // without a word.
+        case OPT_FPR:
+            refusal = optionValue(arg, cfg.targetFpr, 0.0);
+            if (refusal.empty() && cfg.targetFpr >= 1.0) refusal = "is not below 1";
+            break;
         case OPT_LOWMEM: cfg.memBudgetGB = 0; break;
         case OPT_HELP:
             std::cerr << USAGE_MESSAGE;
@@ -104,12 +115,12 @@ int main(int argc, char** argv) {
             std::cerr << VERSION_MESSAGE;
             exit(EXIT_SUCCESS);
         }
-        if (optarg != nullptr && !arg.eof()) {
+        if (optarg != nullptr && (!refusal.empty() || !arg.eof())) {
             // By name: a long option without a short form has a code below 32, which
             // printed as a control character.
             if (longIndex >= 0) std::cerr << PROGRAM ": invalid value for --" << longopts[longIndex].name;
             else std::cerr << PROGRAM ": invalid value for -" << static_cast<char>(c);
-            std::cerr << ": `" << optarg << "'\n";
+            std::cerr << ": `" << optarg << "'" << (refusal.empty() ? "" : " ") << refusal << "\n";
             exit(EXIT_FAILURE);
         }
     }
@@ -176,12 +187,10 @@ int main(int argc, char** argv) {
     omp_set_num_threads(cfg.threads);
 #endif
 
-    // Optional: derive bits-per-element from a target false-positive rate.
-    // FPR p = (1 - e^(-h/b))^h  =>  b = -h / ln(1 - p^(1/h)).
+    // Optional: derive bits-per-element from a target false-positive rate (fprBits;
+    // unusableOptions has refused a rate whose bits the field cannot hold).
     if (cfg.targetFpr > 0.0 && cfg.targetFpr < 1.0) {
-        double h = static_cast<double>(cfg.nhash);
-        double b = -h / std::log(1.0 - std::pow(cfg.targetFpr, 1.0 / h));
-        cfg.bits = static_cast<unsigned>(std::ceil(b));
+        cfg.bits = static_cast<unsigned>(fprBits(cfg.targetFpr, cfg.nhash));
         std::cerr << PROGRAM ": target FPR " << cfg.targetFpr
                   << " -> " << cfg.bits << " bits/element\n";
     }

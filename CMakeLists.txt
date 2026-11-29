@@ -98,7 +98,8 @@ add_test(NAME e2etest COMMAND e2etest WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/test
 
 # Rule-stack test of the tree query, through the built binaries: runTreeQuery
 # lives in src/querysketch.cpp, where no in-process suite can call it (see
-# test/tree_rules/run_tree_rules.py). Nothing is compiled; it needs Python 3.
+# test/tree_rules/run_tree_rules.py). Nothing is compiled; it needs Python 3. It
+# runs all three tools, which share the directory given to it.
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_test(NAME treerulestest
