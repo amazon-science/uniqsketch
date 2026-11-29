@@ -434,9 +434,13 @@ step from one representative to the next, not the width of a group. On the tree 
 5 493-genome *E. coli* index, 266 of the 1 143 nodes hold two genomes estimated at
 their level's threshold or more apart, the widest at four thresholds, and the nodes,
 counted at each level they span, are in 1 485 cases of 1 533 the groups that plain
-single linkage over all genomes makes of the same estimates. The estimate of a pair
-follows the k-mers its larger genome has and the smaller lacks (see the MinHash sketch
-size, below).
+single linkage over all genomes makes of the same estimates. Which genomes share a
+group depends on the thresholds to within a few per cent, and on the reference set:
+with every threshold 3 % higher, 254 of the 1 000 *E. coli* of the validation set and
+1 545 of the 5 493 are at level 0 in a group, or alone, with other members than
+before (none of the 120), and 5 of the 232 groups of the 1 000-genome tree are split
+in the 5 493-genome tree. The estimate of a pair follows the k-mers its larger genome
+has and the smaller lacks (see the MinHash sketch size, below).
 
 **More than 20 000 references.** Up to 20 000 references a level takes its groups in the
 order of a hash table of the C++ runtime, and the tree of a set is the one it always
@@ -629,8 +633,15 @@ hash function puts into the sketches: measured on the 5 493 *E. coli* of the
 validation set, outside the repository, two trees of the same genomes built with
 different hash functions had about 75 % of their nodes in common at 2 000 and about
 90 % at 20 000. No gain was found there in what the nodes hold or in which references
-can be reported, and nothing was measured there on detection: that takes a sweep on an
-index built with another size. The cost is in the tree step: on
+can be reported, and nothing was measured there on detection. On the 120 genomes one
+sweep was run: the index built at 20 000 gives the default index's detection table on
+the 280 validation mixtures (the contaminant as a strain row in 39 of 56 mixtures at
+0.01 % and as a family row in 11 more, in 56 of 56 from 0.1 % up, no false row; the
+same rows in every table, 273 tables identical byte for byte). That sweep does not put
+the larger sketch to the test: the eight genomes it mixes have the same entry at every
+level of both trees. What a larger sketch does to detection where it regroups the
+genomes of a sample is not measured: that takes an index of the 1 000 or the 5 493
+genomes built with another size, and its sweep. The cost is in the tree step: on
 the 120 genomes the sketch pass takes 35 to 37 ms per genome at 2 000 and 56 to 62 at
 20 000 on one thread, the pair counting 0.02 s and 0.21 to 0.24 s, and the whole step
 0.64 to 0.66 s and 1.22 to 1.26 s at 8 threads, of a build of 67 to 69 s; a sketch is
@@ -769,6 +780,11 @@ never recurs, so this removes most error-induced k-mers before they can be match
 against the index. It is worth enabling on real data of reasonable depth. The
 trade-off is coverage-dependent: at very low coverage a genuine signature may
 legitimately appear only once, so `--solid` can suppress a true low-abundance call.
+Measured on a flat margin-1 index of the 120 *E. coli* genomes (`-c5000`; 40 mixtures
+of 3 M reads, 4 threads): the first sighting of a signature is not counted and one hit
+is given back per reference, so a 1 % contaminant is reported at 0.38 %; the
+contaminant keeps its row in 8 of 8 mixtures at 1 % and above, in 2 of 8 at 0.1 % and
+in none of 8 at 0.01 %; and the false rows of those tables fall from 3 599 to 92.
 Prefer it for typical-depth samples, and leave it off when chasing organisms near
 the detection floor.
 
