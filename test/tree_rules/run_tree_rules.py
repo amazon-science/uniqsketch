@@ -1465,6 +1465,10 @@ def rule_checks(R, facts, ix):
 # load does with a within-group signature before a read is seen. The fixture's genomes
 # give the build no such line, so the index as built cannot show it.
 GROUP_DUP = "group_dup"         # the added line repeats a leaf signature of its leaf
+GROUP_FAR = "group_locus_far"   # the added line gives Y1 a signature 501 bases after its last one
+GROUP_NEAR = "group_locus_near"         # 500 bases after it
+GROUP_CONTIG = "group_locus_contig"     # at its position, on another contig
+GROUP_DROPPED = "group_locus_dropped"   # 501 bases after it, the k-mer being a leaf signature of Y1
 
 
 def leaf_rows(work, name):
@@ -1493,6 +1497,22 @@ def group_line_variants(work):
     if x2:                      # none: not the fixture's index, which index_checks reports
         mk(GROUP_DUP, x2[len(x2) // 2][:6] + ["-", "cluster_L1_X1"])
 
+    # One within-group signature for Y1, an 81-mer no genome holds, beside its leaf
+    # signatures, which are one locus (index_checks). Y1 carries signatures of node X and
+    # is put to the exclusion test on the loci of its own signatures, the within-group
+    # ones included: at 12x (S29) it may be present with one locus and is excluded with
+    # two. A second locus begins more than LOCUS_GAP bases after the last signature of a
+    # contig, or on another contig. A within-group signature that the load drops, here a
+    # leaf signature of Y1 again, has no place among them wherever its line puts it.
+    y1 = leaf_rows(work, "Y1")
+    if not y1:
+        return
+    contig, last = y1[0][4], max(int(r[5]) for r in y1)
+    absent = gen_fixture.rand_dna(81, 4242)
+    for name, kmer, where, pos in ((GROUP_FAR, absent, contig, last + LOCUS_GAP + 1), (GROUP_NEAR, absent, contig, last + LOCUS_GAP),
+                                   (GROUP_CONTIG, absent, contig + "_2", last), (GROUP_DROPPED, y1[0][0], contig, last + LOCUS_GAP + 1)):
+        mk(name, [kmer, y1[0][1], "Y1", y1[0][3], where, str(pos), "-", "cluster_L1_Y2"])
+
 
 def group_line_checks(work, R):
     """RULE: what the added within-group lines did (cases G_*)."""
@@ -1505,6 +1525,19 @@ def group_line_checks(work, R):
     a, b = hits("G_dup_S01"), hits("S01_X2")
     check("RULE", "G_dup_S01", "the repeated signature was hit, and the log has it once with the hits it has on the index as built",
           len(a) == 1 and a == b and a[0] > 0, "hits %s, on the index as built %s" % (a, b))
+
+    # Of node X's two carriers with signatures, SB is excluded on its two loci and Y1 follows its
+    # own; the carried signatures that Y1 alone kept aside are in use once it is excluded.
+    built = R["S29_X2_12x"].settle().get("used", 0)
+    for case, loci, excluded, possible in (("G_far_S29", "two loci", 2, 0), ("G_contig_S29", "two loci", 2, 0),
+                                           ("G_near_S29", "one locus", 1, 1), ("G_dropped_S29", "one locus", 1, 1)):
+        s = R[case].settle()
+        more = s.get("used", 0) - built
+        check("RULE", case, "Y1's signatures are at %s: %d carrier(s) excluded on their own loci, %d possible, %s" %
+              (loci, excluded, possible, "more carried signatures in use than in S29" if possible == 0 else
+               "as many carried signatures in use as in S29"),
+              s.get("excluded") == excluded and s.get("possible") == possible and (more > 0 if possible == 0 else more == 0),
+              "%s; %d in use in S29" % (s, built))
 
 
 # ---------------------------------------------------------------- CLI: what the tools refuse, and what they still take

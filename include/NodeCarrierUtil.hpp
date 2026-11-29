@@ -169,7 +169,9 @@ inline std::vector<unsigned> countSignatureLoci(const std::string& leafSketch, s
  * position) of its leaf signatures, as loadSketch collects them when asked
  * (SignaturePositions), so the leaf sketch is not read a second time (1.5 GB and
  * 2.5 s of every query on the 5 493-genome index). The result is the same: the
- * positions are sorted before the loci are counted.
+ * positions are sorted before the loci are counted. The tree query adds the
+ * within-group signatures to `pos` itself, by std::hash of the contig name as
+ * here, and gives no `extra`.
  */
 inline std::vector<unsigned> countSignatureLoci(std::vector<std::vector<std::pair<uint64_t, uint32_t>>> pos,
                                                 size_t nLeaves,
