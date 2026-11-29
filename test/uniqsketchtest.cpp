@@ -1981,6 +1981,63 @@ void testGzipCutAtFullBuffer() {
     std::cerr << "PASSED: Test a gzip stream cut where a read buffer fills is recognised\n";
 }
 
+// compareFiles (TestUtil.hpp) is what the golden-file assertions of this suite and
+// of querysketchtest rest on, and its first argument there is the file the code
+// under test has just written. Two files are equal when both can be opened and hold
+// the same bytes: an output that is missing, empty, cut short or longer is not the
+// expected file, whichever of the two is named first.
+void testCompareFiles() {
+    std::cerr << "START: Test compareFiles... \t";
+    auto put = [](const std::string& path, const std::string& bytes) {
+        std::ofstream o(path, std::ios::binary);
+        o << bytes;
+    };
+    const std::string expected = "AGGCTACAAA\t0\tref_1\nGAGACTGAAC\t0\tref_1\n";
+    std::string crlf, oneByte = expected;
+    for (char c : expected) { if (c == '\n') crlf += '\r'; crlf += c; }
+    oneByte[oneByte.size() - 2] = '2';
+    const std::vector<std::pair<std::string, std::string>> unequal = {
+        {"cmpfiles_empty.txt", ""},
+        {"cmpfiles_first_line.txt", expected.substr(0, expected.find('\n') + 1)},
+        {"cmpfiles_cut.txt", expected.substr(0, expected.size() - 4)},       // cut inside its last line
+        {"cmpfiles_longer.txt", expected + "CTCAGCTAAG\t1\tref_2\n"},
+        {"cmpfiles_one_byte.txt", oneByte},                                  // the same length
+        {"cmpfiles_crlf.txt", crlf},                                         // other line endings are other bytes
+    };
+    put("cmpfiles_expected.txt", expected);
+    put("cmpfiles_same.txt", expected);
+    for (const auto& f : unequal) put(f.first, f.second);
+    std::remove("cmpfiles_missing.txt");
+
+    assert(compareFiles("cmpfiles_same.txt", "cmpfiles_expected.txt"));
+    assert(compareFiles("cmpfiles_expected.txt", "cmpfiles_expected.txt"));
+    for (const auto& f : unequal) {
+        assert(!compareFiles(f.first, "cmpfiles_expected.txt"));
+        assert(!compareFiles("cmpfiles_expected.txt", f.first));
+    }
+    // A file that is not there equals nothing, an empty file and itself included,
+    // whichever argument names it: read as it would be without the check, a
+    // missing file is an empty one. Two empty files hold the same bytes.
+    assert(!compareFiles("cmpfiles_missing.txt", "cmpfiles_expected.txt"));
+    assert(!compareFiles("cmpfiles_expected.txt", "cmpfiles_missing.txt"));
+    assert(!compareFiles("cmpfiles_missing.txt", "cmpfiles_empty.txt"));
+    assert(!compareFiles("cmpfiles_empty.txt", "cmpfiles_missing.txt"));
+    assert(!compareFiles("cmpfiles_missing.txt", "cmpfiles_missing.txt"));
+    assert(compareFiles("cmpfiles_empty.txt", "cmpfiles_empty.txt"));
+    // Every byte counts, those after a zero byte included.
+    put("cmpfiles_zero_a.bin", std::string("AC\0GT\xff\n", 7));
+    put("cmpfiles_zero_b.bin", std::string("AC\0GT\xff\n", 7));
+    put("cmpfiles_zero_c.bin", std::string("AC\0GA\xff\n", 7));
+    assert(compareFiles("cmpfiles_zero_a.bin", "cmpfiles_zero_b.bin"));
+    assert(!compareFiles("cmpfiles_zero_a.bin", "cmpfiles_zero_c.bin"));
+
+    for (const auto& f : unequal) std::remove(f.first.c_str());
+    for (const char* f : {"cmpfiles_expected.txt", "cmpfiles_same.txt", "cmpfiles_zero_a.bin", "cmpfiles_zero_b.bin",
+                          "cmpfiles_zero_c.bin"})
+        std::remove(f);
+    std::cerr << "PASSED: Test compareFiles\n";
+}
+
 int main() {
     testScanFastaHeaderLine();       // first: it forks (exitStatusOf), and has to while the process has one thread
 
@@ -2024,6 +2081,7 @@ int main() {
     testOptionValue();
     testStatedGzipSize();
     testGzipCutAtFullBuffer();
+    testCompareFiles();
 
     std::cerr << "UniqSketch: All tests PASSED!\n\n";
     return 0;

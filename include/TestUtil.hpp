@@ -12,16 +12,22 @@
 /**
  * Compare two files byte-by-byte for equality.
  *
+ * Both files are opened in binary mode and read whole. The comparison used to be
+ * the three-iterator std::equal, which stops at the end of the first file: a first
+ * file that was missing, empty or a prefix of the second compared equal to it, and
+ * the first file is the one the code under test has just written.
+ *
  * @param path1  Path to the first file.
  * @param path2  Path to the second file.
- * @return True if files are identical, false otherwise.
+ * @return True if both files can be opened and hold the same bytes, false otherwise.
  */
 bool compareFiles(const std::string& path1, const std::string& path2) {
-    std::ifstream file1(path1);
-    std::ifstream file2(path2);
-    return std::equal(std::istreambuf_iterator<char>(file1),
-                      std::istreambuf_iterator<char>(),
-                      std::istreambuf_iterator<char>(file2));
+    std::ifstream file1(path1, std::ios::binary);
+    std::ifstream file2(path2, std::ios::binary);
+    if (!file1 || !file2) return false;
+    const std::string bytes1((std::istreambuf_iterator<char>(file1)), std::istreambuf_iterator<char>());
+    const std::string bytes2((std::istreambuf_iterator<char>(file2)), std::istreambuf_iterator<char>());
+    return bytes1 == bytes2;
 }
 
 /**
