@@ -742,6 +742,9 @@ int main(int argc, char** argv) {
                           << " (no k-mer content)\n";
             }
         }
+        // The table of the choices is whole or the build ends (closeWritten), as for
+        // the other files a tree build writes whatever its tree (writeTreeIndex).
+        if (samples) closeWritten(repTable, nodeRepresentativesPath(cfg.outdir));
         carriage.reset();
         samples.reset();
         if (representativesMoved) {

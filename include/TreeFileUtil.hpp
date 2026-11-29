@@ -336,11 +336,13 @@ inline void treeFileRepresentatives(std::vector<TreeNode>& tree, unsigned kmerLe
  * Only a --tree-file build calls this, so the file of any other build is the one
  * it always was. The line has no reader: loadTreeBuildParams passes over a key it
  * does not know, as it has since the file exists (1b3c01b), so it changes nothing
- * for querysketch, this one or an earlier one.
+ * for querysketch, this one or an earlier one. A line that cannot be added ends
+ * the build, as the file's other lines do (closeWritten).
  */
 inline void recordTreeFile(const std::string& buildParamsPath, const std::string& treeFile) {
     std::ofstream out(buildParamsPath, std::ios::app);
     out << "tree_file\t" << treeFile << "\n";
+    closeWritten(out, buildParamsPath);
 }
 
 #endif // TREEFILEUTIL_HPP_

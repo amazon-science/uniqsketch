@@ -649,6 +649,164 @@ def failed_write_checks(bindir, work, threads):
               (rc, " | ".join(said)[:300] or "no Error line", "written" if leaf else "not written"))
 
 
+# ---------------------------------------------------------------- the files a build writes whatever its tree
+def written_file_checks(bindir, work, threads):
+    """INDEX: a build that cannot write one of the files it writes whatever its tree stops there and names it.
+
+    tree_index.tsv, build_params.tsv, leaves.tsv, ancestor_signatures.tsv and
+    reachability.tsv are written by every tree build, clusters.tsv by every build with
+    --cluster. None was looked at when it was closed: every build here went on and
+    ended with exit status 0, an earlier build's file, or none, in the place of the
+    one it could not write.
+
+    A copy of the index in which tree_index.tsv alone is write-protected, rebuilt with
+    two thresholds. The build went on and the directory held the earlier tree over
+    the sketches of the new one, which the query read as an index. It has to stop at
+    the tree and write nothing. (Left out for a user whom the mode of a file does not
+    stop.)
+
+    Seven builds into a directory that holds nothing but what is in the way of one
+    file: a link to /dev/full, where the file opens and no write goes through, or a
+    directory where there is no /dev/full. The two builds with --cluster cluster by
+    MinHash sketches and by the exact method, which write clusters.tsv each in a
+    function of its own.
+
+    Two builds under a limit on the size of the files they write, as a quota sets one
+    (RLIMIT_FSIZE: a write past it fails). build_params.tsv gets a line after those of
+    every tree build when the tree is read from a file (tree_file) and when
+    --minhash-size is not the default (minhash_size), each added by a function that
+    opens the file again. The limit is the size of the file without such a line, which
+    is the index's, and the two references of these builds make a tree_index.tsv below
+    it: the first write the limit stops is that of the added line.
+    """
+    vdir = os.path.join(work, "variants")
+    uniqsketch = os.path.join(bindir, "uniqsketch")
+    could_not = "Error: could not write variants/%s/outdir/%s (disk full or not writable?)"
+    flat = [o for o in BUILD if not o.startswith(("--tree", "--node-carriers"))]
+
+    def errors(log):
+        with open(log) as fh:
+            return re.findall(r"^Error: .*$", fh.read(), re.M)
+
+    def command(name, options, leaf="sketch_uniq.tsv", refs="@list.txt"):
+        out = os.path.join("variants", name)
+        return [uniqsketch] + options + ["-t", str(threads), "-o", os.path.join(out, leaf), "-f", out + "/outdir",
+                                         "-r", out + "/db.tsv", refs]
+
+    top = earlier_index(work, "protected_tree")
+    tree = os.path.join(top, "outdir", "tree_index.tsv")
+    os.chmod(tree, 0o444)
+    try:
+        if not os.access(tree, os.W_OK):
+            before = holds(top)
+            rc = run(command("protected_tree", ["--tree=12000,300"] + BUILD[1:], "other_leaf.tsv"), work, top + ".log")
+            now = holds(top)
+            said = errors(top + ".log")
+            written = sorted(n for n in now if now[n] != before.get(n, 0))
+            check("INDEX", "-", "a write-protected tree_index.tsv in the directory of an earlier index stops a tree build into "
+                  "it: exit status 1, the file named, and no file of this build beside the earlier tree",
+                  rc == 1 and said == [could_not % ("protected_tree", "tree_index.tsv")] and not written,
+                  "exit %d; stderr: %s; %d file(s) or directories written or new: %s" %
+                  (rc, " | ".join(said)[:300] or "no Error line", len(written), ", ".join(written[:6])))
+    finally:
+        os.chmod(tree, 0o644)
+
+    # name, the file, the options, whether the build ends before it writes the leaf sketch
+    builds = [("unwritable_tree", "tree_index.tsv", BUILD, True),
+              ("unwritable_params", "build_params.tsv", BUILD, True),
+              ("unwritable_leaves", "leaves.tsv", BUILD, True),
+              ("unwritable_ancestors", "ancestor_signatures.tsv", BUILD, False),
+              ("unwritable_reachability", "reachability.tsv", BUILD, False),
+              ("unwritable_clusters", "clusters.tsv", flat + ["--cluster=300"], True),
+              ("unwritable_clusters_exact", "clusters.tsv", flat + ["--cluster=300", "--exact"], True)]
+    for name, file, options, early in builds:
+        top = os.path.join(vdir, name)
+        shutil.rmtree(top, ignore_errors=True)
+        os.makedirs(os.path.join(top, "outdir"))
+        if os.path.exists("/dev/full"):
+            os.symlink("/dev/full", os.path.join(top, "outdir", file))
+        else:
+            os.mkdir(os.path.join(top, "outdir", file))
+        rc = run(command(name, options), work, os.path.join(top, "build.log"))
+        said = errors(os.path.join(top, "build.log"))
+        leaf = os.path.exists(os.path.join(top, "sketch_uniq.tsv"))
+        mode = " ".join(o for o in options if o.startswith(("--tree", "--cluster", "--exact")))
+        check("INDEX", "-", "%s cannot be written (a link to /dev/full, or a directory of its name), %s: the build stops with "
+              "exit status 1 and names the file%s" % (file, mode, ", before it writes the leaf sketch" if early else ""),
+              rc == 1 and bool(said) and all(line == could_not % (name, file) for line in said) and not (early and leaf),
+              "exit %d; stderr: %s; leaf sketch %s" %
+              (rc, " | ".join(said)[:300] or "no Error line", "written" if leaf else "not written"))
+
+    # The table of representatives is checked where one was opened. A tree build that chooses no representative
+    # (the largest member stands for a node) opens none: it has to end as it always did, without the file.
+    top = os.path.join(vdir, "no_table")
+    shutil.rmtree(top, ignore_errors=True)
+    os.makedirs(top)
+    rc = run(command("no_table", [BUILD[0], "--node-carriers=0", "--node-representative=largest"] + BUILD[2:]), work,
+             os.path.join(top, "build.log"))
+    said = errors(os.path.join(top, "build.log"))
+    table = os.path.exists(os.path.join(top, "outdir", "node_representatives.tsv"))
+    leaf = os.path.exists(os.path.join(top, "sketch_uniq.tsv"))
+    check("INDEX", "-", "a tree build that chooses no representative (--node-carriers=0 --node-representative=largest) writes "
+          "no node_representatives.tsv and ends with exit status 0: the check of that file is for a build that opened it",
+          rc == 0 and not said and not table and leaf,
+          "exit %d; stderr: %s; node_representatives.tsv %s; leaf sketch %s" %
+          (rc, " | ".join(said)[:300] or "no Error line", "written" if table else "not written", "written" if leaf else "not written"))
+
+    try:
+        import resource
+        import signal
+    except ImportError:
+        return
+    with open(os.path.join(work, "idx", "outdir", "build_params.tsv"), "rb") as fh:
+        plain = fh.read()               # the file as every tree build with these options writes it
+    with open(os.path.join(work, "list.txt")) as fh:
+        two = fh.read().split()
+    two = [two[0], two[-1]]
+
+    def limited():
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)       # the write fails (EFBIG) instead of ending the build
+        resource.setrlimit(resource.RLIMIT_FSIZE, (len(plain), resource.getrlimit(resource.RLIMIT_FSIZE)[1]))
+
+    for name, line in (("unwritable_tree_file_line", "tree_file"), ("unwritable_minhash_line", "minhash_size")):
+        top = os.path.join(vdir, name)
+        out = os.path.join("variants", name)
+        shutil.rmtree(top, ignore_errors=True)
+        os.makedirs(top)
+        with open(os.path.join(top, "list.txt"), "w") as fh:
+            fh.write("".join(ref + "\n" for ref in two))
+        with open(os.path.join(top, "tree.tsv"), "w") as fh:        # the two references as leaves, no node above them
+            fh.write("node_id\tname\tlevel\tparent_id\tis_leaf\tchildren\tfile_path\n" +
+                     "".join("%d\t%s\t%d\t-1\tyes\t\t%s\n" % (i, os.path.splitext(os.path.basename(ref))[0],
+                                                                 len(BUILD[0].split(",")), ref) for i, ref in enumerate(two)))
+        option = "--tree-file=" + out + "/tree.tsv" if line == "tree_file" else "--minhash-size=5"
+        try:
+            done = subprocess.run(command(name, BUILD + [option], refs="@" + out + "/list.txt"), cwd=work, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, timeout=300, preexec_fn=limited)
+            rc, output = done.returncode, done.stdout
+        except subprocess.TimeoutExpired as hung:
+            rc, output = -1, (hung.stdout or b"") + b"\nrun_tree_rules.py: timed out after 300 s\n"
+        except (subprocess.SubprocessError, OSError, ValueError):
+            continue                                                 # no such limit can be set here
+        with open(top + ".log", "wb") as fh:                         # through a pipe: the limit would cut a log, too
+            fh.write(output)
+        said = errors(top + ".log")
+        params = tree = None
+        if os.path.exists(os.path.join(top, "outdir", "build_params.tsv")):
+            with open(os.path.join(top, "outdir", "build_params.tsv"), "rb") as fh:
+                params = fh.read()
+        if os.path.exists(os.path.join(top, "outdir", "tree_index.tsv")):
+            tree = os.path.getsize(os.path.join(top, "outdir", "tree_index.tsv"))
+        check("INDEX", "-", "the %s line cannot be added to build_params.tsv (a limit on the size of a file, at the size of "
+              "that file without the line): the build stops with exit status 1 and names the file, which holds its other "
+              "lines" % line,
+              rc == 1 and said == [could_not % (name, "build_params.tsv")] and params == plain and
+              tree is not None and tree <= len(plain),
+              "exit %d; stderr: %s; build_params.tsv %s; tree_index.tsv of %s bytes under a limit of %d" %
+              (rc, " | ".join(said)[:300] or "no Error line",
+               "holds its other lines" if params == plain else "does not hold its other lines", tree, len(plain)))
+
+
 # ---------------------------------------------------------------- a directory an earlier build used
 REBUILD = ["--tree=12000,300", "--no-group-signatures"] + BUILD[1:]   # two levels for three, no within-group sketch
 REMOVED = ["sketch_level_0.tsv", "sketch_level_1.tsv", "sketch_level_2.tsv", "sketch_group.tsv", "node_representatives.tsv"]
@@ -1192,6 +1350,7 @@ def main():
     tiny = cardinality_memory_check(bindir, work, args.build_threads)
     leaf_size_checks(bindir, work, args.build_threads, reuse, tiny)
     failed_write_checks(bindir, work, args.build_threads)
+    written_file_checks(bindir, work, args.build_threads)
     used_directory_check(work, used)
     in_the_way_checks(bindir, work)
     flat_build_check(bindir, work, args.build_threads)
