@@ -14,7 +14,10 @@ of its own (gen_fixture.py), queries it with samples that each make one rule
 decide the result (gen_reads.py), and compares the rows with expected.tsv. It
 also runs the index variants an older uniqsketch would have written, so the
 fallbacks stay exercised, a copy with CRLF line endings in build_params.tsv, which
-has to give the index's tables, builds the index a second time from its own
+has to give the index's tables, and copies that name their format in
+build_params.tsv (this index's, which has to change nothing, and the next one,
+which this querysketch has to refuse) or whose build_params.tsv cannot be read
+(refused as well), builds the index a second time from its own
 tree_index.tsv (uniqsketch --tree-file), which has to give the same index and the
 same tables, and gives that tree once more with a threshold too few, which has to
 be refused with nothing written. Three more builds hold --minhash-size, which
@@ -39,6 +42,8 @@ A failed INDEX check means the build changed and the samples no longer test what
 they claim; the ROWS and RULE failures that follow it are consequences.
 
 What the cases do not pin (each survived a one-edit mutant of querysketch):
+  - the stream of a refusal: a query's stdout and stderr are read here as one
+    file, so the refusal of an index format written to stdout passes;
   - the family hit threshold in runTreeQuery: generateTreeQueryResult applies it
     again, so removing either copy changes nothing;
   - which of a node's calls is kept when it is scored at two levels: both levels
@@ -58,6 +63,7 @@ What the cases do not pin (each survived a one-edit mutant of querysketch):
 Exit status: 0 when every check passes, 1 otherwise.
 """
 import argparse
+import errno
 import gzip
 import hashlib
 import os
@@ -123,7 +129,9 @@ def make_variants(work):
     """Copies of the index with one piece removed or altered, as an index from an older uniqsketch would be.
 
     The copy crlf_params is not of that kind: its build_params.tsv is that of the index with CRLF
-    line endings.
+    line endings. Nor are those named format1 and format2, which have an index_format line added to
+    build_params.tsv, as a uniqsketch of a later layout would write it (format 2), and params_dir
+    and params_link, whose build_params.tsv is there and cannot be read.
     """
     idx = os.path.join(work, "idx")
     vdir = os.path.join(work, "variants")
@@ -175,6 +183,27 @@ def make_variants(work):
             fh.write(text.replace(b"\n", b"\r\n"))
 
     crlf(os.path.join(mk("crlf_params"), "build_params.tsv"))
+    # The index's format, named in build_params.tsv: format 1, the layout of this index, spelled out;
+    # format 2, which this querysketch does not read; format 2 without tree_index.tsv, the first
+    # file of the directory that a query otherwise looks for; and the two formats in a file with
+    # CRLF line endings. The build names no format (format 1 is the file without the line), which
+    # index_checks holds it to.
+    for name, value in (("format1", "1"), ("format2", "2"), ("format2_no_tree", "2"), ("format1_crlf", "1"),
+                        ("format2_crlf", "2")):
+        with open(os.path.join(mk(name), "build_params.tsv"), "a") as fh:
+            fh.write("index_format\t%s\n" % value)
+        if name.endswith("_crlf"):
+            crlf(os.path.join(vdir, name, "outdir", "build_params.tsv"))
+    os.remove(os.path.join(vdir, "format2_no_tree", "outdir", "tree_index.tsv"))
+    # A build_params.tsv that is there and cannot be read: a directory of that name, which opens and
+    # gives no byte, and a link to nothing, which does not open. (A file without read permission is
+    # the same to the query and is left to the unit test: root reads it.)
+    p = os.path.join(mk("params_dir"), "build_params.tsv")
+    os.remove(p)
+    os.mkdir(p)
+    p = os.path.join(mk("params_link"), "build_params.tsv")
+    os.remove(p)
+    os.symlink("no_such_file", p)
     # A k-mer with two lines in a level sketch, as a carried k-mer that filled two sibling
     # nodes' quotas has: node QA's first signature again, on a line of node QB's.
     p = os.path.join(mk("dup_line"), "sketch_level_1.tsv")
@@ -1149,6 +1178,12 @@ def loci(positions):
 def index_checks(work):
     """Check the planted structures; return what the RULE stage needs from the index."""
     out = os.path.join(work, "idx", "outdir")
+    # The index's format: this layout is format 1, which is a build_params.tsv without an index_format
+    # line. A build that wrote one would give another file than every build before it.
+    with open(os.path.join(out, "build_params.tsv")) as fh:
+        named = [line.rstrip("\n") for line in fh if line.startswith("index_format\t")]
+    check("INDEX", "-", "the build names no format: its build_params.tsv has no index_format line (format 1 is the file "
+          "without one)", not named, "it has: %s" % "; ".join(named).replace("\t", " "))
     reach = {r[1]: r for r in tsv(os.path.join(out, "reachability.tsv"), 1)}
     status = {n: r[5] for n, r in reach.items()}
     check("INDEX", "-", "which references have signatures of their own, within-group ones only, or none",
@@ -1393,6 +1428,34 @@ def rule_checks(R, facts, ix):
              any("single-read calls are reported" in line for line in said) and
              not any("largest member" in line or "Bloom filter" in line for line in R[case].err.splitlines()),
              "; ".join(said)[:400])
+    # The index's format (build_params.tsv, index_format). A format this querysketch does not read is
+    # refused before any file of the index directory is looked for, tree_index.tsv among them, and
+    # whatever the options say: with --rcutoff, which sets what the query takes from that file, too.
+    # In a file with CRLF line endings the line is read as its number. These queries print nothing
+    # else, so the one line is their whole output: it is `begins` after the file's name and holds
+    # `holds`, or is `begins` and no more where no `holds` is given.
+    def refused(case, variant, what, begins, holds=None):
+        r = R[case]
+        said = r.err.splitlines()
+        named = "Error: %s: %s" % (os.path.join("variants", variant, "outdir", "build_params.tsv"), begins)
+        ok = len(said) == 1 and (said[0] == named if holds is None else said[0].startswith(named) and holds in said[0])
+        rule(case, what + "; no table is written", ok and not os.path.exists(r.table),
+             "%d line(s): %s" % (len(said), r.err[:300].strip()))
+
+    for case, variant in (("V_format2_S19", "format2"), ("V_format2_rcutoff_S19", "format2"),
+                          ("V_format2_no_tree_S19", "format2_no_tree"), ("V_format2_crlf_S19", "format2_crlf")):
+        refused(case, variant, "the one line the query prints names build_params.tsv, the value 2 and the highest format "
+                "read, 1", "index_format 2: ", "reads index formats up to 1")
+    for case in ("V_format1_S19", "V_format1_crlf_S19"):
+        rule(case, "the file is read as it was: stderr says the index was built with a strict margin",
+             "single-read calls are reported" in R[case].err)
+    # A build_params.tsv that is there and cannot be read is refused too, with the system's reason:
+    # one that opens and gives no byte (a directory), and one that does not open (a link to nothing).
+    needed = "; the index's format is read from it"
+    refused("V_params_dir_S19", "params_dir", "the one line the query prints names build_params.tsv and says why it "
+            "cannot be read", "the file cannot be read to its end (%s)%s" % (os.strerror(errno.EISDIR), needed))
+    refused("V_params_link_S19", "params_link", "the one line the query prints names build_params.tsv and says why it "
+            "cannot be opened", "the file is there and cannot be opened (%s)%s" % (os.strerror(errno.ENOENT), needed))
     rule("V_no_carriers_S02", "no settlement without the carriers column", "carried node signatures" not in R["V_no_carriers_S02"].err)
     rule("V_no_level0_S08", "nothing rejoined", R["V_no_level0_S08"].rejoined() == 0)
 

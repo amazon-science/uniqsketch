@@ -111,6 +111,19 @@ static const struct option longopts[] = {
  */
 static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
                          const std::vector<std::string>& sampleFiles, bool readCutoffGiven) {
+    // The format of the index, before any file of the index directory is asked for
+    // (main() has looked for the reads, the leaf sketch and --out by now): an index
+    // of a layout this binary does not know would be read as far as it is
+    // understood, with exit status 0 and wrong rows (see TREE_INDEX_FORMAT). A
+    // build_params.tsv that is there and cannot be read ends the query here too:
+    // the format is read from it, and so is what the query takes from the build.
+    {
+        const std::string defect = indexFormatDefect(treeBuildParamsPath(treeDir));
+        if (!defect.empty()) {
+            std::cerr << "Error: " << treeBuildParamsPath(treeDir) << ": " << defect << "\n";
+            exit(EXIT_FAILURE);
+        }
+    }
     std::string treeFile = treeDir + "/tree_index.tsv";
     if (!validateFile(treeFile, "tree index file")) exit(EXIT_FAILURE);
     if (!validateFile(cfg.ref, "leaf sketch (--ref)")) exit(EXIT_FAILURE);

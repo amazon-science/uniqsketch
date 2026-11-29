@@ -3,10 +3,12 @@
 // an assert were not made at all, and the suite still printed PASSED and exited 0.
 #undef NDEBUG
 #include <cassert>
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -15,6 +17,10 @@
 #include <sstream>
 #include <string>
 #include <vector>
+
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "SketchPairsUtil.hpp"   // before TreeSketchUtil.hpp, as in uniqsketch
 #include "TreeSketchUtil.hpp"
@@ -2514,7 +2520,210 @@ void testBuildParamsLineEndings() {
     std::cerr << "PASSED: Test build params line endings\n";
 }
 
+// The format of a tree index (TREE_INDEX_FORMAT). build_params.tsv names it in an
+// index_format line, a file without the line is format 1, and indexFormatDefect
+// says which files keep this binary from reading the index: one that names a
+// format it does not read, and one that is there and cannot be read. Without the
+// check a querysketch reads an index of a later layout as far as it understands
+// it and returns 0; with the value read as the file's other numbers are, 1.0, x
+// and 4294967297 would all be format 1.
+void testIndexFormat() {
+    std::cerr << "START: Test index format... \t";
+    assert(TREE_INDEX_FORMAT == 1);                        // the layout of every index built so far; the cases below are written for it
+    const std::string path = treeBuildParamsPath(".");
+    TreeBuildParams p;
+    p.kmerLen = 81; p.sketchnum = 500; p.minMargin = 2; p.strictMargin = true; p.groupSignatures = true;
+    p.thresholds = "10000,1000,100"; p.bloomFilter = bloomFilterName(); p.nodeCarriers = 12; p.centralRepresentative = true;
+    auto contents = [](const std::string& f) { std::ifstream in(f); return std::string((std::istreambuf_iterator<char>(in)), {}); };
+    // What the check says of the file writeTreeBuildParams writes with `lines` after it.
+    auto defect = [&](const std::string& lines) {
+        writeTreeBuildParams(path, p);
+        { std::ofstream out(path, std::ios::app); out << lines; }
+        return indexFormatDefect(path);
+    };
+    const std::string highest = "this binary reads index formats up to 1";
+
+    // Format 1: no file (an index older than build_params.tsv), the file as a build
+    // writes it, which has no such line, and the line with 1 in it.
+    std::remove(path.c_str());
+    assert(indexFormatDefect(path).empty());
+    assert(defect("").empty());
+    assert(contents(path).find("index_format") == std::string::npos);
+    assert(defect("index_format\t1\n").empty());
+    assert(defect("index_format\t01\n").empty());
+    assert(defect("index_format\t000000000001\n").empty());                  // leading zeros: twelve characters, not a large number
+    // Other keys are passed over, known or not: one that begins like this one, one
+    // that ends like it, this one after a blank, and this one as another key's value.
+    assert(defect("tree_file\tsome/dir/tree_index.tsv\nminhash_size\t20000\nlater_key\t2\nindex_format_note\t2\n").empty());
+    assert(defect("old_index_format\t2\n index_format\t2\nnote\tindex_format\t2\n").empty());
+    // Nor is it this key in capitals, with a blank for its tab, or alone on its line.
+    assert(defect("Index_Format\t2\nINDEX_FORMAT\t2\nindex_format 2\nindex_format\n").empty());
+
+    // A format above the one this binary reads. The answer begins with the value as
+    // the file has it and names the highest format read. 4294967296 and 4294967297
+    // are 0 and 1 in 32 bits, 18446744073709551617 is 1 in 64.
+    for (const char* value : {"2", "3", "10", "0002", "4294967295", "4294967296", "4294967297", "18446744073709551617",
+                              "99999999999999999999999999999999"})
+        assert(defect(std::string("index_format\t") + value + "\n").find(std::string("index_format ") + value + ": " + highest) == 0);
+    // The whole answer, once; and the line is read where it is the file's last
+    // without a line end, and after empty lines.
+    const std::string later = "index_format 2: " + highest + " (use the querysketch of the uniqsketch version that built the index)";
+    assert(defect("index_format\t2\n") == later);
+    assert(defect("index_format\t2") == later);
+    assert(defect("\n\nindex_format\t2\n") == later);
+    // And in a file longer than the check reads at a time (4096 bytes): with a read
+    // ending before the line, inside it and after it, and with the line far beyond.
+    defect("");
+    const size_t built = contents(path).size();
+    for (size_t before = 4096 - 17; before <= 4096 + 1; before++)             // the bytes of the file before the line
+        assert(defect(std::string(before - built - 1, 'x') + "\nindex_format\t2\n") == later);
+    assert(defect(std::string(3 * 4096, 'x') + "\nindex_format\t2\n") == later);
+    // Not a plain positive integer: no digit that counts, or anything beside digits.
+    for (const char* value : {"0", "00", "", "1.0", "x", "1x", "one", "+1", "-1", " 1", "1 ", "1e0", "0x1"}) {
+        const std::string said = defect(std::string("index_format\t") + value + "\n");
+        assert(said.find(std::string("index_format `") + value + "' is not a plain positive integer") == 0);
+        assert(said.find(highest) != std::string::npos);
+    }
+
+    // A carriage return before the line end is part of the line ending, as for the
+    // file's other keys: the line of a file with CRLF line endings is read as its
+    // number, also where it is the last line and has lost its line feed, and in
+    // the CRLF copy of a whole file.
+    assert(defect("index_format\t1\r\n").empty());
+    assert(defect("index_format\t2\r\n") == later);
+    assert(defect("index_format\t2\r") == later);
+    for (const char* value : {"1", "2"}) {
+        writeTreeBuildParams(path, p);
+        std::string crlf;
+        for (const char c : contents(path) + "index_format\t" + value + "\n") { if (c == '\n') crlf += '\r'; crlf += c; }
+        { std::ofstream out(path, std::ios::binary); out << crlf; }
+        assert(indexFormatDefect(path) == (value[0] == '1' ? std::string() : later));
+    }
+    // Only that carriage return: one more before it, or one inside the value, is
+    // part of the value, which is then not a number; nor is an empty value before it.
+    const std::string notPlain = "' is not a plain positive integer (" + highest + "; damaged index?)";
+    assert(defect("index_format\t2\r\r\n") == "index_format `2\\r" + notPlain);
+    assert(defect("index_format\t1\r2\n") == "index_format `1\\r2" + notPlain);
+    assert(defect("index_format\t\r\n") == "index_format `" + notPlain);
+    // In such a value every byte that is not a printing ASCII character is shown as
+    // an escape and a backslash is doubled: the value is printing ASCII whatever
+    // the file holds. As it is in the file, a carriage return had a terminal write
+    // the rest of the message over the file name and the value, and the bytes from
+    // 0x80 on hold control characters of their own.
+    assert(defect("index_format\t1\t2\n") == "index_format `1\\t2" + notPlain);
+    const char controls[] = "index_format\t1\0002\x1b[2K\x7f\\r\n";       // 1, NUL, 2, ESC, [2K, DEL, a backslash, r
+    assert(defect(std::string(controls, sizeof controls - 1)) == "index_format `1\\x002\\x1b[2K\\x7f\\\\r" + notPlain);
+    assert(defect("index_format\t\xc3\xa9\x80\x9b\xff 1~\n") == "index_format `\\xc3\\xa9\\x80\\x9b\\xff 1~" + notPlain);
+
+    // The key twice: every line is held to the rule, wherever it stands, and the
+    // first that this binary does not read is the one named.
+    assert(defect("index_format\t1\nindex_format\t1\n").empty());
+    assert(defect("index_format\t1\nindex_format\t2\n").find("index_format 2: ") == 0);
+    assert(defect("index_format\t2\nindex_format\t1\n").find("index_format 2: ") == 0);
+    assert(defect("index_format\t1\nkmer\t81\nindex_format\tx\n").find("index_format `x' ") == 0);
+    assert(defect("index_format\t3\nindex_format\t2\n").find("index_format 3: ") == 0);
+
+    // A build_params.tsv that is there and cannot be read is refused, whatever it
+    // holds, with the system's reason: taken as no file, it made an index of any
+    // format one of format 1. A file without read permission, with the lines of a
+    // build and with index_format 2 (root reads it all the same, and gets the
+    // answer of the file); a link to nothing; and a directory in the file's place,
+    // which opens and cannot be read.
+    const std::string needed = "; the index's format is read from it";
+    auto notOpened = [&](int why) { return std::string("the file is there and cannot be opened (") + std::strerror(why) + ")" + needed; };
+    for (const std::string& lines : {std::string(), std::string("index_format\t2\n")}) {
+        const std::string answer = defect(lines);
+        assert(answer == (lines.empty() ? std::string() : later));
+        chmod(path.c_str(), 0);
+        const bool readable = static_cast<bool>(std::ifstream(path));
+        const std::string unread = indexFormatDefect(path);
+        chmod(path.c_str(), 0644);
+        assert(unread == (readable ? answer : notOpened(EACCES)));
+    }
+    std::remove("ixf_link");
+    assert(symlink("ixf_no_such_file", "ixf_link") == 0);
+    assert(indexFormatDefect("ixf_link") == notOpened(ENOENT));
+    std::remove("ixf_link");
+    assert(indexFormatDefect(".") == std::string("the file cannot be read to its end (") + std::strerror(EISDIR) + ")" + needed);
+    // A link to a file is that file. And no file is still format 1: no directory,
+    // and a file where the directory is named.
+    assert(defect("index_format\t2\n") == later);
+    assert(symlink("build_params.tsv", "ixf_link") == 0);
+    assert(indexFormatDefect("ixf_link") == later);
+    std::remove("ixf_link");
+    assert(indexFormatDefect(treeBuildParamsPath("ixf_no_such_directory")).empty());
+    assert(indexFormatDefect(treeBuildParamsPath(path)).empty());
+
+    // The writer, for the first layout after this one: the file is the one
+    // writeTreeBuildParams wrote plus the line, it loads to the same record (the
+    // line is not one loadTreeBuildParams reads), and this binary refuses it.
+    writeTreeBuildParams(path, p);
+    const std::string plain = contents(path);
+    recordIndexFormat(path, 2);
+    assert(contents(path) == plain + "index_format\t2\n");
+    const TreeBuildParams q = loadTreeBuildParams(path);
+    assert(q.loaded && q.kmerLen == 81 && q.sketchnum == 500 && q.minMargin == 2 && q.strictMargin && q.groupSignatures);
+    assert(q.thresholds == "10000,1000,100" && q.bloomFilter == bloomFilterName() && q.nodeCarriers == 12 && q.centralRepresentative);
+    assert(indexFormatDefect(path).find("index_format 2: " + highest) == 0);
+    // Writer and check go by one constant: the line of this binary's own format
+    // is read, that of the next is not.
+    writeTreeBuildParams(path, p);
+    recordIndexFormat(path, TREE_INDEX_FORMAT);
+    assert(indexFormatDefect(path).empty());
+    recordIndexFormat(path, TREE_INDEX_FORMAT + 1);
+    assert(!indexFormatDefect(path).empty());
+    // The line is appendIndexFormat's, which says whether it was written. Not
+    // written: a file in a directory that is not there, a directory in the file's
+    // place, and a file that opens and takes no byte, as one on a full disk
+    // (/dev/full, where there is one), whose line is lost at the close.
+    writeTreeBuildParams(path, p);
+    assert(appendIndexFormat(path, 2) && contents(path) == plain + "index_format\t2\n");
+    std::remove(path.c_str());
+    const std::string noDir = treeBuildParamsPath("ixf_no_such_directory");
+    assert(!appendIndexFormat(noDir, 2));
+    assert(!appendIndexFormat(".", 2));
+    struct stat full;
+    if (stat("/dev/full", &full) == 0 && S_ISCHR(full.st_mode)) assert(!appendIndexFormat("/dev/full", 2));
+    std::cerr << "PASSED: Test index format\n";
+}
+
+// Where the line was not written, recordIndexFormat ends the build: exit status 1
+// and one line on stderr that names the file. Asked of a child process, whose
+// end is not the suite's; what this process has yet to write is written first,
+// so that the child does not write it again when it ends.
+//
+// main() runs this before every other test, while the process has one thread.
+// The child of a process with more (the OpenMP team that a later test starts
+// stays) ends without them, and a leak checker that looks at the child then
+// (-fsanitize=address with detect_leaks=1, the CI's sanitizer job) cannot stop
+// them: the runtimes of GCC 9.3 and 11.2 write "Running thread N was not
+// suspended. False leaks are possible." to the child's stderr, which is then
+// not the one line (that of g++ 7.3.1 does not), and what only those threads
+// held may be counted as leaked, which changes the exit status.
+void testRecordIndexFormatExit() {
+    std::cerr << "START: Test recordIndexFormat exit... \t";
+    const std::string noDir = treeBuildParamsPath("ixf_no_such_directory");
+    std::cout.flush();
+    std::fflush(nullptr);
+    const pid_t child = fork();
+    assert(child >= 0);
+    if (child == 0) {
+        if (!std::freopen("ixf_stderr.txt", "w", stderr)) _exit(3);
+        recordIndexFormat(noDir, 2);
+        _exit(0);                                       // not reached: the function ends the process
+    }
+    int status = 0;
+    assert(waitpid(child, &status, 0) == child);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_FAILURE);
+    std::ifstream said("ixf_stderr.txt");
+    assert(std::string((std::istreambuf_iterator<char>(said)), {}) ==
+           "Error: could not write the index's format (index_format) to " + noDir + "\n");
+    std::remove("ixf_stderr.txt");
+    std::cerr << "PASSED: Test recordIndexFormat exit\n";
+}
+
 int main() {
+    testRecordIndexFormatExit();     // first: it forks, and has to while the process has one thread
     testLoadTree();
     testTreeDefect();
     testParseTreeThresholds();
@@ -2545,6 +2754,7 @@ int main() {
     testMinhashSketchSize();
     testRecordMinhashSize();
     testBuildParamsLineEndings();
+    testIndexFormat();
     std::cerr << "TreeSketch: All tests PASSED!\n\n";
     return 0;
 }
