@@ -1,7 +1,10 @@
 #ifndef SKETCHLINEUTIL_HPP_
 #define SKETCHLINEUTIL_HPP_
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 
 /**
  * The lines of the sketch files, split into their fields.
@@ -21,11 +24,10 @@
  * genomes that hold the k-mer, separated by commas, or `-` for none, and node the node
  * within which a within-group signature is unique.
  *
- * The query's loaders (loadSketch in QuerySketchUtil.hpp, loadGroupSketch in
- * GroupSketchUtil.hpp) take their fields from splitSketchLine, and so do the two
- * readers of NodeCarrierUtil.hpp, of a level's carriers and of the signature
- * positions; each used to state the split by hand. The build's own passes over the
- * sketches it has just written (GroupSketchUtil.hpp: the leaf signatures the
+ * The query's loader (SketchIndexUtil.hpp) takes its fields from splitSketchLine, and
+ * so do the two readers of NodeCarrierUtil.hpp, of a level's carriers and of the
+ * signature positions; each used to state the split by hand. The build's own passes
+ * over the sketches it has just written (GroupSketchUtil.hpp: the leaf signatures the
  * within-group selection leaves out, the selected lines, the counts and the level
  * signatures of the reachability report, the copy with the carriers column) still
  * split by hand, at tabs or through a stream.
@@ -67,10 +69,69 @@ inline size_t splitSketchLine(const char* line, const char* lineEnd, size_t want
         while (p < lineEnd && (*p == '\t' || *p == ' ')) ++p;
         if (p >= lineEnd) break;
         const char* b = p;
-        while (p < lineEnd && *p != '\t' && *p != ' ') ++p;
+        // A field's first bytes one by one, which is all of a short one. The rest
+        // of a long one, a signature or a carrier list, is searched for the next
+        // tab and then for a space before it: the lists are half of the bytes of a
+        // within-group sketch, and byte by byte the split was most of the time
+        // the query's loader spent on a line.
+        for (const char* first = p + std::min<size_t>(16, static_cast<size_t>(lineEnd - p)); p < first && *p != '\t' && *p != ' ';) ++p;
+        if (p < lineEnd && *p != '\t' && *p != ' ') {
+            const char* tab = static_cast<const char*>(std::memchr(p, '\t', static_cast<size_t>(lineEnd - p)));
+            const char* end = tab ? tab : lineEnd;
+            const char* space = static_cast<const char*>(std::memchr(p, ' ', static_cast<size_t>(end - p)));
+            p = space ? space : end;
+        }
         field[n++] = {b, p};
     }
     return n;
+}
+
+/**
+ * A field that is a number as uniqsketch writes one: one to ten decimal digits and
+ * nothing else, of a value that fits 32 bits. False for anything else, and `out` is
+ * then as it was: a sign, a blank or a carriage return in the field, a value above
+ * 4294967295, and more than ten digits whatever their value (00000000001 is refused:
+ * the largest value has ten, and uniqsketch writes no leading zero). strtoul, by
+ * which these fields were read, takes a sign and leading white space, and turns
+ * what is too large into the largest value it has.
+ */
+inline bool sketchNumber(const SketchField& field, uint32_t& out) {
+    if (field.begin == field.end || field.size() > 10) return false;
+    uint64_t value = 0;
+    for (const char* p = field.begin; p < field.end; ++p) {
+        const unsigned digit = static_cast<unsigned>(static_cast<unsigned char>(*p)) - '0';
+        if (digit > 9) return false;
+        value = value * 10 + digit;
+    }
+    if (value > UINT32_MAX) return false;
+    out = static_cast<uint32_t>(value);
+    return true;
+}
+
+/**
+ * The ids of a carriers field, in its order: fn(id) for each. True when the field is
+ * `-` alone (no id) or numbers (sketchNumber: ten digits at most) separated by single
+ * commas; false at the first byte that fits neither, with the ids before it handed
+ * over.
+ */
+template <class F>
+inline bool forEachSketchCarrier(const SketchField& field, F&& fn) {
+    if (field.size() == 1 && *field.begin == '-') return true;
+    uint64_t value = 0;
+    unsigned digits = 0;
+    for (const char* p = field.begin;; ++p) {
+        if (p == field.end || *p == ',') {
+            if (digits == 0 || value > UINT32_MAX) return false;
+            fn(static_cast<uint32_t>(value));
+            if (p == field.end) return true;
+            value = 0;
+            digits = 0;
+            continue;
+        }
+        const unsigned digit = static_cast<unsigned>(static_cast<unsigned char>(*p)) - '0';
+        if (digit > 9 || ++digits > 10) return false;
+        value = value * 10 + digit;
+    }
 }
 
 #endif // SKETCHLINEUTIL_HPP_

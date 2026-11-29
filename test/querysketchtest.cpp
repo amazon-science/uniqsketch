@@ -8,7 +8,9 @@
 #include <cmath>
 #include <sstream>
 #include <string>
+#include <map>
 #include <set>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 #include <cassert>
@@ -16,9 +18,32 @@
 #include <omp.h>
 #endif
 
+#include <sys/types.h>
+#include <unistd.h>
+#include <atomic>
+#include <cerrno>
+
+// The read every load of this suite makes of an open sketch (UNIQSKETCH_SKETCH_PREAD
+// of SketchIndexUtil.hpp): pread, and, while partReads is set, pread as a slow file
+// gives it: a part of what was asked for, one byte to 4 097, and every third call a
+// signal's EINTR in its place. testSketchIndexRefusals holds a load to both.
+static std::atomic<bool> partReads{false};
+static std::atomic<unsigned> partReadCalls{0};
+static ssize_t suiteRead(int fd, void* buf, size_t n, off_t offset) {
+    if (!partReads) return pread(fd, buf, n, offset);
+    const unsigned call = partReadCalls++;
+    if (call % 3 == 2) {
+        errno = EINTR;
+        return -1;
+    }
+    return pread(fd, buf, n < 1 + call % 4097 ? n : 1 + call % 4097, offset);
+}
+#define UNIQSKETCH_SKETCH_PREAD suiteRead
+
 #include "SequenceUtil.hpp"
 #include "TestUtil.hpp"
 #include "QuerySketchUtil.hpp"
+#include "SketchIndexUtil.hpp"
 #include "GroupSketchUtil.hpp"
 
 // kmerMatches: a read k-mer equals a signature in either orientation and in
@@ -53,23 +78,30 @@ void testQuerySampleBatch(QuerySketchConfig cfg, const std::vector<std::string>&
     Querying 10bp kmers: AGACTGAACT hits ref 0 three times.
     Expected sketchCount: {3, 0}
     */
-    SketchHash sketchHash{
-        {"CTCAGCTAAG", 1}, {"AGGCTACAAC", 1},
-        {"AGGCTACAAA", 0}, {"AGACTGAACT", 0}
-    };
-    std::vector<SketchHash> refSigCount{
-        {{"AGGCTACAAA", 0}, {"AGACTGAACT", 0}},
-        {{"CTCAGCTAAG", 0}, {"AGGCTACAAC", 0}}
-    };
-    std::vector<std::string> sketchRef{"expected_ref_test_1", "expected_ref_test_2"};
-    std::vector<unsigned> sketchCount(sketchRef.size());
-    std::vector<std::unordered_set<std::string>> refRead(sketchRef.size());
-
-    loadSketch(cfg, cfg.ref, sketchHash, sketchRef, refSigCount);
-    querySampleBatch(cfg, sampleFiles, sketchHash, sketchCount, refSigCount, refRead);
+    {
+        std::ofstream out("qsb_sketch.tsv");
+        out << "AGGCTACAAA\t0\texpected_ref_test_1\t2\t0\t1\n" << "AGACTGAACT\t0\texpected_ref_test_1\t2\t1\t0\n"
+            << "CTCAGCTAAG\t1\texpected_ref_test_2\t2\t3\t0\n" << "AGGCTACAAC\t1\texpected_ref_test_2\t2\t4\t1\n";
+    }
+    SketchIndex ix;
+    ix.open({{0u, "qsb_sketch.tsv"}}, "");
+    assert(ix.levels[0].kmerLen == 10);
+    cfg.kmerLen = ix.levels[0].kmerLen;                 // the query takes k from the sketch
+    ix.load(cfg.kmerLen, 1);
+    assert(ix.levels[0].ref == std::vector<std::string>({"expected_ref_test_1", "expected_ref_test_2"}));
+    std::vector<unsigned> sketchCount(2);
+    std::vector<std::unordered_set<std::string>> refRead(2);
+    querySampleBatch(cfg, sampleFiles, ix, sketchCount, refRead);
 
     std::vector<unsigned> expected{3, 0};
     assert(std::equal(sketchCount.begin(), sketchCount.end(), expected.begin()) == true);
+    std::remove("qsb_sketch.tsv");
+
+    // The sketch the build's suite expects (cfg.ref) loads as well: its two references and four signatures.
+    SketchIndex built;
+    built.open({{0u, cfg.ref}}, "");
+    built.load(built.levels[0].kmerLen, 1);
+    assert(built.levels[0].kmerLen == 10 && built.levels[0].ref == ix.levels[0].ref && built.levels[0].distinct == 4);
 
     std::cerr << "PASSED: Test querySample\n";
 }
@@ -86,16 +118,13 @@ void testGenerateQueryResult(const QuerySketchConfig& cfg) {
     */
     std::vector<unsigned> sketchCount = {3, 0};
     std::vector<std::string> sketchRef = {"expected_ref_test_1", "expected_ref_test_2"};
-    std::vector<SketchHash> refSigCount{
-        {{"AGGCTACAAA", 2}, {"AGACTGAACT", 1}},
-        {{"CTCAGCTAAG", 0}, {"AGGCTACAAC", 0}}
-    };
+    const std::vector<size_t> sigsHit = {2, 0}, sigsTotal = {2, 2};
     // One entry per reference (the second has no supporting reads). Previously
     // sized 1 for 2 references -- an out-of-bounds access that happened not to
     // crash.
     std::vector<std::unordered_set<std::string>> refRead{{"1"}, {}};
 
-    generateQueryResult(cfg, sketchCount, sketchRef, refSigCount, refRead, cfg.out);
+    generateQueryResult(cfg, sketchCount, sketchRef, sigsHit, sigsTotal, refRead, cfg.out);
     assert(compareFiles(cfg.out, "expected_out_querysketch.tsv") == true);
 
     std::cerr << "PASSED: Test generateQueryResult\n";
@@ -129,13 +158,10 @@ void testAbundanceIsHitsPerSignature(QuerySketchConfig cfg) {
     cfg.out = "out_querysketch_norm.tsv";
     std::vector<unsigned> sketchCount = {8, 2};
     std::vector<std::string> sketchRef = {"big_pool", "small_pool"};
-    std::vector<SketchHash> refSigCount{
-        {{"A", 2}, {"B", 2}, {"C", 2}, {"D", 2}},
-        {{"E", 2}}
-    };
+    const std::vector<size_t> sigsHit = {4, 1}, sigsTotal = {4, 1};
     std::vector<std::unordered_set<std::string>> refRead{{"r1", "r2", "r3"}, {"r4", "r5", "r6"}};
 
-    generateQueryResult(cfg, sketchCount, sketchRef, refSigCount, refRead, cfg.out);
+    generateQueryResult(cfg, sketchCount, sketchRef, sigsHit, sigsTotal, refRead, cfg.out);
     auto ab = readAbundances(cfg.out);
     assert(ab.size() == 2);
     assert(std::abs(ab["big_pool"] - 0.5) < 1e-9);
@@ -148,7 +174,7 @@ void testAbundanceIsHitsPerSignature(QuerySketchConfig cfg) {
     fam.name = "family_x"; fam.level = 1; fam.count = 20; fam.reads = 20;
     fam.sigsHit = 10; fam.sigsTotal = 10; fam.coveredLeaves = {"absent_leaf"};
     std::vector<FamilyCall> families{fam};
-    generateTreeQueryResult(cfg, sketchCount, sketchRef, refSigCount, refRead, families, cfg.out);
+    generateTreeQueryResult(cfg, sketchCount, sketchRef, sigsHit, sigsTotal, refRead, families, cfg.out);
     ab = readAbundances(cfg.out);
     assert(ab.size() == 3);
     // The file carries six significant digits, hence the tolerance.
@@ -193,7 +219,7 @@ void testFamilyBreadth(QuerySketchConfig cfg) {
 
     std::vector<unsigned> sketchCount = {0};
     std::vector<std::string> sketchRef = {"unrelated"};
-    std::vector<SketchHash> refSigCount{{{"A", 0}}};
+    const std::vector<size_t> sigsHit = {0}, sigsTotal = {1};
     std::vector<std::unordered_set<std::string>> refRead{{}};
     std::vector<FamilyCall> families{locus, present};
     auto names = [&](const std::string& path) {
@@ -206,14 +232,14 @@ void testFamilyBreadth(QuerySketchConfig cfg) {
     };
     cfg.out = "out_querysketch_fam_breadth.tsv";
     cfg.familyBreadth = true;
-    generateTreeQueryResult(cfg, sketchCount, sketchRef, refSigCount, refRead, families, cfg.out);
+    generateTreeQueryResult(cfg, sketchCount, sketchRef, sigsHit, sigsTotal, refRead, families, cfg.out);
     assert(names(cfg.out) == std::set<std::string>{"family_present"});
     cfg.familyBreadth = false;
-    generateTreeQueryResult(cfg, sketchCount, sketchRef, refSigCount, refRead, families, cfg.out);
+    generateTreeQueryResult(cfg, sketchCount, sketchRef, sigsHit, sigsTotal, refRead, families, cfg.out);
     assert(names(cfg.out) == std::set<std::string>({"family_locus", "family_present"}));
     cfg.familyBreadth = true;
     cfg.treeBreadth = 0.0;
-    generateTreeQueryResult(cfg, sketchCount, sketchRef, refSigCount, refRead, families, cfg.out);
+    generateTreeQueryResult(cfg, sketchCount, sketchRef, sigsHit, sigsTotal, refRead, families, cfg.out);
     assert(names(cfg.out) == std::set<std::string>({"family_locus", "family_present"}));
     std::remove(cfg.out.c_str());
     std::remove("log_out_querysketch_fam_breadth.tsv");
@@ -442,16 +468,19 @@ void testReadPass(QuerySketchConfig cfg) {
     std::string read = randDNA(1000, 4242);
     read[300] = 'N';
     const std::vector<size_t> at = {0, 100, 255, 256, 257, 279, 301, 511, 512, 513, 767, 768, 979};
-    SketchHash sketchHash;
-    std::vector<SketchHash> refSigCount(2);
-    for (size_t i = 0; i < at.size(); i++) {
-        std::string sig = read.substr(at[i], k);
-        if (i % 2) sig = revComp(sig);
-        sketchHash.emplace(sig, static_cast<unsigned>(i % 2));
-        refSigCount[i % 2].emplace(sig, 0);
+    {
+        std::ofstream sketch("readpass_sketch.tsv");
+        for (size_t i = 0; i < at.size(); i++) {
+            std::string sig = read.substr(at[i], k);
+            if (i % 2) sig = revComp(sig);
+            sketch << sig << "\t" << i % 2 << "\tref" << i % 2 << "\t2\tread\t" << at[i] << "\n";
+        }
+        sketch << randDNA(k, 99) << "\t0\tref0\t2\tread\t0\n";      // a signature the sample does not hold
     }
-    refSigCount[0].emplace(randDNA(k, 99), 0);      // a signature the sample does not hold
-    sketchHash.emplace(randDNA(k, 99), 0);
+    SketchIndex ix;
+    ix.open({{0u, "readpass_sketch.tsv"}}, "");
+    ix.load(k, 1);
+    const SketchLevel& sketch = ix.levels[0];
     {
         std::ofstream out("readpass.fq");
         const std::string rc = revComp(read);
@@ -463,24 +492,36 @@ void testReadPass(QuerySketchConfig cfg) {
     cfg.solid = 0;
     std::vector<unsigned> sketchCount(2);
     std::vector<std::unordered_set<std::string>> refRead(2);
-    querySampleBatch(cfg, {"readpass.fq"}, sketchHash, sketchCount, refSigCount, refRead);
+    querySampleBatch(cfg, {"readpass.fq"}, ix, sketchCount, refRead);
     assert(sketchCount[0] == 2 * 7 && sketchCount[1] == 2 * 6);
+    assert(sketch.memberBegin == std::vector<uint32_t>({0, 8, 14}));
     for (unsigned r = 0; r < 2; r++) {
-        for (const auto& [sig, count] : refSigCount[r]) assert(count == (sig == randDNA(k, 99) ? 0u : 2u));
+        for (uint32_t m = sketch.memberBegin[r]; m < sketch.memberBegin[r + 1]; m++)
+            assert(sketch.cnt[m] == (ix.signature(sketch.memberLine[m]) == randDNA(k, 99) ? 0u : 2u));
         assert(refRead[r] == std::unordered_set<std::string>({"fwd", "rev"}));
     }
     std::remove("readpass.fq");
+    std::remove("readpass_sketch.tsv");
 
     std::cerr << "PASSED: Test read pass hash loop and blocks\n";
 }
 
+#include <fcntl.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <utime.h>
+#include <cerrno>
+#include <cstring>
+#include <functional>
 
 // The exit status of `call` run in a child process, what it writes to stderr going
 // to the file `errPath`: for a check that ends the process, as queryReads does on a
-// read file it refuses. Nothing the child does reaches this process. It runs on one
-// thread: the threads of an OpenMP team of this process would not exist in it.
+// read file it refuses. Nothing the child does reaches this process. It starts on
+// one thread and with OpenMP set to one: the threads of an OpenMP team of this
+// process would not exist in it. A team that the child asks for by its number of
+// threads, as a load of the index on four does, is its own.
 //
 // The test that asks this has to run before any test that starts an OpenMP team,
 // and to keep this process on one thread itself, so that the process has one
@@ -545,8 +586,14 @@ void testIncompleteFastq(QuerySketchConfig cfg) {
     // sample has one hit for every read it holds from that k-mer on.
     const std::vector<std::string> names = {"r1 first read", "r2", "r3/1"};
     const std::vector<std::string> seqs = {randDNA(30, 71), randDNA(k, 72), randDNA(40, 73)};
-    SketchHash sketchHash;
-    for (const std::string& s : seqs) sketchHash.emplace(s.substr(0, k), 0);
+    const std::string sketch = "cut_reads_sketch.tsv";
+    {
+        std::ofstream out(sketch);
+        for (const std::string& s : seqs) out << s.substr(0, k) << "\t0\tref\t1\tread\t0\n";
+    }
+    SketchIndex ix;
+    ix.open({{0u, sketch}}, "");
+    ix.load(k, 1);
     // The reads as FASTQ with the line ending `eol`; per record its first byte, its
     // '+' and the byte after its last line ending.
     struct Fastq { std::string text; std::vector<size_t> start, plus, end; };
@@ -565,9 +612,8 @@ void testIncompleteFastq(QuerySketchConfig cfg) {
     // 1 and one line for each file of `named`, in the words of the cut after '+'.
     auto hits = [&](const std::vector<std::string>& files) {
         std::vector<unsigned> sketchCount(1);
-        std::vector<SketchHash> refSigCount(1);
         std::vector<std::unordered_set<std::string>> refRead(1);
-        querySampleBatch(cfg, files, sketchHash, sketchCount, refSigCount, refRead);
+        querySampleBatch(cfg, files, ix, sketchCount, refRead);
         return sketchCount[0];
     };
     auto refused = [&](const std::vector<std::string>& files, const std::vector<std::string>& named) {
@@ -661,7 +707,7 @@ void testIncompleteFastq(QuerySketchConfig cfg) {
 #ifdef _OPENMP
     omp_set_num_threads(savedThreads);
 #endif
-    for (const std::string& p : {plain, other, gzip, err}) std::remove(p.c_str());
+    for (const std::string& p : {plain, other, gzip, err, sketch}) std::remove(p.c_str());
     std::cerr << "PASSED: Test incomplete FASTQ record\n";
 }
 
@@ -745,10 +791,11 @@ void testSampleWithoutKmers(QuerySketchConfig cfg) {
     { std::ofstream out("nokmer_empty.fq"); }
     cfg.kmerLen = k;
     cfg.solid = 0;
-    QueryIndex index;
-    index.numTargets = 1;
-    index.add(sig, 0, NO_SLOT);
-    index.finalize();
+    { std::ofstream out("nokmer_sketch.tsv"); out << sig << "\t0\tref\t1\tgenome\t100\n"; }
+    SketchIndex ix;
+    ix.open({{0u, "nokmer_sketch.tsv"}}, "");
+    ix.load(k, 1);
+    const QueryIndex& index = ix.index;
     struct Sample { std::vector<std::string> files; size_t reads; bool kmer; unsigned hits; };
     const Sample samples[] = {
         {{"nokmer_good.fq"}, 3, true, 2},
@@ -778,7 +825,8 @@ void testSampleWithoutKmers(QuerySketchConfig cfg) {
             assert(std::count(said.begin(), said.end(), '\n') == 1 && said.back() == '\n');     // one line
         }
     }
-    for (const char* f : {"nokmer_good.fq", "nokmer_short.fq", "nokmer_n.fq", "nokmer_late.fq", "nokmer_text.txt", "nokmer_empty.fq"})
+    for (const char* f : {"nokmer_good.fq", "nokmer_short.fq", "nokmer_n.fq", "nokmer_late.fq", "nokmer_text.txt", "nokmer_empty.fq",
+                          "nokmer_sketch.tsv"})
         std::remove(f);
     std::cerr << "PASSED: Test a sample without k-mers is named\n";
 }
@@ -804,11 +852,15 @@ void testReadFileCutAtFullBuffer(QuerySketchConfig cfg) {
     const int savedThreads = omp_get_max_threads();
     omp_set_num_threads(1);                                     // no team in this process before the children are forked
 #endif
-    const std::string signature = randDNA(k, 5);                // the index points to it
-    QueryIndex index;
-    index.numTargets = 1;
-    index.add(signature, 0, NO_SLOT);
-    index.finalize();
+    // The index: one signature, which no read holds. Loaded on one thread, as the process has to stay.
+    {
+        std::ofstream out("cutreads_sketch.tsv");
+        out << randDNA(k, 5) << "\t0\tref\t1\tcontig\t0\n";
+    }
+    SketchIndex ix;
+    ix.open({{0u, "cutreads_sketch.tsv"}}, "");
+    ix.load(k, 1);
+    const QueryIndex& index = ix.index;
     // One read that holds a k-mer, and reads of 140 bases, which the pass counts and
     // does not hash.
     {
@@ -864,7 +916,7 @@ void testReadFileCutAtFullBuffer(QuerySketchConfig cfg) {
 #ifdef _OPENMP
     omp_set_num_threads(savedThreads);
 #endif
-    for (const char* f : {"cutreads.fa.gz", "cutreads_part.fa.gz", "cutreads.err"}) std::remove(f);
+    for (const char* f : {"cutreads.fa.gz", "cutreads_part.fa.gz", "cutreads.err", "cutreads_sketch.tsv"}) std::remove(f);
     std::cerr << "PASSED: Test a gzip read file cut where a read buffer fills is refused\n";
 }
 
@@ -873,7 +925,9 @@ void testIndexDirectory() {
 
     /*
     QueryIndex::find against a search of every signature entered: for any hash, the
-    entries entered with it, in add() order, or nothing. The index answers from a
+    entries entered with it, in the order they have in the index, or nothing. The
+    entries are given to the index sorted by hash, as the loader gives them, those of
+    one hash in the order of the list they are taken from. The index answers from a
     directory over the hashes' top bits, so the cases put what that could get wrong
     beside random sets: no entry, one, two and three; sizes on either side of a power
     of two, where the number of buckets doubles; one k-mer entered three times and
@@ -952,13 +1006,19 @@ void testIndexDirectory() {
         QueryIndex index;
         std::vector<uint64_t> entered(n);
         auto slotOf = [](unsigned i) { return i % 3 ? i + 1000 : NO_SLOT; };
+        std::vector<unsigned> order(n);
         for (unsigned i = 0; i < n; i++) {
-            index.add(seqs[i], i, slotOf(i));
+            order[i] = i;
             entered[i] = hashOf(seqs[i]);
         }
-        index.finalize();
+        std::stable_sort(order.begin(), order.end(), [&](unsigned a, unsigned b) { return entered[a] < entered[b]; });
+        for (unsigned i : order) {
+            index.entries.push_back({i, i, slotOf(i)});
+            index.hashes.push_back(entered[i]);
+        }
+        index.finish();
 
-        // The layout: the entries by hash and, within a hash, in add() order; a
+        // The layout: the entries by hash and, within a hash, in the order given; a
         // bucket per entry, rounded up to a power of two; every entry in the
         // bucket of its hash.
         size_t buckets = 2;
@@ -986,7 +1046,7 @@ void testIndexDirectory() {
         }
 
         auto ask = [&](uint64_t h) {
-            std::vector<unsigned> wanted;                   // the entries entered with this hash, in add() order
+            std::vector<unsigned> wanted;                   // the entries entered with this hash, in the list's order
             for (unsigned i = 0; i < n; i++) if (entered[i] == h) wanted.push_back(i);
             uint32_t count = 0;
             const QueryEntry* e = index.find(h, count);
@@ -999,7 +1059,7 @@ void testIndexDirectory() {
             assert(e != nullptr && count == wanted.size());
             assert(e >= index.entries.data() && e + count <= index.entries.data() + n);
             for (uint32_t j = 0; j < count; j++)
-                assert(e[j].target == wanted[j] && e[j].slot == slotOf(wanted[j]) && e[j].seq == &seqs[wanted[j]]);
+                assert(e[j].target == wanted[j] && e[j].slot == slotOf(wanted[j]) && e[j].seq == wanted[j]);
             ++found;
         };
         for (size_t i = 0; i < n; i++) {
@@ -1046,7 +1106,7 @@ void testSignatureLog(QuerySketchConfig cfg) {
     };
     {
         const std::vector<std::string> sketchRef = {"two_hit", "silent", "one_hit", "reads_only", "count_only", "beyond"};
-        const std::vector<SketchHash> refSigCount{
+        const std::vector<std::vector<std::pair<std::string, unsigned>>> refSigCount{
             {{"AAAC", 3}, {"AAAG", 0}, {"AAAT", 1}},        // two of its three signatures hit, on two reads
             {{"GGGA", 0}, {"GGGC", 0}},                     // nothing hit, no read
             {{"CCCA", 7}},                                  // after a reference that is passed over
@@ -1054,7 +1114,20 @@ void testSignatureLog(QuerySketchConfig cfg) {
             {{"ACGT", 5}},                                  // a count and no read, which no read pass leaves
             {{"TGCA", 0}}};                                 // past the end of the read sets, no count
         const std::vector<std::unordered_set<std::string>> refRead{{"r1", "r2"}, {}, {"r3"}, {"r4"}, {}};
-        writeSignatureLog(cfg, sketchRef, refSigCount, refRead);
+        {
+            std::ofstream out("siglog_sketch.tsv");
+            for (unsigned r = 0; r < sketchRef.size(); r++)
+                for (const auto& sc : refSigCount[r]) out << sc.first << "\t" << r << "\t" << sketchRef[r] << "\t6\tc\t0\n";
+        }
+        SketchIndex ix;
+        ix.open({{0u, "siglog_sketch.tsv"}}, "");
+        ix.load(4, 1);
+        SketchLevel& sketch = ix.levels[0];
+        for (unsigned r = 0; r < sketchRef.size(); r++)
+            for (uint32_t m = sketch.memberBegin[r]; m < sketch.memberBegin[r + 1]; m++)
+                sketch.cnt[m] = refSigCount[r][m - sketch.memberBegin[r]].second;
+        writeSignatureLog(cfg, ix, {}, refRead);
+        std::remove("siglog_sketch.tsv");
         assert(logLines() == std::vector<std::string>({"ref\ttotal_reads\tsignature\tcount",
                                                         "one_hit\t1\tCCCA\t7", "two_hit\t2\tAAAC\t3", "two_hit\t2\tAAAT\t1"}));
     }
@@ -1071,20 +1144,22 @@ void testSignatureLog(QuerySketchConfig cfg) {
             << "@other\n" << c << "\n+\n" << qual << "\n";
     }
     cfg.kmerLen = k;
+    {
+        std::ofstream out("siglog_sketch.tsv");
+        for (unsigned r = 0; r < sig.size(); r++) out << sig[r] << "\t" << r << "\t" << sketchRef[r] << "\t4\tc\t0\n";
+    }
     for (int solid : {0, 1}) {
         cfg.solid = solid;
-        SketchHash sketchHash;
-        std::vector<SketchHash> refSigCount(sig.size());
-        for (unsigned r = 0; r < sig.size(); r++) {
-            sketchHash.emplace(sig[r], r);
-            refSigCount[r].emplace(sig[r], 0);
-        }
+        SketchIndex ix;
+        ix.open({{0u, "siglog_sketch.tsv"}}, "");
+        ix.load(k, 1);
+        const SketchLevel& sketch = ix.levels[0];
         std::vector<unsigned> sketchCount(sig.size());
         std::vector<std::unordered_set<std::string>> refRead(sig.size());
-        querySampleBatch(cfg, {"siglog.fq"}, sketchHash, sketchCount, refSigCount, refRead);
+        querySampleBatch(cfg, {"siglog.fq"}, ix, sketchCount, refRead);
         std::vector<unsigned> counted(sig.size());
         for (unsigned r = 0; r < sig.size(); r++) {
-            counted[r] = refSigCount[r].at(sig[r]);
+            counted[r] = sketch.cnt[sketch.memberBegin[r]];
             assert((counted[r] > 0) == !refRead[r].empty() && (sketchCount[r] > 0) == !refRead[r].empty());
         }
         // Without --solid both sightings of a signature are counted. With it the read
@@ -1095,13 +1170,17 @@ void testSignatureLog(QuerySketchConfig cfg) {
         if (!solid) assert(sketchCount == std::vector<unsigned>({2, 2, 2, 0}));
         assert(refRead[0] == std::unordered_set<std::string>({""}) && refRead[1] == refRead[0]);
         assert(refRead[2] == std::unordered_set<std::string>({"same"}) && refRead[3].empty());
-        generateQueryResult(cfg, sketchCount, sketchRef, refSigCount, refRead, cfg.out);
+        std::vector<size_t> sigsHit(sig.size()), sigsTotal(sig.size(), 1);
+        for (unsigned r = 0; r < sig.size(); r++) sigsHit[r] = sketch.sigsHit(r);
+        generateQueryResult(cfg, sketchCount, sketchRef, sigsHit, sigsTotal, refRead, cfg.out);
+        writeSignatureLog(cfg, ix, {}, refRead);
         assert(logLines() == std::vector<std::string>({"ref\ttotal_reads\tsignature\tcount",
                                                         "first_in_read\t1\t" + sig[0] + "\t" + std::to_string(counted[0]),
                                                         "same_name\t1\t" + sig[2] + "\t" + std::to_string(counted[2]),
                                                         "second_in_read\t1\t" + sig[1] + "\t" + std::to_string(counted[1])}));
     }
     std::remove("siglog.fq");
+    std::remove("siglog_sketch.tsv");
     std::remove(cfg.out.c_str());
     std::remove("log_out_querysketch_siglog.tsv");
     std::remove("logread_out_querysketch_siglog.tsv");
@@ -1132,8 +1211,9 @@ void testSolidReadPass(QuerySketchConfig cfg) {
     const unsigned k = 21;
     const std::string once = get_canonical(randDNA(k, 7001)), thrice = get_canonical(randDNA(k, 7002)),
                       never = get_canonical(randDNA(k, 7003));
-    const SketchHash sketchHash{{once, 0}, {thrice, 1}, {never, 1}};
     {
+        std::ofstream sketch("solidpass_sketch.tsv");
+        sketch << once << "\t0\tref0\t2\tc\t0\n" << thrice << "\t1\tref1\t2\tc\t0\n" << never << "\t1\tref1\t2\tc\t1\n";
         std::ofstream out("solidpass.fq");
         auto put = [&](const char* name, const std::string& sig, uint64_t seed, bool otherStrand) {
             std::string seq = randDNA(45, seed) + sig + randDNA(45, seed + 50);
@@ -1148,27 +1228,33 @@ void testSolidReadPass(QuerySketchConfig cfg) {
     }
     cfg.kmerLen = k;
     cfg.dbfSize = 1 << 16;              // the read filter: 4 M bits for the 434 k-mers of the five reads, no false positive
-    auto pass = [&](int solid, std::vector<unsigned>& count, std::vector<SketchHash>& sigCount,
+    // The pass over the sample with the sketch loaded anew; `sigCount` gets the hits of once, thrice and never.
+    auto pass = [&](int solid, std::vector<unsigned>& count, std::vector<uint32_t>& sigCount,
                     std::vector<std::unordered_set<std::string>>& reads) {
         QuerySketchConfig c = cfg;
         c.solid = solid;
         count.assign(2, 0);
-        sigCount = {{{once, 0}}, {{thrice, 0}, {never, 0}}};
         reads.assign(2, {});
-        querySampleBatch(c, {"solidpass.fq"}, sketchHash, count, sigCount, reads);
+        SketchIndex ix;
+        ix.open({{0u, "solidpass_sketch.tsv"}}, "");
+        ix.load(k, 1);
+        querySampleBatch(c, {"solidpass.fq"}, ix, count, reads);
+        const SketchLevel& sketch = ix.levels[0];
+        assert(sketch.memberBegin == std::vector<uint32_t>({0, 1, 3}) && ix.signature(sketch.memberLine[1]) == thrice);
+        sigCount = sketch.cnt;
     };
     auto check = [&]() {
         std::vector<unsigned> count;
-        std::vector<SketchHash> sigCount;
+        std::vector<uint32_t> sigCount;
         std::vector<std::unordered_set<std::string>> reads;
         pass(0, count, sigCount, reads);                    // without --solid every sighting counts
         assert(count == std::vector<unsigned>({1, 3}));
-        assert(sigCount[0].at(once) == 1 && sigCount[1].at(thrice) == 3 && sigCount[1].at(never) == 0);
+        assert(sigCount == std::vector<uint32_t>({1, 3, 0}));
         assert(reads[0] == std::unordered_set<std::string>({"once_1"}));
         assert(reads[1] == std::unordered_set<std::string>({"thrice_1", "thrice_2", "thrice_3"}));
         pass(1, count, sigCount, reads);
         assert(count == std::vector<unsigned>({0, 3}));     // nothing; two sightings and the one given back
-        assert(sigCount[0].at(once) == 0 && sigCount[1].at(thrice) == 2 && sigCount[1].at(never) == 0);
+        assert(sigCount == std::vector<uint32_t>({0, 2, 0}));
         assert(reads[0].empty());
         assert(reads[1] == std::unordered_set<std::string>({"thrice_2", "thrice_3"}));
     };
@@ -1183,6 +1269,7 @@ void testSolidReadPass(QuerySketchConfig cfg) {
     check();
 #endif
     std::remove("solidpass.fq");
+    std::remove("solidpass_sketch.tsv");
     std::cerr << "PASSED: Test read pass with --solid\n";
 }
 
@@ -1206,11 +1293,9 @@ void testFlatBreadthFloor(QuerySketchConfig cfg) {
     const std::vector<unsigned> sketchCount = {2000, 2000, 12, 9};
     // hit[r] signatures of reference r with each[r] hits, the rest of its 2 000 without.
     const std::vector<unsigned> hit = {20, 1000, 12, 9}, each = {100, 2, 1, 1}, readsOf = {300, 400, 5, 9};
-    std::vector<SketchHash> refSigCount(4);
+    const std::vector<size_t> sigsHit(hit.begin(), hit.end()), sigsTotal(4, 2000);
     std::vector<std::unordered_set<std::string>> refRead(4);
     for (unsigned r = 0; r < 4; r++) {
-        for (unsigned i = 0; i < 2000; i++)
-            refSigCount[r].emplace("sig_" + std::to_string(r) + "_" + std::to_string(i), i < hit[r] ? each[r] : 0);
         for (unsigned i = 0; i < readsOf[r]; i++)
             refRead[r].insert("read_" + std::to_string(r) + "_" + std::to_string(i));
         assert(hit[r] * each[r] == sketchCount[r]);
@@ -1227,7 +1312,7 @@ void testFlatBreadthFloor(QuerySketchConfig cfg) {
         std::vector<unsigned> count = sketchCount;
         std::ostringstream captured;
         std::streambuf* const was = std::cerr.rdbuf(captured.rdbuf());
-        generateQueryResult(c, count, sketchRef, refSigCount, refRead, c.out);
+        generateQueryResult(c, count, sketchRef, sigsHit, sigsTotal, refRead, c.out);
         std::cerr.rdbuf(was);
         said = captured.str();
         std::cerr << said;
@@ -1272,12 +1357,10 @@ void testFlatBreadthFloor(QuerySketchConfig cfg) {
     assert(said.find("  present\tcount 2000\treads 400\tsigs_hit 1000/2000\tbreadth 0.791\n") != std::string::npos);
 
     std::remove(cfg.out.c_str());
-    std::remove("log_out_querysketch_flat_breadth.tsv");
-    std::remove("logread_out_querysketch_flat_breadth.tsv");
     std::cerr << "PASSED: Test flat breadth floor\n";
 }
 
-// parallelSort, the sort of the query index (QueryIndex::finalize), gives what
+// parallelSort, the sort of the index's lines (SketchIndex::load), gives what
 // std::sort gives whatever the thread count: distinct (hash, position) keys have
 // one sorted order. On two threads or more, from 262 144 keys up, it scatters the
 // keys into 1 024 buckets by the top ten bits of the hash, every thread writing
@@ -1286,8 +1369,8 @@ void testFlatBreadthFloor(QuerySketchConfig cfg) {
 //   uniform   random hashes, as the signatures of an index have them;
 //   repeats   one hash in four drawn from 1 000 values, so each of these stands
 //             at about 75 positions: equal hashes come out in position order,
-//             the order finalize() gives a k-mer that is a signature at several
-//             levels of a tree;
+//             the order the load gives the lines of a k-mer that is a signature
+//             at several levels of a tree;
 //   lopsided  half the hashes in the first bucket, a quarter in the first four,
 //             the rest in the lower half of the range: buckets of very unequal
 //             sizes, half of them empty.
@@ -1405,7 +1488,1464 @@ void testSketchLineSplit() {
     assert(split("\xef\xbb\xbf" + leaf, 6).front() == "\xef\xbb\xbf" "ACGTACGTAC");
     assert(split("ACGT\vAC\t3\n4", 6) == Fields({"ACGT\vAC", "3\n4"}));
 
+    // A field of more than sixteen bytes is ended by a search for the next tab and for a
+    // space before it: any text of tabs, spaces and letters, of any length, gives the
+    // fields a byte-by-byte split gives.
+    uint64_t x = 0x243F6A8885A308D3ull;
+    auto next = [&] { x ^= x << 13; x ^= x >> 7; x ^= x << 17; return x; };
+    size_t longFields = 0;
+    for (int rep = 0; rep < 20000; rep++) {
+        std::string text(next() % 160, 'A');
+        const unsigned blanks = 2 + next() % 60;                       // one byte in `blanks` is a tab or a space
+        for (char& c : text) {
+            const uint64_t r = next();
+            c = r % blanks == 0 ? '\t' : r % blanks == 1 ? ' ' : "ACGT0123456789,-"[(r >> 8) % 16];
+        }
+        Fields byByte;
+        for (size_t i = 0; i < text.size();) {
+            while (i < text.size() && (text[i] == '\t' || text[i] == ' ')) ++i;
+            size_t b = i;
+            while (i < text.size() && text[i] != '\t' && text[i] != ' ') ++i;
+            if (i > b) byByte.push_back(text.substr(b, i - b));
+        }
+        for (const std::string& f : byByte) longFields += f.size() > 16;
+        for (size_t want : {size_t(1), size_t(6), size_t(7), size_t(8)}) {
+            Fields expect(byByte.begin(), byByte.begin() + std::min(want, byByte.size()));
+            assert(split(text, want) == expect);
+        }
+    }
+    assert(longFields > 5000);
+
     std::cerr << "PASSED: Test the split of a sketch line\n";
+}
+
+void testSketchLineNumbers() {
+    std::cerr << "START: Test the numbers and the carriers of a sketch line... \t";
+
+    /*
+    The loader of the index takes a number of a line (reference id, number of
+    references, position) from sketchNumber and a carrier list from
+    forEachSketchCarrier, and takes nothing that uniqsketch does not write: digits
+    alone, of a value that fits 32 bits; `-` alone for no carrier, or such numbers
+    separated by single commas. What strtoul took and these refuse: a sign, white
+    space before the digits, a value too large (which became the largest), and for a
+    list everything after its first byte that is no digit.
+    */
+    auto number = [](const std::string& text, uint32_t& out) {
+        const std::string buffer = text + "9,9";                        // what follows the field is not read
+        return sketchNumber({buffer.data(), buffer.data() + text.size()}, out);
+    };
+    uint32_t v = 77;
+    assert(number("0", v) && v == 0);
+    assert(number("7", v) && v == 7);
+    assert(number("157342", v) && v == 157342);
+    assert(number("4294967295", v) && v == 4294967295u);
+    assert(number("007", v) && v == 7);
+    assert(number("0000000001", v) && v == 1);                          // ten digits, the most a number has
+    v = 77;
+    for (const char* bad : {"", "4294967296", "99999999999", "18446744073709551616", "-1", "+1", "1x", "x7", "1.0", "1e3", "1\r",
+                            "\r1", "1,2", "-", "0x10", "\xef\xbb\xbf" "1", "00000000001", "00000000000"})   // eleven digits, whatever their value
+        assert(!number(bad, v) && v == 77);
+
+    auto carriers = [](const std::string& text, std::vector<uint32_t>& ids) {
+        const std::string buffer = text + ",9";
+        ids.clear();
+        return forEachSketchCarrier({buffer.data(), buffer.data() + text.size()}, [&](uint32_t id) { ids.push_back(id); });
+    };
+    typedef std::vector<uint32_t> Ids;
+    Ids ids;
+    assert(carriers("-", ids) && ids.empty());
+    assert(carriers("5", ids) && ids == Ids({5}));
+    assert(carriers("0,4,7", ids) && ids == Ids({0, 4, 7}));
+    assert(carriers("7,2,2,4294967295,0", ids) && ids == Ids({7, 2, 2, 4294967295u, 0}));      // any order, repeats
+    assert(carriers("0012", ids) && ids == Ids({12}));
+    assert(carriers("0000000003,5", ids) && ids == Ids({3, 5}));        // ten digits
+    // Lists that are not: the ids before the first byte that does not fit are handed over, and no more.
+    assert(!carriers("3,x,5", ids) && ids == Ids({3}));
+    assert(!carriers("3,,5", ids) && ids == Ids({3}));
+    assert(!carriers("3,5,", ids) && ids == Ids({3, 5}));
+    assert(!carriers(",3", ids) && ids.empty());
+    assert(!carriers("", ids) && ids.empty());
+    assert(!carriers("--", ids) && ids.empty());
+    assert(!carriers("-3", ids) && ids.empty());
+    assert(!carriers("-,3", ids) && ids.empty());
+    assert(!carriers("3,-", ids) && ids == Ids({3}));
+    assert(!carriers("3,5\r", ids) && ids == Ids({3}));
+    assert(!carriers("-\r", ids) && ids.empty());
+    assert(!carriers("3,4294967296", ids) && ids == Ids({3}));
+    assert(!carriers("00000000003", ids) && ids.empty());               // eleven digits, whatever their value
+    assert(!carriers("5,00000000003,7", ids) && ids == Ids({5}));
+    assert(!carriers("3;5", ids) && ids.empty());
+
+    // A list as the index holds it (appendCarrier, forEachCarrier): any ids come back, in their order.
+    uint64_t x = 0x9E3779B97F4A7C15ull;
+    auto next = [&] { x ^= x << 13; x ^= x >> 7; x ^= x << 17; return x; };
+    std::vector<uint8_t> bytes;
+    std::vector<Ids> lists;
+    std::vector<size_t> begin;
+    for (int rep = 0; rep < 2000; rep++) {
+        Ids list(next() % 40);
+        uint32_t id = 0;
+        for (uint32_t& c : list) {
+            const uint64_t r = next();
+            id = r % 5 == 0 ? static_cast<uint32_t>(r >> 16) : r % 5 == 1 ? id : id + static_cast<uint32_t>((r >> 8) % 300);
+            c = id;
+        }
+        if (rep == 7) list = {4294967295u, 0, 4294967295u, 1, 2147483648u, 2147483647u};
+        begin.push_back(bytes.size());
+        uint32_t before = 0;
+        for (uint32_t c : list) appendCarrier(bytes, c, before);
+        lists.push_back(list);
+    }
+    begin.push_back(bytes.size());
+    size_t ascendingBytes = 0, ascendingIds = 0;
+    for (size_t i = 0; i < lists.size(); i++) {
+        Ids back;
+        forEachCarrier(bytes.data() + begin[i], bytes.data() + begin[i + 1], [&](uint32_t id) { back.push_back(id); return true; });
+        assert(back == lists[i]);
+        Ids firstTwo;
+        forEachCarrier(bytes.data() + begin[i], bytes.data() + begin[i + 1], [&](uint32_t id) { firstTwo.push_back(id); return firstTwo.size() < 2; });
+        assert(firstTwo == Ids(lists[i].begin(), lists[i].begin() + std::min<size_t>(2, lists[i].size())));
+        if (std::is_sorted(lists[i].begin(), lists[i].end()) && !lists[i].empty() && lists[i].back() < 20000) {
+            ascendingBytes += begin[i + 1] - begin[i];
+            ascendingIds += lists[i].size();
+        }
+    }
+    // An ascending list of leaf ids takes a byte or two an id.
+    assert(ascendingIds > 100 && ascendingBytes <= 2 * ascendingIds);
+
+    std::cerr << "PASSED: Test the numbers and the carriers of a sketch line\n";
+}
+
+void testPackedKmers() {
+    std::cerr << "START: Test packed k-mers against kmerMatches... \t";
+
+    /*
+    The index holds a signature two bits a base, and a hash hit is confirmed against
+    that form (packedKmerMatches) where it was confirmed against the signature's
+    string (kmerMatches). The two must agree for every read k-mer: the signature, its
+    reverse complement, either in lower or mixed case, one base changed at any
+    position, a character that is no base. A packed k-mer gives its text back in
+    upper case, says when a letter was in lower case, and is not one when a
+    character is none of the four bases; equal k-mers pack to equal words whatever
+    the case, so that two lines are compared by their words.
+    */
+    uint64_t x = 0x2545F4914F6CDD1Dull;
+    auto next = [&] { x ^= x << 13; x ^= x >> 7; x ^= x << 17; return x; };
+    size_t agreed = 0;
+    for (unsigned k : {1u, 2u, 21u, 31u, 32u, 33u, 63u, 64u, 65u, 81u, 96u, 97u, 127u}) {
+        assert(packedKmerWords(k) == (k + 31) / 32);
+        const unsigned words = packedKmerWords(k);
+        for (int rep = 0; rep < 60; rep++) {
+            std::string sig(k, 'A');
+            for (char& c : sig) c = "ACGT"[next() & 3];
+            std::vector<uint64_t> packed(words + 1, ~uint64_t(0));
+            assert(packKmer(sig.data(), k, packed.data()) == 0 && packed[words] == ~uint64_t(0));
+            assert(unpackKmer(packed.data(), k) == sig);
+            if (k % 32) assert(packed[words - 1] >> (2 * (k % 32)) == 0);       // the bits past the k-mer are zero
+            std::string lower = sig, mixed = sig;
+            for (char& c : lower) c = static_cast<char>(c | 0x20);
+            for (size_t i = 0; i < k; i += 2) mixed[i] = static_cast<char>(mixed[i] | 0x20);
+            std::vector<uint64_t> again(words);
+            assert(packKmer(lower.data(), k, again.data()) == 1 && std::equal(again.begin(), again.end(), packed.begin()));
+            assert(packKmer(mixed.data(), k, again.data()) == 1 && std::equal(again.begin(), again.end(), packed.begin()));
+            for (char other : {'N', 'n', 'U', '-', '\t', '\0', '\x04', '\xff'}) {
+                std::string bad = sig;
+                bad[next() % k] = other;
+                assert(packKmer(bad.data(), k, again.data()) == -1);
+            }
+
+            std::string lowerRc = revComp(sig);
+            for (char& c : lowerRc) c = static_cast<char>(c | 0x20);
+            std::vector<std::string> reads = {sig, revComp(sig), lower, mixed, lowerRc};
+            for (int m = 0; m < 12; m++) {                                      // one base changed, in both orientations
+                std::string r = m % 2 ? revComp(sig) : sig;
+                const size_t at = m < 2 ? 0 : m < 4 ? k - 1 : next() % k;
+                r[at] = "ACGTacgtN-"[next() % 10];
+                reads.push_back(r);
+            }
+            for (int m = 0; m < 4; m++) {                                       // another k-mer altogether
+                std::string r(k, 'A');
+                for (char& c : r) c = "ACGTacgtNX\x04"[next() % 11];
+                reads.push_back(r);
+            }
+            for (const std::string& r : reads) {
+                const std::string read = "GG" + r + "TT";                       // the k-mer lies inside a read
+                assert(packedKmerMatches(read.data() + 2, packed.data(), k) == kmerMatches(read.data() + 2, sig));
+                ++agreed;
+            }
+            assert(packedKmerMatches(sig.data(), packed.data(), k) && packedKmerMatches(lowerRc.data(), packed.data(), k));
+        }
+    }
+    assert(agreed > 15000);
+
+    std::cerr << "PASSED: Test packed k-mers against kmerMatches\n";
+}
+
+void testSketchIndex(QuerySketchConfig cfg) {
+    std::cerr << "START: Test the index as arrays against the map loaders... \t";
+
+    /*
+    The query holds its index as arrays (SketchIndex) where it held the maps of
+    loadSketch and the structs of loadGroupSketch. Everything the query reads of the
+    index is held to those loaders here, on an index of two coarse levels, a leaf
+    sketch and a within-group sketch that holds each case the maps resolve by "the
+    first line wins", and the lines a build does not write and the loaders take:
+      level 0: a k-mer listed by two nodes, the carriers on the second line only (the
+               first node owns it, both have it as a signature, it is carried), and
+               listed again by the second node (which has it once); the same k-mer
+               with the carriers on the first line only, and with another list on
+               each line (the first list is the one); a k-mer one node lists twice;
+               carriers on every third line, in any order, with repeats and the
+               largest id; a k-mer again in lower case and again in mixed case (three
+               signatures, as three keys of a map are) and one that occurs in lower
+               case only, carried; a k-mer and its reverse complement, which have one
+               hash and are two signatures;
+      level 1: lines of six columns among lines of seven; a carried level-0 k-mer
+               again, once carried and once not; a k-mer listed by two nodes;
+      leaves:  a leaf without a line (it has a number and no name); a leaf whose
+               last line has another name than its other lines (the last is its
+               name); a k-mer that is also a level-0 signature; a k-mer two leaves
+               list; a k-mer in lower case; a line that begins with a blank, one
+               with two tabs in a row and one after its last field; ninety lines
+               of the first leaf among the last of the sketch, a third of them
+               lines it has already (in a later byte range of the map loader,
+               whose map of that range they were put into all the same, and whose
+               order they are part of);
+      group:   a first line that names 40 000 carriers, longer than the block the
+               first line of a sketch is read in; a k-mer that is a leaf signature
+               (dropped); a leaf signature in lower case (not dropped); a k-mer
+               listed twice (the first can be admitted); a k-mer and its reverse
+               complement (two k-mers of one hash: neither answers to the other); a
+               k-mer that is a carried level-0 and a plain level-1 signature; a leaf
+               with a line of another name after other leaves' lines (the name on
+               its first line is the one).
+    The index is loaded on one thread with one range a file and with ranges of a few
+    lines, of half and of a quarter of the leaf sketch, at thread counts for which
+    the map loader read the leaf sketch in one to twelve byte ranges. The leaf sketch is made so that its middle byte is the first of a line:
+    the second of two ranges of the map loader then begins with a line, and with it
+    read in two halves or four quarters a range of the map loader begins where a
+    range of this loader does. It must give: the names; each reference's signatures
+    and their number; the owner of every k-mer; the carried signatures with their
+    carriers; the within-group signatures with theirs, which are dropped and which
+    is the first of its k-mer; the targets; what a k-mer finds in the query index;
+    the signature loci; the order of a leaf's signatures in the log_ file, and that
+    file. Then the leaf sketch and a level sketch as the one sketch of a flat query.
+    */
+    const unsigned k = 21;
+    const unsigned nLeaves = 8;
+    std::vector<std::string> s;
+    for (unsigned i = 0; i < 6000; i++) s.push_back(randDNA(k, 70000 + i));
+    auto lowerCase = [](std::string t) { for (char& c : t) c = static_cast<char>(c | 0x20); return t; };
+    auto mixedCase = [](std::string t) { for (size_t i = 0; i < t.size(); i += 2) t[i] = static_cast<char>(t[i] | 0x20); return t; };
+    auto carriersOf = [](unsigned i) {
+        if (i == 300) return std::string("7,2,2,4294967295,0,5,5,1,6,3,4,4,0,7,1,3,6,2,5,0");
+        if (i == 5000) {
+            std::string list;
+            for (unsigned j = 0; j < 40000; j++) list += (j ? "," : "") + std::to_string(j * 5 % 8);
+            return list;
+        }
+        return std::to_string((i + 1) % 8) + "," + std::to_string((i + 3) % 8);
+    };
+    {
+        std::ofstream out("flat_level_0.tsv");
+        for (unsigned i = 0; i < 1500; i++) {
+            const unsigned ref = i / 300;
+            const std::string seq = i == 1200 || i == 1201 ? s[10] : i == 1499 ? s[9] : i == 1203 ? s[12] : i == 20 ? s[5] :
+                                    i == 700 ? lowerCase(s[30]) : i == 701 ? mixedCase(s[30]) : i == 702 ? lowerCase(s[702]) :
+                                    i == 41 ? revComp(s[40]) : s[i];
+            out << seq << "\t" << ref << "\tnode" << ref << "\t5\tcontig" << (i % 3) << "\t" << i * 7
+                << "\t" << (i % 3 == 0 ? carriersOf(i) : std::string("-")) << "\n";
+        }
+    }
+    {
+        std::ofstream out("flat_level_1.tsv");
+        for (unsigned i = 1500; i < 3000; i++) {
+            const unsigned ref = (i - 1500) / 250;
+            const std::string& seq = i == 1600 ? s[30] : i == 1601 ? s[33] : i == 2900 ? s[1510] : s[i];
+            out << seq << "\t" << ref << "\tclade" << ref << "\t6\tctg\t" << i;
+            if (i % 5 == 0) out << "\t" << carriersOf(i);
+            out << "\n";
+        }
+    }
+    // The leaf sketch, its last contig name lengthened until the file's middle byte is the first of a line, at an
+    // even offset: half of the file and each quarter of it are then whole numbers of bytes.
+    uint64_t leafBytes = 0;
+    {
+        auto leafText = [&](size_t pad, std::vector<size_t>* starts) {
+            std::string text;
+            for (unsigned i = 3000; i < 5000; i++) {
+                const bool late = i >= 4900 && i < 4990;                // lines of leaf 0 among the last of the sketch
+                const unsigned ref = i == 3300 || late ? 0 : (i - 3000) / 250;
+                if ((i - 3000) / 250 == 5) continue;
+                const std::string seq = i == 3100 ? s[40] : i == 3300 ? s[3260] : i == 3301 ? lowerCase(s[3301]) :
+                                        late && i % 3 == 0 ? s[3000 + (i - 4900)] : s[i];
+                if (starts) starts->push_back(text.size());
+                text += (i == 3400 ? " " : "") + seq + (i == 3401 ? "\t\t" : "\t") + std::to_string(ref) + "\tleaf" + std::to_string(ref) +
+                        (i == 3999 ? "_last" : "") + "\t" + std::to_string(nLeaves) + "\tcontig" + std::to_string(i % 4) +
+                        (i == 4999 ? std::string(pad, 'x') : std::string()) + "\t" + std::to_string((i * 131) % 50000) +
+                        (i == 3402 ? "\t" : "") + "\n";
+            }
+            return text;
+        };
+        std::vector<size_t> starts;
+        const size_t bytes = leafText(0, &starts).size();
+        size_t middle = 0;
+        for (size_t start : starts)
+            if (start % 2 == 0 && 2 * start >= bytes) { middle = start; break; }
+        assert(middle > 0 && middle < starts.back());
+        const std::string text = leafText(2 * middle - bytes, nullptr);
+        assert(text.size() == 2 * middle && text.size() % 4 == 0 && text[middle - 1] == '\n');
+        std::ofstream out("flat_leaf.tsv", std::ios::binary);
+        out << text;
+        leafBytes = text.size();
+    }
+    // The within-group sketch; `numRef` is the number of references its lines name, and `more` a line after the others.
+    auto writeGroup = [&](const std::string& path, unsigned numRef, const std::string& more) {
+        std::ofstream out(path);
+        for (unsigned i = 5000; i < 6000; i++) {
+            const unsigned ref = i == 5900 ? 1 : (i - 5000) / 125;
+            const std::string seq = i == 5100 ? s[3200] : i == 5200 ? s[5010] : i == 5400 ? s[33] : i == 5500 ? lowerCase(s[3210]) :
+                                    i == 5021 ? revComp(s[5020]) : s[i];
+            out << seq << "\t" << ref << "\tleaf" << ref << (i == 5900 ? "_again" : "") << "\t" << numRef
+                << "\tcontig" << (i % 2) << "\t" << (i * 17) % 50000
+                << "\t" << (i % 4 == 0 && i != 5000 ? std::string("-") : carriersOf(i)) << "\tgroup" << ref / 2 << "\n";
+        }
+        out << more;
+    };
+    writeGroup("flat_group.tsv", nLeaves, "");
+    const std::vector<std::pair<unsigned, std::string>> paths = {
+        {0, "flat_level_0.tsv"}, {1, "flat_level_1.tsv"}, {2, "flat_leaf.tsv"}};
+    const size_t nLevels = paths.size();
+    struct Maps {
+        SketchHash hash;
+        std::vector<std::string> ref;
+        std::vector<SketchHash> sig;
+        std::unordered_map<std::string, std::vector<unsigned>> carriers;
+        SignaturePositions pos;
+    };
+    // The map loader on a sketch, as the query called it: on `threads` threads of its own, in ranges of `minChunk` bytes or more.
+    auto mapLoad = [&](size_t li, bool leaf, unsigned threads, uint64_t minChunk, Maps& L) {
+        QuerySketchConfig c = cfg;
+        loadSketch(c, paths[li].second, L.hash, L.ref, L.sig, leaf ? nullptr : &L.carriers, threads, leaf ? &L.pos : nullptr, minChunk);
+        assert(c.kmerLen == k);
+    };
+    std::vector<Maps> maps(nLevels);
+    for (size_t li = 0; li < nLevels; li++) mapLoad(li, li + 1 == nLevels, 1, uint64_t(32) << 20, maps[li]);
+    const SketchHash& leafHash = maps.back().hash;
+    const std::vector<GroupSignature> groups = loadGroupSketch("flat_group.tsv");
+    assert(groups.size() == 1000 && maps[0].hash.size() == 1495 && maps[2].ref[5].empty() && maps[2].sig[0].size() == 251 + 60);
+    assert(maps[2].ref[3] == "leaf3_last" && groups[900].refName == "leaf1_again" && groups[900].refId == 1);
+    assert(maps[0].carriers.at(s[12]) == std::vector<unsigned>({5, 7}) && maps[0].carriers.count(s[10]) == 1);
+    assert(maps[0].hash.at(lowerCase(s[30])) == 2 && maps[0].hash.at(mixedCase(s[30])) == 2 && maps[0].hash.at(s[30]) == 0);
+    assert(maps[0].carriers.count(lowerCase(s[702])) == 1 && maps[0].sig[4].count(s[10]) == 1 && maps[0].sig[4].size() == 299);
+    assert(maps[0].hash.at(revComp(s[40])) == 0 && NTC64(s[40].c_str(), k) == NTC64(revComp(s[40]).c_str(), k));
+    assert(groups[0].carriers.size() == 40000 && groups[21].seq == revComp(s[5020]));
+    std::unordered_map<std::string, std::vector<unsigned>> groupsOf;
+    std::set<std::string> everySeq;
+    for (unsigned g = 0; g < groups.size(); g++) { groupsOf[groups[g].seq].push_back(g); everySeq.insert(groups[g].seq); }
+    for (const Maps& L : maps) for (const auto& kv : L.hash) everySeq.insert(kv.first);
+    auto fileBytes = [](const std::string& path) {
+        std::ifstream in(path, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+
+    // The four sketches once more, every line of them ended with CR LF.
+    std::vector<std::pair<unsigned, std::string>> crlfPaths = paths;
+    for (auto& path : crlfPaths) path.second.insert(5, "crlf_");
+    for (size_t f = 0; f <= nLevels; f++) {
+        std::string text = fileBytes(f < nLevels ? paths[f].second : "flat_group.tsv");
+        for (size_t at = 0; (at = text.find('\n', at)) != std::string::npos; at += 2) text.insert(at, 1, '\r');
+        std::ofstream out(f < nLevels ? crlfPaths[f].second : "flat_crlf_group.tsv", std::ios::binary);
+        out << text;
+    }
+    // Do two loads hold one index? Everything a query reads of it, but what follows the bytes of the files:
+    // their sizes, and the lines at which the map loader's byte ranges of the leaf sketch began.
+    auto sameIndex = [](const SketchIndex& a, const SketchIndex& b) {
+        bool same = a.kmerLen == b.kmerLen && a.levels.size() == b.levels.size();
+        for (size_t li = 0; same && li < a.levels.size(); li++) {
+            const SketchLevel& x = a.levels[li];
+            const SketchLevel& y = b.levels[li];
+            same = x.level == y.level && x.kmerLen == y.kmerLen && x.numRef == y.numRef && x.ref == y.ref &&
+                   x.memberBegin == y.memberBegin && x.memberLine == y.memberLine && x.cnt == y.cnt && x.dead == y.dead &&
+                   x.live == y.live && x.distinct == y.distinct && x.targetBase == y.targetBase && x.slotBase == y.slotBase &&
+                   x.lineBase == y.lineBase && x.lines == y.lines;
+        }
+        same = same && a.kmers == b.kmers && a.lineFlag == b.lineFlag && a.rawLine == b.rawLine && a.rawText == b.rawText &&
+               a.refLineBegin == b.refLineBegin && a.refLine == b.refLine && a.leafContig == b.leafContig && a.leafPos == b.leafPos;
+        same = same && a.groupFound == b.groupFound && a.groupNumRef == b.groupNumRef && a.groupLineBase == b.groupLineBase &&
+               a.groups == b.groups && a.groupRef == b.groupRef && a.groupPos == b.groupPos && a.groupContig == b.groupContig &&
+               a.groupFirst == b.groupFirst && a.groupListBegin == b.groupListBegin && a.groupLists == b.groupLists &&
+               a.groupRefName == b.groupRefName && a.groupBase == b.groupBase;
+        same = same && a.levelLists == b.levelLists && a.carriedBase == b.carriedBase && a.carried.size() == b.carried.size();
+        for (size_t j = 0; same && j < a.carried.size(); j++) {
+            const SketchIndex::Carried& x = a.carried[j];
+            const SketchIndex::Carried& y = b.carried[j];
+            same = x.level == y.level && x.ref == y.ref && x.member == y.member && x.listBegin == y.listBegin && x.listEnd == y.listEnd;
+        }
+        const QueryIndex& p = a.index;
+        const QueryIndex& q = b.index;
+        same = same && p.hashes == q.hashes && p.dir == q.dir && p.dirShift == q.dirShift && p.prefilter == q.prefilter &&
+               p.prefilterShift == q.prefilterShift && p.numTargets == q.numTargets && p.numSlots == q.numSlots &&
+               p.kmerLen == q.kmerLen && p.kmerWords == q.kmerWords && p.entries.size() == q.entries.size();
+        for (size_t i = 0; same && i < p.entries.size(); i++)
+            same = p.entries[i].seq == q.entries[i].seq && p.entries[i].target == q.entries[i].target && p.entries[i].slot == q.entries[i].slot;
+        return same;
+    };
+
+    struct Run { unsigned threads; uint64_t rangeBytes; uint64_t mapRangeBytes; };
+    std::set<unsigned> treeRangesSeen, flatRangesSeen;
+    for (const Run& run : {Run{1, uint64_t(8) << 20, uint64_t(32) << 20}, Run{8, 777, 1}, Run{8, leafBytes / 2, 1},
+                           Run{4, leafBytes / 4, 1}, Run{3, 100000, 1}, Run{12, 5000, 1}}) {
+        // What the query before this loader did at this thread count: a thread a sketch, and each sketch read on
+        // the threads that were left for it; a flat query read its one sketch on all of them.
+        const unsigned treeThreads = std::max(1u, run.threads / std::min<unsigned>(static_cast<unsigned>(nLevels), run.threads));
+        const unsigned treeRanges = static_cast<unsigned>(std::min<uint64_t>(treeThreads, leafBytes / run.mapRangeBytes + 1));
+        const unsigned flatRanges = static_cast<unsigned>(std::min<uint64_t>(run.threads, leafBytes / run.mapRangeBytes + 1));
+        treeRangesSeen.insert(treeRanges);
+        flatRangesSeen.insert(flatRanges);
+        auto limited = [&](SketchIndex& index) {
+            index.limits.rangeBytes = run.rangeBytes;
+            index.limits.mapRangeBytes = run.mapRangeBytes;
+        };
+
+        SketchIndex ix;
+        limited(ix);
+        ix.open(paths, "flat_group.tsv");
+        assert(ix.levels.size() == nLevels && ix.groupFound && ix.groupBytes == fileBytes("flat_group.tsv").size() && ix.groupNumRef == nLeaves);
+        for (size_t li = 0; li < nLevels; li++)
+            assert(ix.levels[li].kmerLen == k && ix.levels[li].level == li && ix.levels[li].bytes == fileBytes(paths[li].second).size() &&
+                   ix.levels[li].numRef == (li == 0 ? 5u : li == 1 ? 6u : nLeaves));
+        ix.load(k, run.threads, true);
+        const QueryIndex& qi = ix.index;
+        assert(ix.kmerLen == k && qi.kmerLen == k && qi.kmerWords == 1);
+
+        // The same sketches with CR LF line ends load to the index of the sketches with LF, array for array: a
+        // carriage return before a line end is part of the line end, in every kind of sketch.
+        {
+            SketchIndex crlf;
+            limited(crlf);
+            crlf.open(crlfPaths, "flat_crlf_group.tsv");
+            for (size_t li = 0; li < nLevels; li++) assert(crlf.levels[li].bytes == ix.levels[li].bytes + ix.levels[li].lines);
+            assert(crlf.groupBytes == ix.groupBytes + groups.size());
+            crlf.load(k, run.threads, true);
+            assert(sameIndex(ix, crlf));
+        }
+
+        // Names, signatures and owners, level by level.
+        unsigned targets = 0, slots = 0;
+        for (size_t li = 0; li < nLevels; li++) {
+            const SketchLevel& L = ix.levels[li];
+            const Maps& M = maps[li];
+            assert(L.ref == M.ref && L.targetBase == targets && L.slotBase == slots);
+            targets += static_cast<unsigned>(L.ref.size());
+            slots += static_cast<unsigned>(L.memberLine.size());
+            size_t owners = 0;
+            for (uint32_t line = L.lineBase; line < L.lineBase + L.lines; line++) {
+                if (!(ix.lineFlag[line] & SketchIndex::OWNER)) continue;
+                ++owners;
+                bool listed = false;                        // the owner's reference lists it
+                const unsigned r = M.hash.at(ix.signature(line));
+                for (uint32_t m = L.memberBegin[r]; m < L.memberBegin[r + 1]; m++) listed |= L.memberLine[m] == line;
+                assert(listed);
+            }
+            assert(owners == M.hash.size() && L.distinct == M.hash.size());
+            for (unsigned r = 0; r < L.ref.size(); r++) {
+                std::set<std::string> members;
+                for (uint32_t m = L.memberBegin[r]; m < L.memberBegin[r + 1]; m++) members.insert(ix.signature(L.memberLine[m]));
+                assert(members.size() == L.memberBegin[r + 1] - L.memberBegin[r]);      // each once
+                assert(members.size() == M.sig[r].size() && L.live[r] == M.sig[r].size() && L.sigsHit(r) == 0);
+                for (const auto& kv : M.sig[r]) assert(members.count(kv.first) == 1);
+            }
+        }
+        assert(ix.groupBase == targets && ix.carriedBase == ix.groupBase + groups.size());
+        assert(qi.numTargets == ix.carriedBase + ix.carried.size() && qi.numSlots == slots);
+
+        // Within-group signatures: file order, the fields the query reads, which are dropped, the first of each k-mer.
+        assert(ix.groups == groups.size());
+        std::unordered_map<std::string, uint32_t> firstWith;
+        std::vector<std::string> nameOf(nLeaves);
+        for (uint32_t g = 0; g < groups.size(); g++) {
+            assert(ix.signature(ix.groupLineBase + g) == groups[g].seq && ix.groupRef[g] == groups[g].refId && ix.groupPos[g] == groups[g].pos);
+            assert(ix.groupContig[g] == std::hash<std::string>()(groups[g].contig));
+            std::vector<unsigned> car;
+            ix.groupCarriers(g, [&](unsigned c) { car.push_back(c); return true; });
+            assert(car == groups[g].carriers && ix.groupHasCarriers(g) == !groups[g].carriers.empty());
+            assert(ix.groupDropped(g) == (leafHash.count(groups[g].seq) > 0));
+            assert(ix.groupFirst[g] == firstWith.emplace(groups[g].seq, g).first->second);
+            if (nameOf[groups[g].refId].empty()) nameOf[groups[g].refId] = groups[g].refName;
+        }
+        assert(ix.groupDropped(100) && !ix.groupDropped(500) && ix.groupFirst[200] == 10 && ix.groupFirst[21] == 21 && ix.groupRefName == nameOf);
+        assert(nameOf[1] == "leaf1" && ix.levels.back().ref[3] == "leaf3_last");
+
+        // Carried signatures: the k-mers of a coarse level that a line names carriers for, under their owner,
+        // with the first list in the file.
+        size_t expectCarried = 0;
+        for (size_t li = 0; li + 1 < nLevels; li++) expectCarried += maps[li].carriers.size();
+        assert(ix.carried.size() == expectCarried);
+        std::map<std::pair<size_t, std::string>, uint32_t> carriedAt;
+        for (uint32_t j = 0; j < ix.carried.size(); j++) {
+            const SketchIndex::Carried& c = ix.carried[j];
+            const SketchLevel& L = ix.levels[c.level];
+            const std::string seq = ix.signature(L.memberLine[c.member]);
+            assert(c.level + 1 < nLevels && c.member >= L.memberBegin[c.ref] && c.member < L.memberBegin[c.ref + 1]);
+            assert(maps[c.level].hash.at(seq) == c.ref);
+            std::vector<unsigned> car;
+            ix.carriedCarriers(j, [&](unsigned id) { car.push_back(id); return true; });
+            assert(car == maps[c.level].carriers.at(seq));
+            assert(carriedAt.emplace(std::make_pair(static_cast<size_t>(c.level), seq), j).second);
+        }
+        assert(carriedAt.count({0, s[10]}) == 1 && carriedAt.count({0, s[9]}) == 1 && carriedAt.count({0, lowerCase(s[702])}) == 1);
+        assert(carriedAt.count({0, lowerCase(s[30])}) == 0 && carriedAt.count({0, mixedCase(s[30])}) == 0 && carriedAt.count({0, s[30]}) == 1);
+
+        // The query index: what each k-mer finds (its level signatures without carriers, coarsest first; its
+        // within-group signatures; its carried ones). The entries of one hash that are other signatures, the
+        // k-mer in another case or its reverse complement, are looked for under their own text.
+        size_t entries = 0;
+        for (const std::string& seq : everySeq) {
+            std::vector<std::pair<unsigned, bool>> expect;          // (target, has a counter of its own)
+            for (size_t li = 0; li < nLevels; li++) {
+                auto it = maps[li].hash.find(seq);
+                if (it == maps[li].hash.end() || maps[li].carriers.count(seq)) continue;
+                expect.emplace_back(ix.levels[li].targetBase + it->second, true);
+            }
+            auto gi = groupsOf.find(seq);
+            if (gi != groupsOf.end() && !leafHash.count(seq))
+                for (unsigned g : gi->second) expect.emplace_back(ix.groupBase + g, false);
+            for (size_t li = 0; li + 1 < nLevels; li++)
+                if (maps[li].hash.count(seq) && maps[li].carriers.count(seq))
+                    expect.emplace_back(ix.carriedBase + carriedAt.at({li, seq}), false);
+            std::vector<std::pair<unsigned, bool>> got;
+            uint32_t n = 0;
+            const QueryEntry* e = qi.find(NTC64(seq.c_str(), k), n);
+            for (uint32_t i = 0; e && i < n; i++) {
+                if (ix.signature(e[i].seq) != seq) continue;
+                assert(qi.matches(seq.data(), e[i]));
+                got.emplace_back(e[i].target, e[i].slot != NO_SLOT);
+                if (e[i].slot == NO_SLOT) continue;
+                size_t li = 0;                                      // the slot is the k-mer's counter under that reference
+                while (li + 1 < nLevels && e[i].slot >= ix.levels[li + 1].slotBase) ++li;
+                const SketchLevel& L = ix.levels[li];
+                const uint32_t m = e[i].slot - L.slotBase;
+                const unsigned r = e[i].target - L.targetBase;
+                assert(r < L.ref.size() && m >= L.memberBegin[r] && m < L.memberBegin[r + 1]);
+                assert(ix.signature(L.memberLine[m]) == seq);
+            }
+            assert(got == expect);
+            entries += got.size();
+        }
+        assert(entries == qi.entries.size() && qi.hashes.size() == entries);
+        for (size_t i = 1; i < entries; i++) assert(qi.hashes[i - 1] <= qi.hashes[i]);
+
+        // Signature loci, as countSignatureLoci has them from loadSketch's positions and the within-group ones.
+        std::vector<std::tuple<unsigned, std::string, unsigned>> groupPos;
+        for (const GroupSignature& g : groups)
+            if (!leafHash.count(g.seq) && g.refId < nLeaves) groupPos.emplace_back(g.refId, g.contig, g.pos);
+        for (unsigned gap : {0u, 500u, 5000u})
+            assert(countSignatureLoci(ix.signaturePositions(), nLeaves, {}, gap) == countSignatureLoci(maps.back().pos, nLeaves, groupPos, gap));
+
+        // The log_ file: per leaf the order of the map the map loader built in its byte ranges at this thread
+        // count, with the counters set and the leaf's admitted within-group signatures added after; then the file.
+        SketchLevel& leaves = ix.levels.back();
+        for (uint32_t m = 0; m < leaves.memberLine.size(); m++)        // one signature in seven, and the one in lower case
+            leaves.cnt[m] = m % 7 == 0 || (ix.lineFlag[leaves.memberLine[m]] & SketchIndex::LOWER_CASE) ? m + 1 : 0;
+        Maps leaf;
+        mapLoad(nLevels - 1, true, treeThreads, run.mapRangeBytes, leaf);
+        std::vector<std::vector<std::pair<uint32_t, unsigned>>> extra(nLeaves);
+        size_t moved = 0;
+        for (unsigned r = 0; r < nLeaves; r++) {
+            SketchHash& want = leaf.sig[r];
+            for (uint32_t m = leaves.memberBegin[r]; m < leaves.memberBegin[r + 1]; m++)
+                if (leaves.cnt[m]) want.at(ix.signature(leaves.memberLine[m])) = leaves.cnt[m];
+            for (uint32_t g = 0; g < groups.size(); g++)
+                if (groups[g].refId == r && g % 9 == 0 && !leafHash.count(groups[g].seq)) extra[r].emplace_back(g, g % 2);
+            for (const auto& x : extra[r]) want.emplace(groups[x.first].seq, x.second);
+            const std::unordered_map<std::string, unsigned> got = ix.mapOrder(r, extra[r]);
+            assert(got.size() == want.size() && std::equal(got.begin(), got.end(), want.begin()));
+            const SketchHash& oneRange = maps.back().sig[r];        // the order of the lines differs with the ranges
+            auto a = got.begin();
+            for (auto b = oneRange.begin(); b != oneRange.end() && a != got.end(); ++a, ++b) moved += a->first != b->first;
+        }
+        if (treeRanges > 1) assert(moved > 0);
+        std::vector<std::unordered_set<std::string>> refRead(nLeaves);
+        for (unsigned r = 0; r < nLeaves; r++)
+            if (r != 2) for (unsigned i = 0; i <= r; i++) refRead[r].insert("read" + std::to_string(i));
+        QuerySketchConfig a = cfg, b = cfg;
+        a.out = "flat_out_arrays.tsv";
+        b.out = "flat_out_maps.tsv";
+        writeSignatureLog(a, ix, extra, refRead);
+        writeSignatureLog(b, leaf.ref, leaf.sig, refRead);
+        const std::string logged = fileBytes("log_flat_out_arrays.tsv");
+        assert(logged == fileBytes("log_flat_out_maps.tsv") && std::count(logged.begin(), logged.end(), '\n') > 250);
+        assert(logged.find("leaf1\t2\t" + lowerCase(s[3301]) + "\t") != std::string::npos);      // as the file has it
+        assert(logged.find("leaf2\t") == std::string::npos);                                     // no read, no line
+
+        // A carried signature set aside leaves its node's set, once (the map's erase).
+        SketchLevel& top = ix.levels.front();
+        const uint32_t m = top.memberBegin[1];
+        const uint32_t before = top.live[1];
+        top.cnt[m] = 3;
+        assert(top.sigsHit(1) == 1);
+        top.erase(1, m);
+        top.erase(1, m);
+        assert(top.live[1] == before - 1 && top.sigsHit(1) == 0);
+
+        // Without the within-group sketch: asked not to load it, and not there.
+        for (const std::string& group : {std::string(), std::string("flat_group_missing.tsv")}) {
+            SketchIndex bare;
+            limited(bare);
+            bare.open(paths, group);
+            bare.load(k, run.threads, true);
+            assert(!bare.groupFound && bare.groups == 0 && bare.groupBase == targets && bare.carried.size() == expectCarried);
+            assert(bare.carriedBase == targets && bare.index.numTargets == targets + expectCarried);
+            assert(countSignatureLoci(bare.signaturePositions(), nLeaves, {}, 500) == countSignatureLoci(maps.back().pos, nLeaves, {}, 500));
+        }
+
+        // A within-group sketch that numbers one reference more than the leaf sketch, with a line of that
+        // reference: the line is a within-group signature like the others, and no locus of a leaf.
+        {
+            writeGroup("flat_group_wider.tsv", nLeaves + 1, randDNA(k, 80001) + "\t8\tleaf8\t9\tcontig0\t77\t-\tgroup4\n");
+            SketchIndex wider;
+            limited(wider);
+            wider.open(paths, "flat_group_wider.tsv");
+            wider.load(k, run.threads, true);
+            assert(wider.groups == groups.size() + 1 && wider.groupRef[groups.size()] == nLeaves && wider.groupNumRef == nLeaves + 1);
+            const SignaturePositions positions = wider.signaturePositions();
+            assert(positions.size() == nLeaves);
+            assert(countSignatureLoci(positions, nLeaves, {}, 500) == countSignatureLoci(maps.back().pos, nLeaves, groupPos, 500));
+        }
+
+        // A flat query's index: one sketch, every k-mer a signature of its first line's reference with a counter,
+        // a seventh column or not; the map loader read it on all of the query's threads.
+        for (size_t li : {nLevels - 1, size_t(0)}) {
+            SketchIndex one;
+            limited(one);
+            one.open({{0u, paths[li].second}}, "");
+            one.load(k, run.threads);
+            const SketchLevel& L = one.levels[0];
+            const Maps& M = maps[li];
+            assert(L.ref == M.ref && L.distinct == M.hash.size() && one.carried.empty() && one.groups == 0);
+            assert(one.index.numTargets == M.ref.size() && one.index.entries.size() == M.hash.size());
+            for (unsigned r = 0; r < L.ref.size(); r++) assert(L.live[r] == M.sig[r].size());
+            for (const auto& [seq, ref] : M.hash) {
+                uint32_t n = 0;
+                const QueryEntry* e = one.index.find(NTC64(seq.c_str(), k), n);
+                size_t found = 0;
+                for (uint32_t i = 0; e && i < n; i++) {
+                    if (one.signature(e[i].seq) != seq) continue;
+                    assert(e[i].target == ref && e[i].slot != NO_SLOT && one.signature(L.memberLine[e[i].slot]) == seq);
+                    ++found;
+                }
+                assert(found == 1);
+            }
+            if (li + 1 == nLevels) {
+                Maps flat;
+                mapLoad(li, true, run.threads, run.mapRangeBytes, flat);
+                size_t flatMoved = 0;
+                for (unsigned r = 0; r < nLeaves; r++) {
+                    const std::unordered_map<std::string, unsigned> got = one.mapOrder(r, {});
+                    assert(got.size() == flat.sig[r].size() && std::equal(got.begin(), got.end(), flat.sig[r].begin()));
+                    auto x = got.begin();
+                    for (auto y = maps.back().sig[r].begin(); y != maps.back().sig[r].end() && x != got.end(); ++x, ++y) flatMoved += x->first != y->first;
+                }
+                if (flatRanges > 1) assert(flatMoved > 0);
+            }
+        }
+    }
+    assert(treeRangesSeen == std::set<unsigned>({1, 2, 4}) && flatRangesSeen == std::set<unsigned>({1, 3, 4, 8, 12}));
+    for (const auto& p : paths) std::remove(p.second.c_str());
+    for (const auto& p : crlfPaths) std::remove(p.second.c_str());
+    for (const char* f : {"flat_group.tsv", "flat_crlf_group.tsv", "flat_group_wider.tsv", "log_flat_out_arrays.tsv", "log_flat_out_maps.tsv"})
+        std::remove(f);
+
+    // mapLoaderRanges: one thread a file, each file in as many ranges of 32 MB or more as the other threads allow.
+    const uint64_t mb = uint64_t(1) << 20;
+    assert(mapLoaderRanges(4, 5, 1500 * mb) == 1 && mapLoaderRanges(8, 5, 1500 * mb) == 1 && mapLoaderRanges(16, 5, 1500 * mb) == 3);
+    assert(mapLoaderRanges(32, 5, 1500 * mb) == 6 && mapLoaderRanges(32, 5, 77 * mb) == 3 && mapLoaderRanges(32, 5, 31 * mb) == 1);
+    assert(mapLoaderRanges(4, 2, 77 * mb) == 2 && mapLoaderRanges(4, 1, 77 * mb) == 3 && mapLoaderRanges(2, 1, 77 * mb) == 2);
+    assert(mapLoaderRanges(0, 5, 77 * mb) == 1 && mapLoaderRanges(1, 1, 77 * mb) == 1 && mapLoaderRanges(64, 1, 0) == 1);
+    assert(mapLoaderRanges(8, 3, 1000, 1) == 2 && mapLoaderRanges(8, 1, 1000, 1) == 8 && mapLoaderRanges(8, 1, 5, 2) == 3);
+    assert(mapLoaderRanges(8, 1, 64 * mb - 1) == 2 && mapLoaderRanges(8, 1, 64 * mb) == 3 && mapLoaderRanges(2, 4, 77 * mb) == 1);
+
+    std::cerr << "PASSED: Test the index as arrays against the map loaders\n";
+}
+
+// Is the suite built with AddressSanitizer? Its allocator ends the process on a request it
+// cannot meet, where the tool's own gets std::bad_alloc.
+#if defined(__SANITIZE_ADDRESS__)
+#define UNDER_ADDRESS_SANITIZER 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define UNDER_ADDRESS_SANITIZER 1
+#endif
+#endif
+#ifndef UNDER_ADDRESS_SANITIZER
+#define UNDER_ADDRESS_SANITIZER 0
+#endif
+
+// What a load in a child process has read of its sketches (SketchIndex::bytesRead) when open() came back, when
+// count() did, and when the child ends, however it ends: three numbers in the file refused.cost, which the child
+// writes as it leaves (testSketchIndexRefusals). A stage the load did not come back from has the number of the end.
+static const SketchIndex* readCostOf = nullptr;
+static uint64_t readCostOpened = UINT64_MAX, readCostCounted = UINT64_MAX;
+static void writeReadCost() {
+    const uint64_t all = readCostOf->bytesRead;
+    std::ofstream out("refused.cost");
+    out << std::min(readCostOpened, all) << " " << std::min(readCostCounted, all) << " " << all << "\n";
+}
+
+void testSketchIndexRefusals() {
+    std::cerr << "START: Test the sketches the index refuses... \t";
+
+    /*
+    A line that is not a sketch line ends the load with exit status 1 and one line on
+    stderr that names the file, the number of the line in it and what is wrong with
+    it, whichever range of the file a thread reads it in; the first line of a file is
+    refused when the file is opened, before anything is sized by it. The index here
+    has a level sketch, a leaf sketch and a within-group sketch of 400 lines each; a
+    case puts one line in place of line 250 of one of them, or of its first line, or
+    adds it after the last. The lines the map loader took and this one refuses are
+    among them: a signature of another length or with another character, a reference
+    id with a sign or beyond the references, a within-group line with too few fields,
+    a carrier list that is not one, a carriage return that is not part of a line end,
+    a last line without its line end. Then what a load does when a file changes under
+    it and when it has no memory, and how many bytes of its sketches it reads.
+
+    Every load here is made in a child process (exitStatusOf), forked while this
+    process has one thread: main() runs the test before any that starts a team. The
+    child makes the team of its load itself.
+    */
+    const unsigned k = 21;
+    const size_t lines = 400;
+    const std::string err = "refused.err";
+    std::vector<std::string> s;
+    for (unsigned i = 0; i < 3 * lines + 20; i++) s.push_back(randDNA(k, 910000 + i));
+    const std::vector<std::string> names = {"refused_level.tsv", "refused_leaf.tsv", "refused_group.tsv"};
+    // A line of file `file` with signature `seq` and position `pos`, its contig name `pad` bytes longer.
+    auto lineOf = [&](size_t file, const std::string& seq, size_t i, size_t pad) {
+        const std::string head = seq + "\t" + std::to_string(i / 100) + "\tref" + std::to_string(i / 100) + "\t4\tcontig" +
+                                 std::string(pad, 'x') + "\t" + std::to_string(i * 3);
+        return file == 0 ? head + (i % 2 ? "\t1,3" : "\t-") : file == 1 ? head : head + (i % 2 ? "\t0,2" : "\t-") + "\tnode";
+    };
+    auto line = [&](size_t file, size_t i) { return lineOf(file, s[file * lines + i], i, 0); };
+    // The index with `text` as line `at` (from 1) of file `file`, or after its last line (at = lines + 1).
+    auto write = [&](size_t file, size_t at, const std::string& text) {
+        for (size_t f = 0; f < names.size(); f++) {
+            std::ofstream out(names[f], std::ios::binary);
+            for (size_t i = 0; i < lines; i++) out << (f == file && i + 1 == at ? text : line(f, i)) << "\n";
+            if (f == file && at == lines + 1) out << text;
+        }
+    };
+    auto fileBytes = [](const std::string& path) {
+        std::ifstream in(path, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+    auto put = [](const std::string& path, const std::string& bytes) {
+        std::ofstream out(path, std::ios::binary);
+        out << bytes;
+    };
+    // The load of the index in ranges of `rangeBytes`: one range a file on one thread, ranges of a few lines and
+    // of less than a line on a team of four, so that the lines of a sketch are parsed by several threads.
+    auto threadsFor = [](uint64_t rangeBytes) { return rangeBytes < 100000 ? 4u : 1u; };
+    auto load = [&](uint64_t rangeBytes) {
+        SketchIndex ix;
+        ix.limits.rangeBytes = rangeBytes;
+        ix.open({{0u, names[0]}, {1u, names[1]}}, names[2]);
+        ix.load(k, threadsFor(rangeBytes), true);
+    };
+    auto said = [&] { return fileBytes(err); };
+    auto lineRefused = [&](size_t file, size_t at, const std::string& what) {
+        return "Error: " + names[file] + ": line " + std::to_string(at) + ": " + what + " (damaged index?)\n";
+    };
+    // The index as written loads, and so does one whose lines hold what a build does not write and the query takes.
+    write(1, 0, "");
+    assert(exitStatusOf([&] { load(uint64_t(8) << 20); }, err) == 0 && said().empty());
+    write(1, 250, " " + line(1, 249) + "\textra\tfields\t");
+    assert(exitStatusOf([&] { load(500); }, err) == 0 && said().empty());
+    // A level sketch of no byte is a level without a line, and no line of it is asked for.
+    put(names[0], "");
+    assert(exitStatusOf([&] {
+        SketchIndex ix;
+        ix.open({{0u, names[0]}, {1u, names[1]}}, names[2]);
+        assert(ix.levels[0].bytes == 0 && ix.levels[0].kmerLen == 0 && ix.levels[0].numRef == 0 && ix.levels[1].kmerLen == k);
+        ix.load(k, 1, true);
+        assert(ix.levels[0].lines == 0 && ix.levels[0].ref.empty() && ix.levels[1].lines == lines && ix.groups == lines);
+    }, err) == 0 && said().empty());
+
+    const std::string sig = s[lines + 249], rest = "\t2\tref2\t4\tcontig\t747";
+    const std::string carriage = "it holds a carriage return that is not part of its line end";
+    struct Case { size_t file; std::string text; std::string what; };
+    const std::vector<Case> cases = {
+        {1, sig + "\t2\tref2\t4\tcontig", "it has 5 field(s), a line of a sketch has six or more"},
+        {1, sig, "it has 1 field(s), a line of a sketch has six or more"},
+        {1, "", "it has 0 field(s), a line of a sketch has six or more"},
+        {0, "", "it has 0 field(s), a line of a sketch has six or more"},
+        {2, "", "it has 0 field(s), a line of the within-group sketch has eight"},
+        {2, line(2, 249).substr(0, line(2, 249).rfind('\t')), "it has 7 field(s), a line of the within-group sketch has eight"},
+        {1, sig.substr(1) + rest, "its signature has 20 bases, the index's signatures 21"},
+        {0, "A" + line(0, 249), "its signature has 22 bases, the index's signatures 21"},
+        {2, line(2, 249).substr(1), "its signature has 20 bases, the index's signatures 21"},
+        {1, "N" + sig.substr(1) + rest, "its signature holds a character other than A, C, G and T"},
+        {2, "-" + line(2, 249).substr(1), "its signature holds a character other than A, C, G and T"},
+        {1, sig + "\tx7\tref2\t4\tcontig\t747", "its reference id is `x7', a number below the 4 references of the file is expected"},
+        {1, sig + "\t-1\tref2\t4\tcontig\t747", "its reference id is `-1', a number below the 4 references of the file is expected"},
+        {0, s[249] + "\t4\tref2\t4\tcontig\t747\t-", "its reference id is `4', a number below the 4 references of the file is expected"},
+        {2, s[2 * lines + 249] + "\t99999999999\tref2\t4\tcontig\t747\t-\tnode",
+         "its reference id is `99999999999', a number below the 4 references of the file is expected"},
+        {1, sig + "\t00000000002\tref2\t4\tcontig\t747", "its reference id is `00000000002', a number below the 4 references of the file is expected"},
+        {1, sig + "\t2\tref2\tfour\tcontig\t747", "its number of references is `four', a number is expected"},
+        {1, sig + "\t2\tref2\t4\tcontig\t-5", "its position is `-5', a number below 4294967296 is expected"},
+        {1, sig + "\t2\tref2\t4\tcontig\t4294967296", "its position is `4294967296', a number below 4294967296 is expected"},
+        {1, sig + "\t2\tref2\t4\tcontig\t" + std::string(60, '7'),
+         "its position is `" + std::string(40, '7') + "...', a number below 4294967296 is expected"},
+        {0, s[249] + rest + "\t3,x,5", "its carriers are `3,x,5', `-' or numbers separated by commas are expected"},
+        {0, s[249] + rest + "\t00000000003", "its carriers are `00000000003', `-' or numbers separated by commas are expected"},
+        {2, s[2 * lines + 249] + rest + "\t3,,5\tnode", "its carriers are `3,,5', `-' or numbers separated by commas are expected"},
+        {2, s[2 * lines + 249] + rest + "\t-1\tnode", "its carriers are `-1', `-' or numbers separated by commas are expected"},
+        // A carriage return that is not part of the line end (CR LF is one, see below): in a name, after a number,
+        // before the one that ends the line, after a field nobody reads, and where it stands for a line end.
+        {1, sig + "\t2\tref\r2\t4\tcontig\t747", carriage},
+        {1, sig + "\t2\r\tref2\t4\tcontig\t747", carriage},
+        {0, s[249] + rest + "\t-\r\r", carriage},
+        {1, sig + rest + "\tmore\r\tfields", carriage},
+        {2, line(2, 249) + "\tmore\r" + line(2, 250), carriage},
+        // A byte that is no character to print is shown as `?` in the field the message quotes.
+        {1, sig + "\t2" + std::string(1, '\0') + "\x01\x7f" + "\tref2\t4\tcontig\t747",
+         "its reference id is `2?" "?" "?', a number below the 4 references of the file is expected"},
+    };
+    for (const Case& c : cases) {
+        for (size_t at : {size_t(250), size_t(1), lines + 1}) {
+            if (at == lines + 1 && c.text.empty()) continue;                                        // nothing after the last line
+            write(c.file, at, c.text);
+            for (uint64_t rangeBytes : {uint64_t(8) << 20, uint64_t(1000), uint64_t(37)}) {         // one range a file, ranges of a few lines, of less than one
+                if (at != 250 && rangeBytes == 37) continue;
+                assert(exitStatusOf([&] { load(rangeBytes); }, err) == 1);
+                assert(said() == lineRefused(c.file, at, c.what));
+            }
+        }
+    }
+    // CR LF is a line end, as LF is: a sketch all of whose lines end so loads, and so does one with one such line,
+    // the first, one in the middle or the last, read in one range, in ranges of a few lines and of less than
+    // one, where the carriage return and its line feed lie in two ranges. (What such a sketch loads to is held
+    // in testSketchIndex, against the same sketch with LF.) A carriage return that ends the last line of a
+    // sketch without a line feed is no part of a line end.
+    auto withCrLf = [](std::string text) {
+        for (size_t at = 0; (at = text.find('\n', at)) != std::string::npos; at += 2) text.insert(at, 1, '\r');
+        return text;
+    };
+    write(1, 0, "");
+    for (const std::string& name : names) put(name, withCrLf(fileBytes(name)));
+    for (uint64_t rangeBytes : {uint64_t(8) << 20, uint64_t(1000), uint64_t(37)})
+        assert(exitStatusOf([&] { load(rangeBytes); }, err) == 0 && said().empty());
+    for (size_t file = 0; file < names.size(); file++) {
+        for (size_t at : {size_t(1), size_t(250), lines}) {
+            write(file, at, line(file, at - 1) + "\r");
+            for (uint64_t rangeBytes : {uint64_t(8) << 20, uint64_t(1000), uint64_t(37)})
+                assert(exitStatusOf([&] { load(rangeBytes); }, err) == 0 && said().empty());
+        }
+        const std::string whole = fileBytes(names[file]);               // its last line ends with CR LF
+        put(names[file], whole.substr(0, whole.size() - 1));
+        for (uint64_t rangeBytes : {uint64_t(8) << 20, uint64_t(37)}) {
+            assert(exitStatusOf([&] { load(rangeBytes); }, err) == 1);
+            assert(said() == lineRefused(file, lines, carriage));
+        }
+    }
+
+    // A number of references is every line's: the file's first line says it, and the first line that names another is refused.
+    write(1, 250, sig + "\t2\tref2\t5\tcontig\t747");
+    assert(exitStatusOf([&] { load(1000); }, err) == 1);
+    assert(said() == lineRefused(1, 250, "its number of references is 5, that of the file's first line 4: every line of a sketch names the same"));
+    write(1, 1, s[lines] + "\t2\tref2\t5\tcontig\t747");
+    assert(exitStatusOf([&] { load(1000); }, err) == 1);
+    assert(said() == lineRefused(1, 2, "its number of references is 4, that of the file's first line 5: every line of a sketch names the same"));
+    // Of two lines that are not sketch lines the first is named: the earlier file, then the earlier line.
+    write(1, 250, sig + "\t2\tref2\t4\tcontig");
+    { std::ofstream out(names[1], std::ios::app); out << "ACGT\n"; }
+    assert(exitStatusOf([&] { load(300); }, err) == 1);
+    assert(said() == lineRefused(1, 250, "it has 5 field(s), a line of a sketch has six or more"));
+    { std::ofstream out(names[0], std::ios::app); out << "ACGT\n"; }
+    assert(exitStatusOf([&] { load(300); }, err) == 1);
+    assert(said() == lineRefused(0, 401, "it has 1 field(s), a line of a sketch has six or more"));
+
+    // A sketch that ends inside a line. Every line uniqsketch writes has its line end, so a last line without
+    // one is a line that was cut, also where what is left of it reads as a line: inside its last field, or
+    // just before its line end. The map loader read such a sketch to there.
+    const std::string noEnd = "no line end follows it: the sketch ends inside its last line";
+    for (size_t file = 0; file < names.size(); file++) {
+        const std::string last = line(file, lines - 1);
+        for (size_t cut : {size_t(0), size_t(1), size_t(2)}) {                  // before the line end, and inside the last field
+            write(file, lines, last.substr(0, last.size() - cut));
+            const std::string whole = fileBytes(names[file]);
+            put(names[file], whole.substr(0, whole.size() - 1));
+            // What is left of the level sketch's carriers, `1,3`, is a list without its last comma only.
+            const std::string what = file == 0 && cut == 1 ? "its carriers are `1,', `-' or numbers separated by commas are expected" : noEnd;
+            for (uint64_t rangeBytes : {uint64_t(8) << 20, uint64_t(1000), uint64_t(37)}) {
+                assert(exitStatusOf([&] { load(rangeBytes); }, err) == 1);
+                assert(said() == lineRefused(file, lines, what));
+            }
+        }
+    }
+    write(1, 0, "");
+    put(names[1], line(1, 0));                                                  // one line, without its end
+    assert(exitStatusOf([&] { load(uint64_t(8) << 20); }, err) == 1 && said() == lineRefused(1, 1, noEnd));
+
+    // The first line of a sketch is read a block at a time and held to what a line is when the file is opened,
+    // before anything is sized by it. A megabyte of zeros where the first signature was (a lost first block
+    // reads so) used to be taken for the index's k.
+    const std::string megabyte(size_t(1) << 20, 'A');
+    auto flat = [&](const std::string& path) {
+        SketchIndex ix;
+        ix.open({{0u, path}}, "");
+        ix.load(ix.levels[0].kmerLen, 1);
+    };
+    put(names[1], std::string(size_t(1) << 20, '\0') + sig.substr(5) + rest + "\n" + line(1, 1) + "\n");
+    assert(exitStatusOf([&] { flat(names[1]); }, err) == 1);
+    assert(said() == lineRefused(1, 1, "its signature holds a character other than A, C, G and T"));
+    put(names[1], std::string(size_t(3) << 16, '\0'));                          // zeros and no line end: three blocks
+    assert(exitStatusOf([&] { flat(names[1]); }, err) == 1);
+    assert(said() == lineRefused(1, 1, "it has 1 field(s), a line of a sketch has six or more"));
+    // A megabyte of bases is a signature: the lines after it are held to its length.
+    put(names[1], megabyte + rest + "\n" + line(1, 1) + "\n");
+    assert(exitStatusOf([&] { flat(names[1]); }, err) == 1);
+    assert(said() == lineRefused(1, 2, "its signature has 21 bases, the index's signatures 1048576"));
+    // A first line of several blocks that is a line is taken: its sixth field and its line end lie in the fourth block.
+    put(names[1], sig + "\t2\t" + std::string(200000, 'r') + "\t4\tcontig\t747\n" + line(1, 1) + "\n");
+    assert(exitStatusOf([&] { flat(names[1]); }, err) == 0 && said().empty());
+
+    // A line longer than the longest a sketch can have is refused, at the first line and after it, and what
+    // follows the bound is not read; a line longer than the ranges it is read in is a line all the same.
+    auto limited = [&](uint64_t rangeBytes, uint64_t lineBytes) {
+        SketchIndex ix;
+        ix.limits.rangeBytes = rangeBytes;
+        ix.limits.lineBytes = lineBytes;
+        ix.open({{0u, names[0]}, {1u, names[1]}}, names[2]);
+        ix.load(k, 1, true);
+    };
+    const std::string tooLong = "it is longer than 300 bytes, the longest line a sketch can have";
+    for (size_t file = 0; file < names.size(); file++) {
+        for (size_t at : {size_t(250), size_t(1), lines}) {
+            write(file, at, lineOf(file, s[file * lines + at - 1], at - 1, 2000));
+            for (uint64_t rangeBytes : {uint64_t(8) << 20, uint64_t(1000), uint64_t(37)}) {
+                assert(exitStatusOf([&] { limited(rangeBytes, 300); }, err) == 1 && said() == lineRefused(file, at, tooLong));
+                assert(exitStatusOf([&] { limited(rangeBytes, 4000); }, err) == 0 && said().empty());
+            }
+        }
+    }
+    // A first line that is longer than the block it is read in, and than the longest: refused as that, not for the
+    // fields that the part of it that was read has.
+    for (size_t file = 0; file < names.size(); file++) {
+        write(file, 1, lineOf(file, s[file * lines], 0, 100000));
+        assert(exitStatusOf([&] { limited(uint64_t(8) << 20, 300); }, err) == 1 && said() == lineRefused(file, 1, tooLong));
+        assert(exitStatusOf([&] { limited(uint64_t(8) << 20, 200000); }, err) == 0 && said().empty());
+    }
+    // Zeros after the last line, as a sketch whose last blocks were never written reads: one line, too long.
+    write(2, 0, "");
+    put(names[2], fileBytes(names[2]) + std::string(100000, '\0'));
+    for (uint64_t rangeBytes : {uint64_t(8) << 20, uint64_t(1000)}) {
+        assert(exitStatusOf([&] { limited(rangeBytes, 3000); }, err) == 1);
+        assert(said() == lineRefused(2, lines + 1, "it is longer than 3000 bytes, the longest line a sketch can have"));
+    }
+
+    // More than a query can number: the lines of the index, 1 200, and the references its level sketches number,
+    // four each (the within-group sketch numbers leaves, which the leaf sketch has numbered).
+    auto numbered = [&](uint64_t most) {
+        SketchIndex ix;
+        ix.limits.lines = most;
+        ix.open({{0u, names[0]}, {1u, names[1]}}, names[2]);
+        ix.load(k, 1, true);
+    };
+    write(1, 0, "");
+    assert(exitStatusOf([&] { numbered(3 * lines + 8); }, err) == 0 && said().empty());
+    assert(exitStatusOf([&] { numbered(3 * lines + 7); }, err) == 1);
+    assert(said() == "Error: " + names[1] + ": the index holds 1200 signature lines and its level sketches number 8 references, "
+                     "more than the 1207 a query can number together\n");
+
+    // What a load reads, in bytes of its sketches (SketchIndex::bytesRead), held to what it has to read. The
+    // messages above say that a file without line ends is refused; they do not say at what price. Read to the
+    // end of its line by every thread whose range lies in it, a sketch with zeros behind it cost a buffer of the
+    // file's size a thread and a time that grew with the square of it, and a first line without an end was read
+    // whole (both measured in review, 12 GB and 144 s), with the same line on stderr at the end.
+    struct Cost { int status; uint64_t open, count, parse; };
+    auto cost = [&](uint64_t rangeBytes, uint64_t lineBytes) {
+        const int status = exitStatusOf([&] {
+            SketchIndex ix;
+            ix.limits.rangeBytes = rangeBytes;
+            ix.limits.lineBytes = lineBytes;
+            readCostOf = &ix;
+            std::atexit(writeReadCost);
+            ix.open({{0u, names[0]}, {1u, names[1]}}, names[2]);
+            readCostOpened = ix.bytesRead;
+            ix.count(threadsFor(rangeBytes));
+            readCostCounted = ix.bytesRead;
+            ix.parse(k, threadsFor(rangeBytes), true);
+            writeReadCost();                    // not refused: the child ends without its exit handlers (exitStatusOf)
+        }, err);
+        std::istringstream in(fileBytes("refused.cost"));
+        uint64_t opened = 0, counted = 0, all = 0;
+        in >> opened >> counted >> all;
+        std::remove("refused.cost");
+        return Cost{status, opened, counted - opened, all - counted};
+    };
+    // What a sketch of the bytes `text` costs to read, by the rule alone.
+    //   Opened: its first line, 64 kB at a time, up to the block that holds its line end, to the file's end, or
+    //   to one byte beyond the longest line.
+    //   Counted: every byte but the last.
+    //   Parsed, range by range (the ranges of SketchIndex::count): a range in which a line begins is read with
+    //   the byte before it and, where it does not end with a line end, the rest of its last line, as the first
+    //   line is; a range in which none begins is counted again: every byte but its last, and the byte before it.
+    auto restOfLine = [](const std::string& text, uint64_t from, uint64_t lineBytes) {
+        uint64_t read = 0;
+        for (bool ended = false; !ended && from + read < text.size() && read <= lineBytes;) {
+            const uint64_t n = std::min<uint64_t>({uint64_t(1) << 16, text.size() - from - read, lineBytes - read + 1});
+            ended = text.find('\n', from + read) < from + read + n;
+            read += n;
+        }
+        return read;
+    };
+    size_t rangesEndingALine = 0, rangesWithoutALine = 0;
+    auto expected = [&](const std::string& text, uint64_t rangeBytes, uint64_t lineBytes) {
+        Cost c{0, 0, 0, 0};
+        const uint64_t bytes = text.size();
+        if (!bytes) return c;
+        c.open = restOfLine(text, 0, lineBytes);
+        c.count = bytes - 1;
+        const uint64_t ranges = (bytes + rangeBytes - 1) / rangeBytes;
+        for (uint64_t r = 0; r < ranges; r++) {
+            const uint64_t begin = bytes / ranges * r + std::min<uint64_t>(r, bytes % ranges);
+            const uint64_t end = bytes / ranges * (r + 1) + std::min<uint64_t>(r + 1, bytes % ranges);
+            const uint64_t from = begin ? begin - 1 : 0;
+            const size_t lineEnd = text.find('\n', from);
+            if (begin > 0 && (lineEnd == std::string::npos || lineEnd + 1 >= end)) {    // no line begins in it
+                c.parse += end - 1 - from;
+                ++rangesWithoutALine;
+                continue;
+            }
+            c.parse += end - from;
+            if (text[end - 1] == '\n') ++rangesEndingALine;
+            else c.parse += restOfLine(text, end, lineBytes);
+        }
+        return c;
+    };
+    auto expectedOfIndex = [&](uint64_t rangeBytes, uint64_t lineBytes) {
+        Cost all{0, 0, 0, 0};
+        for (const std::string& name : names) {
+            const Cost c = expected(fileBytes(name), rangeBytes, lineBytes);
+            all.open += c.open;
+            all.count += c.count;
+            all.parse += c.parse;
+        }
+        return all;
+    };
+    auto sameCost = [](const Cost& got, const Cost& want) {
+        return got.open == want.open && got.count == want.count && got.parse == want.parse;
+    };
+    const uint64_t mb = uint64_t(1) << 20;
+    // The index as written, under the query's limits and under lowered ones.
+    write(1, 0, "");
+    for (const auto& [rangeBytes, lineBytes] : std::vector<std::pair<uint64_t, uint64_t>>{{8 * mb, 64 * mb}, {1000, 64 * mb}, {1000, 300}, {37, 300}}) {
+        const Cost got = cost(rangeBytes, lineBytes);
+        assert(got.status == 0 && said().empty() && sameCost(got, expectedOfIndex(rangeBytes, lineBytes)));
+    }
+    // Every line of 100 bytes and its line end, read in ranges of 50 lines: each range ends with a line end, and
+    // nothing is read beyond a range: every byte once, and the byte before each range but a file's first.
+    {
+        size_t bytes = 0;
+        for (size_t f = 0; f < names.size(); f++) {
+            std::string text;
+            for (size_t i = 0; i < lines; i++) text += lineOf(f, s[f * lines + i], i, 100 - line(f, i).size()) + "\n";
+            assert(text.size() == 101 * lines);
+            put(names[f], text);
+            bytes += text.size();
+        }
+        rangesEndingALine = 0;
+        const Cost want = expectedOfIndex(50 * 101, 300), got = cost(50 * 101, 300);
+        assert(rangesEndingALine == 3 * 8 && want.parse == bytes + 3 * 7);
+        assert(got.status == 0 && said().empty() && sameCost(got, want));
+    }
+    // A megabyte of zeros behind the last line of the level sketch, and of the within-group sketch: one line, too
+    // long. The range it begins in reads one byte more of it than the longest line has, the ranges that lie
+    // inside it are counted again and read no further, and a file that is one range is read as that range.
+    for (size_t file : {size_t(0), size_t(2)}) {
+        write(1, 0, "");
+        put(names[file], fileBytes(names[file]) + std::string(mb, '\0'));
+        for (const auto& [rangeBytes, lineBytes] : std::vector<std::pair<uint64_t, uint64_t>>{{1000, 3000}, {8 * mb, 3000}, {20000, 200000}}) {
+            rangesWithoutALine = 0;
+            const Cost want = expectedOfIndex(rangeBytes, lineBytes), got = cost(rangeBytes, lineBytes);
+            assert(got.status == 1 && said() == lineRefused(file, lines + 1, "it is longer than " + std::to_string(lineBytes) +
+                                                                                  " bytes, the longest line a sketch can have"));
+            assert(sameCost(got, want) && (rangeBytes > mb || rangesWithoutALine >= mb / rangeBytes - 1));
+            // No more than the file and, for each range in which a line begins, the byte before it and one line of the longest.
+            assert(got.parse <= want.count + 3 + ((want.count + 3) / rangeBytes + 3 - rangesWithoutALine) * (lineBytes + 2));
+        }
+    }
+    // A megabyte of zeros where the first line was: refused when the file is opened, one byte beyond the longest
+    // line into it, and nothing of a sketch that is opened after it is read.
+    for (size_t file : {size_t(0), size_t(2)}) {
+        write(1, 0, "");
+        uint64_t before = 0;
+        for (size_t f = 0; f < file; f++) before += expected(fileBytes(names[f]), 1000, 3000).open;
+        put(names[file], std::string(mb, '\0') + fileBytes(names[file]));
+        const Cost got = cost(1000, 3000);
+        assert(got.status == 1 && said() == lineRefused(file, 1, "it is longer than 3000 bytes, the longest line a sketch can have"));
+        assert(got.open == before + 3001 && got.count == 0 && got.parse == 0);
+    }
+
+    // Reads that bring a part of what they were asked for, and reads that a signal interrupts: the load asks for the
+    // rest, and asks again. No file system here does either to a read of a file, so the load is given such reads
+    // (suiteRead). The index loads whole, every line as it is in the files, and the bytes read are those of a load
+    // whose reads bring all: what a part read brought is not read again. A load that took either for the end of
+    // the file ends with the line of a sketch cut short.
+    write(1, 0, "");
+    for (uint64_t rangeBytes : {uint64_t(8) << 20, uint64_t(1000)}) {
+        assert(exitStatusOf([&] {
+            SketchIndex whole, parts;
+            for (SketchIndex* ix : {&whole, &parts}) {
+                partReads = ix == &parts;
+                ix->limits.rangeBytes = rangeBytes;
+                ix->open({{0u, names[0]}, {1u, names[1]}}, names[2]);
+                ix->load(k, threadsFor(rangeBytes), true);
+            }
+            bool same = parts.bytesRead == whole.bytesRead && partReadCalls >= 30 && parts.levels[0].lines == lines &&
+                        parts.levels[1].lines == lines && parts.groups == lines;
+            for (size_t i = 0; same && i < lines; i++)
+                same = parts.signature(parts.levels[0].lineBase + i) == s[i] && parts.signature(parts.levels[1].lineBase + i) == s[lines + i] &&
+                       parts.signature(parts.groupLineBase + i) == s[2 * lines + i];
+            if (!same) _exit(90);
+        }, err) == 0 && said().empty());
+    }
+
+    // A sketch that is not a file that can be read: a directory, a name without a file, a link to nothing, a pipe
+    // (which is not opened: nothing writes to it), a file without read permission.
+    const std::string cannot = ": cannot be read (not a file, or not readable?)\n";
+    auto opened = [&](const std::string& level, const std::string& group) {
+        return exitStatusOf([&] {
+            alarm(30);                                                          // an open that waits is a failure, not a suite that hangs
+            SketchIndex ix;
+            ix.open({{0u, level}, {1u, names[1]}}, group);
+        }, err);
+    };
+    assert(opened(".", names[2]) == 1 && said() == "Error: ." + cannot);
+    assert(opened("refused_none.tsv", names[2]) == 1 && said() == "Error: refused_none.tsv" + cannot);
+    assert(opened(names[0], "refused_none.tsv") == 0 && said().empty());        // a within-group sketch that is not there: an index without one
+    std::remove("refused_link.tsv");
+    assert(symlink("refused_none.tsv", "refused_link.tsv") == 0);
+    assert(opened("refused_link.tsv", names[2]) == 1 && said() == "Error: refused_link.tsv" + cannot);
+    assert(opened(names[0], "refused_link.tsv") == 1 && said() == "Error: refused_link.tsv" + cannot);
+    std::remove("refused_link.tsv");
+    std::remove("refused_pipe.tsv");
+    assert(mkfifo("refused_pipe.tsv", 0600) == 0);
+    assert(opened("refused_pipe.tsv", names[2]) == 1 && said() == "Error: refused_pipe.tsv" + cannot);
+    assert(opened(names[0], "refused_pipe.tsv") == 1 && said() == "Error: refused_pipe.tsv" + cannot);
+    std::remove("refused_pipe.tsv");
+    if (geteuid() != 0) {                                                       // permissions do not stop the superuser
+        for (size_t file : {size_t(0), size_t(2)}) {
+            assert(chmod(names[file].c_str(), 0) == 0);
+            const int status = opened(names[0], names[2]);
+            assert(chmod(names[file].c_str(), 0644) == 0);
+            assert(status == 1 && said() == "Error: " + names[file] + cannot);
+        }
+    }
+
+    // A sketch that is no longer what it was when the query opened it. The two passes over the files are called
+    // apart here, and a file is changed before the first or between them. A sketch is read through the descriptor
+    // it was opened with, and that open file is asked for its size and its time of modification before its first
+    // byte is read and after its last: what is written into the file is seen, what is done to its name is not.
+    const std::string again = "; run the query again when the index is complete\n";
+    const std::string cutShort = ": could not be read to the end it had when the query opened it (cut or rewritten meanwhile, "
+                                 "or a read error)" + again;
+    const std::string recounted = ": changed while the query was reading it (it has another number of lines than when they were counted)" + again;
+    const std::string retimed = ": changed while the query was reading it (its time of modification is another than when the query "
+                                "opened it)" + again;
+    auto resized = [&](size_t now, size_t was) {
+        return ": changed while the query was reading it (it has " + std::to_string(now) + " bytes and had " + std::to_string(was) +
+               " when the query opened it)" + again;
+    };
+    // `first` before the lines are counted and `second` before they are parsed; with `group` false the index has no
+    // within-group sketch. A load that is not refused has to hold every line the three sketches had when they
+    // were opened (status 0; 90 otherwise).
+    auto passes = [&](uint64_t rangeBytes, bool group, const std::function<void()>& first, const std::function<void()>& second, bool parse) {
+        return exitStatusOf([&] {
+            SketchIndex ix;
+            ix.limits.rangeBytes = rangeBytes;
+            ix.open({{0u, names[0]}, {1u, names[1]}}, group ? names[2] : std::string());
+            first();
+            ix.count(threadsFor(rangeBytes));
+            if (!parse) return;
+            second();
+            ix.parse(k, threadsFor(rangeBytes), true);
+            bool whole = ix.levels[0].lines == lines && ix.levels[1].lines == lines && ix.groups == (group ? lines : 0);
+            for (size_t i = 0; whole && i < lines; i++)
+                whole = ix.signature(ix.levels[0].lineBase + i) == s[i] && ix.signature(ix.levels[1].lineBase + i) == s[lines + i] &&
+                        (!group || ix.signature(ix.groupLineBase + i) == s[2 * lines + i]);
+            if (!whole) _exit(90);
+        }, err);
+    };
+    // `bytes` written into the file that is there (put), and as another file that takes its name.
+    auto putOther = [&](const std::string& path, const std::string& bytes, const struct stat* timesOf) {
+        put("refused_other.tsv", bytes);
+        if (timesOf) {
+            const struct utimbuf times = {timesOf->st_atime, timesOf->st_mtime};
+            utime("refused_other.tsv", &times);
+        }
+        std::rename("refused_other.tsv", path.c_str());
+    };
+    const std::function<void()> nothing = [] {};
+    for (size_t file = 0; file < names.size(); file++) {
+        write(1, 0, "");
+        const std::string whole = fileBytes(names[file]);
+        const std::string half = whole.substr(0, whole.size() / 2);
+        const std::function<void()> cut = [&] { put(names[file], half); };
+        // Shorter when its lines are counted: the count says so itself.
+        assert(passes(5000, true, cut, nothing, false) == 1 && said() == "Error: " + names[file] + cutShort);
+        write(1, 0, "");
+        // Shorter when it is parsed.
+        assert(passes(5000, true, nothing, cut, true) == 1 && said() == "Error: " + names[file] + cutShort);
+        // Longer when all of it has been read, by a line that is one: nothing in its ranges shows it.
+        write(1, 0, "");
+        const std::string longer = whole + lineOf(file, s[3 * lines + file], 0, 0) + "\n";
+        const std::function<void()> grown = [&] { put(names[file], longer); };
+        assert(passes(5000, true, grown, nothing, true) == 1 && said() == "Error: " + names[file] + resized(longer.size(), whole.size()));
+        write(1, 0, "");
+        assert(passes(5000, true, nothing, grown, true) == 1 && said() == "Error: " + names[file] + resized(longer.size(), whole.size()));
+        // Of the same bytes, written at another time.
+        write(1, 0, "");
+        struct stat was;
+        assert(stat(names[file].c_str(), &was) == 0);
+        const std::function<void()> later = [&] {
+            const struct utimbuf times = {was.st_atime, was.st_mtime + 100};
+            utime(names[file].c_str(), &times);
+        };
+        assert(passes(5000, true, nothing, later, true) == 1 && said() == "Error: " + names[file] + retimed);
+        // Its first byte a line end when its lines are counted and parsed, at the size and the time it had: the parse
+        // meets an empty line where the text it has read begins. The byte before that text is no byte of the sketch
+        // and is not asked whether it is a carriage return (lineEndOf): line 1 is refused as a line of no field. A
+        // parse that asks it reads before its buffer, which a build with the sanitizers sees and no other.
+        {
+            write(1, 0, "");
+            assert(stat(names[file].c_str(), &was) == 0);
+            std::string emptied = fileBytes(names[file]);
+            emptied[0] = '\n';
+            const std::function<void()> emptyFirst = [&] {
+                put(names[file], emptied);
+                const struct utimbuf times = {was.st_atime, was.st_mtime};
+                utime(names[file].c_str(), &times);
+            };
+            const std::string noField = file == 2 ? "it has 0 field(s), a line of the within-group sketch has eight"
+                                                  : "it has 0 field(s), a line of a sketch has six or more";
+            for (uint64_t rangeBytes : {uint64_t(8) << 20, uint64_t(5000)})
+                assert(passes(rangeBytes, true, emptyFirst, nothing, true) == 1 && said() == lineRefused(file, 1, noField));
+        }
+        // What becomes of its name while it is read is nothing to the load, which reads the file it opened to
+        // its end: another file of the same bytes and the same time under the name, a shorter one, a longer
+        // one, and no file at all. The sketch is loaded as it was, whole, and nothing is said.
+        for (int what = 0; what < 4; what++) {
+            for (bool early : {true, false}) {
+                write(1, 0, "");
+                assert(stat(names[file].c_str(), &was) == 0);
+                const std::function<void()> renamed = [&] {
+                    if (what == 3) std::remove(names[file].c_str());
+                    else putOther(names[file], what == 0 ? whole : what == 1 ? half : longer, what == 0 ? &was : nullptr);
+                };
+                assert(passes(5000, true, early ? renamed : nothing, early ? nothing : renamed, true) == 0 && said().empty());
+            }
+        }
+        // Of the same size with a line more: lines 250 and 251 are, when the lines are counted, one line with a long
+        // contig name. The line that was not counted has no place in the arrays and is not written there; the
+        // sketch is the last of the index, so it would be written past them, which a build with the sanitizers
+        // sees and no other: the load ends with the same line either way.
+        const std::string one = lineOf(file, s[file * lines + 249], 249, line(file, 250).size() + 1);
+        assert(one.size() == line(file, 249).size() + 1 + line(file, 250).size());
+        for (bool group : {true, false}) {
+            if (group != (file == 2) || file == 0) continue;                    // the last file of the index: the within-group sketch, or the leaf sketch
+            for (uint64_t rangeBytes : {uint64_t(8) << 20, uint64_t(5000), uint64_t(37)}) {
+                write(file, 0, "");
+                const std::string two = fileBytes(names[file]);
+                const size_t at = two.find(line(file, 249) + "\n" + line(file, 250) + "\n");
+                assert(at != std::string::npos);
+                put(names[file], two.substr(0, at) + one + two.substr(at + one.size()));
+                assert(fileBytes(names[file]).size() == two.size());
+                const std::function<void()> split = [&] { put(names[file], two); };
+                assert(passes(rangeBytes, group, nothing, split, true) == 1 && said() == "Error: " + names[file] + recounted);
+            }
+        }
+        // Of the same size with a line fewer: the two lines are one when the file is parsed. Its range had a line
+        // and has none now, and the lines after it would be left as the arrays were made.
+        for (uint64_t rangeBytes : {uint64_t(8) << 20, uint64_t(5000), uint64_t(37)}) {
+            write(file, 0, "");
+            const std::string two = fileBytes(names[file]);
+            const size_t at = two.find(line(file, 249) + "\n" + line(file, 250) + "\n");
+            const std::function<void()> joined = [&] { put(names[file], two.substr(0, at) + one + two.substr(at + one.size())); };
+            assert(passes(rangeBytes, true, nothing, joined, true) == 1 && said() == "Error: " + names[file] + recounted);
+        }
+        // The last two lines one line without a line end when the file is parsed: the range in which the last line
+        // began holds no line end now, and nothing of it is parsed as a line.
+        {
+            write(file, 0, "");
+            std::string two = fileBytes(names[file]);
+            const std::function<void()> unended = [&] {
+                two[two.size() - 1] = 'x';
+                two[two.size() - 2 - line(file, lines - 1).size()] = 'x';
+                put(names[file], two);
+            };
+            assert(passes(37, true, nothing, unended, true) == 1 && said() == "Error: " + names[file] + recounted);
+        }
+        // A last line longer than the ranges, without its last byte when it is parsed: the ranges inside the line
+        // are counted again up to the byte before their last, which is there, and the one read that comes back
+        // short is of the rest of the line, by the range the line begins in.
+        {
+            write(file, lines, lineOf(file, s[file * lines + lines - 1], lines - 1, 5000));
+            const std::string longLast = fileBytes(names[file]);
+            const std::function<void()> inside = [&] { put(names[file], longLast.substr(0, longLast.size() - 1)); };
+            assert(passes(1000, true, nothing, inside, true) == 1 && said() == "Error: " + names[file] + cutShort);
+        }
+    }
+
+    // Ten bytes shorter when it is parsed, in a sketch of two ranges of 110 kB: the one read that comes back short
+    // is of the second range itself. (Of a smaller sketch the read of the rest of an earlier range's last line,
+    // which asks for a block of 64 kB or all that the file had left, comes back short as well.)
+    {
+        std::string wide;
+        for (size_t i = 0; i < lines; i++) wide += lineOf(1, s[lines + i], i, 500) + "\n";
+        assert(wide.size() > 200000);
+        put(names[1], wide);
+        assert(exitStatusOf([&] {
+            SketchIndex ix;
+            ix.limits.rangeBytes = wide.size() / 2 + 1;
+            ix.open({{0u, names[0]}, {1u, names[1]}}, names[2]);
+            ix.count(1);
+            put(names[1], wide.substr(0, wide.size() - 10));
+            ix.parse(k, 1, true);
+        }, err) == 1 && said() == "Error: " + names[1] + cutShort);
+    }
+
+    // A last line too long to be read to its end, and the file cut inside it when it is parsed, beyond what the
+    // range the line begins in reads of it (one byte more than the longest line): the ranges inside the line,
+    // which are counted again, are the ones that find the file shorter.
+    write(1, lines, lineOf(1, s[lines + lines - 1], lines - 1, 200000));
+    {
+        const std::string longLast = fileBytes(names[1]);
+        assert(exitStatusOf([&] {
+            SketchIndex ix;
+            ix.limits.rangeBytes = 1000;
+            ix.limits.lineBytes = 300;
+            ix.open({{0u, names[0]}, {1u, names[1]}}, names[2]);
+            ix.count(1);
+            put(names[1], longLast.substr(0, longLast.size() - 50000));
+            ix.parse(k, 1, true);
+        }, err) == 1 && said() == "Error: " + names[1] + cutShort);
+    }
+
+    // An open sketch that cannot be asked, when it has been read, what it was asked when it was opened. A level
+    // sketch of no byte is opened and nothing of it is read, so with its descriptor closed behind the load (the
+    // number the next file opened gets is the lowest that is free) that question is the first thing to fail.
+    write(1, 0, "");
+    put(names[0], "");
+    assert(exitStatusOf([&] {
+        const int next = ::open(names[1].c_str(), O_RDONLY);
+        close(next);
+        SketchIndex ix;
+        ix.open({{0u, names[0]}, {1u, names[1]}}, names[2]);
+        ix.count(1);
+        close(next);
+        ix.parse(k, 1, true);
+    }, err) == 1);
+    assert(said() == "Error: " + names[0] + ": its size and its time of modification cannot be asked for now that it has been read (" +
+                     std::strerror(EBADF) + ")\n");
+    // A sketch of no byte that has bytes when the others have been read: a level that the query would have gone
+    // without.
+    assert(exitStatusOf([&] {
+        SketchIndex ix;
+        ix.open({{0u, names[0]}, {1u, names[1]}}, names[2]);
+        ix.count(1);
+        put(names[0], line(0, 0) + "\n");
+        ix.parse(k, 1, true);
+    }, err) == 1 && said() == "Error: " + names[0] + resized(line(0, 0).size() + 1, 0));
+
+#ifdef __linux__
+    // A file that gives fewer bytes than its size, at the first read a load makes of it: a read that failed, not a
+    // first line that is damaged. Linux has such files: an attribute under /sys is a file of one page that holds
+    // a line. The first of these that is one is asked for as a flat query's sketch; none, and nothing is asked.
+    for (const char* attribute : {"/sys/devices/system/cpu/online", "/sys/kernel/mm/transparent_hugepage/enabled"}) {
+        struct stat st;
+        if (stat(attribute, &st) != 0 || !S_ISREG(st.st_mode) || fileBytes(attribute).empty() ||
+            fileBytes(attribute).size() >= static_cast<size_t>(st.st_size)) continue;
+        assert(exitStatusOf([&] {
+            SketchIndex ix;
+            ix.open({{0u, attribute}}, "");
+        }, err) == 1 && said() == std::string("Error: ") + attribute + cutShort);
+        break;
+    }
+#endif
+
+    // Arrays the machine has no memory for: one line, not an abort. The first signature is 200 000 bases and 20 000
+    // lines follow, 1 GB of packed k-mers, asked for in a process that may have 768 MB. With 200 000 zeros in the
+    // place of those bases the first line is refused when the file is opened, as it is without a limit, because
+    // nothing is sized by a first line that is not one. Where the limit is not kept (it is Linux's to keep), and
+    // under the sanitizer, the request is met and the first line that is not a sketch line is the one refused.
+    auto inLittleMemory = [&](const std::string& first) {
+        put(names[1], first + rest + "\n");
+        { std::ofstream out(names[1], std::ios::app); for (int i = 0; i < 20000; i++) out << "A\n"; }
+        return exitStatusOf([&] {
+#if defined(__linux__) && !UNDER_ADDRESS_SANITIZER
+            struct rlimit most;
+            if (getrlimit(RLIMIT_AS, &most) == 0) {
+                most.rlim_cur = rlim_t(768) << 20;
+                setrlimit(RLIMIT_AS, &most);
+            }
+#endif
+            flat(names[1]);
+        }, err);
+    };
+    assert(inLittleMemory(std::string(200000, '\0')) == 1);
+    assert(said() == lineRefused(1, 1, "its signature holds a character other than A, C, G and T"));
+    assert(inLittleMemory(std::string(200000, 'A')) == 1);
+#if defined(__linux__) && !UNDER_ADDRESS_SANITIZER
+    assert(said() == "Error: " + names[1] + ": not enough memory to load the index (20001 signature lines of 200000 bases)\n");
+#else
+    assert(said() == lineRefused(1, 2, "it has 1 field(s), a line of a sketch has six or more"));
+#endif
+
+    // A request for memory that fails in the work of the team, where the two above fail on the thread that calls
+    // the load. The leaf sketch is one line with 96 MB of nothing behind it (a hole in the file, which takes no
+    // room on the disk), read as one range by a team of four threads in a process that may have 48 MB more than
+    // it has when the team stands: the buffer for the range is the request that fails, on the thread of the team
+    // that takes the range. The load ends with its line about the memory, after the lines were counted; an
+    // exception that left the thread ended the process with an abort, and a failure that nothing reported let
+    // the load go on over lines that were never parsed.
+#if defined(__linux__) && !UNDER_ADDRESS_SANITIZER
+    write(1, 0, "");
+    {
+        std::ofstream out(names[1], std::ios::binary);
+        out << line(1, 0) << "\n";
+        out.seekp(std::streamoff(96 * mb));
+        out << '\0';
+    }
+    // The status is taken outside the assert: a #pragma among the arguments of a macro is undefined in the
+    // standard, GCC takes it (a warning under -pedantic) and Clang refuses it ("embedding a #pragma directive
+    // within macro arguments is not supported"), with or without -fopenmp.
+    const int teamStatus = exitStatusOf([&] {
+        std::atomic<unsigned> started{0};           // counted, so that no compiler drops a region that does nothing
+        #pragma omp parallel num_threads(4)
+        { ++started; }                              // the team's threads, made before the limit is set
+        long pages = 0;
+        { std::ifstream statm("/proc/self/statm"); statm >> pages; }
+        struct rlimit most;
+        if (pages > 0 && getrlimit(RLIMIT_AS, &most) == 0) {
+            most.rlim_cur = std::min<rlim_t>(most.rlim_cur, rlim_t(pages) * static_cast<rlim_t>(sysconf(_SC_PAGESIZE)) + 48 * mb);
+            setrlimit(RLIMIT_AS, &most);
+        }
+        SketchIndex ix;
+        ix.limits.rangeBytes = uint64_t(1) << 40;
+        ix.open({{0u, names[0]}, {1u, names[1]}}, names[2]);
+        ix.load(k, 4, true);
+    }, err);
+    assert(teamStatus == 1);
+    assert(said() == "Error: " + names[1] + ": not enough memory to load the index (802 signature lines of 21 bases)\n");
+#endif
+
+    for (const std::string& f : names) std::remove(f.c_str());
+    std::remove(err.c_str());
+    std::cerr << "PASSED: Test the sketches the index refuses\n";
 }
 
 int main() {
@@ -1424,9 +2964,10 @@ int main() {
 
     testIncompleteFastq(cfg);        // first: it forks (exitStatusOf), and has to while the process has one thread
     testReadFileCutAtFullBuffer(cfg);   // then this one, which forks as well
+    testSketchIndexRefusals();          // and this one: every load it makes is made in a child process
 
-    // testQuerySampleBatch takes cfg by value: loadSketch sets kmerLen from the
-    // index, and that must not leak into the second test.
+    // testQuerySampleBatch takes cfg by value: it sets kmerLen from the sketch,
+    // and that must not leak into the second test.
     testKmerMatchesCase();
     testQuerySampleBatch(cfg, sampleFiles);
     testGenerateQueryResult(cfg);
@@ -1443,6 +2984,9 @@ int main() {
     testFlatBreadthFloor(cfg);
     testParallelSortPaths();
     testSketchLineSplit();
+    testSketchLineNumbers();
+    testPackedKmers();
+    testSketchIndex(cfg);
 
     std::cerr << "QuerySketch: All tests PASSED!\n\n";
     return 0;

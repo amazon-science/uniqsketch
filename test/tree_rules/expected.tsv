@@ -145,3 +145,56 @@ G_far_S29	group_locus_far	S29_X2_12x.fq	-	0	=S29_X2_12x	the position of a within
 G_contig_S29	group_locus_contig	S29_X2_12x.fq	-	0	=S29_X2_12x	the contig of a within-group signature counts in its leaf's loci: at the position of Y1's last leaf signature, on another contig, it is a second locus, and Y1 is excluded
 G_near_S29	group_locus_near	S29_X2_12x.fq	-	0	=S29_X2_12x	a within-group signature 500 bases after Y1's last leaf signature, on its contig, is the same locus: Y1 stays possible, as in S29
 G_dropped_S29	group_locus_dropped	S29_X2_12x.fq	-	0	=S29_X2_12x	a within-group signature that the load drops (it repeats a leaf signature of Y1) is no locus, 501 bases after Y1's last leaf signature or not: Y1 stays possible
+# Copies of idx in which a sketch is not what uniqsketch writes (damaged_variants in run_tree_rules.py): the query
+# names the file, and the line where there is one, and writes no table; the driver checks the Error line.
+D_leaf_cut_S01	damaged_leaf_cut	S01_X2.fq	-	1	*	the leaf sketch ends inside a line: a line with three fields is refused, with its file and its number
+D_leaf_short_S01	damaged_leaf_short	S01_X2.fq	-	1	*	a leaf signature one base short is refused; it stayed in the index before, where no read could hit it
+D_leaf_n_S01	damaged_leaf_n	S01_X2.fq	-	1	*	a leaf signature that holds an N is refused; it stayed in the index before, where no read could hit it
+D_leaf_refid_S01	damaged_leaf_refid	S01_X2.fq	-	1	*	a reference id of -1 in the leaf sketch is refused; the query ended in a segmentation fault before
+D_leaf_noend_S01	damaged_leaf_noend	S01_X2.fq	-	1	*	the leaf sketch ends inside the position of its last line, where what is left reads as a line: a last line without its line end is refused; the sketch was read to there before
+D_level_refid_S01	damaged_level_refid	S01_X2.fq	-	1	*	a reference id beyond the references of a level sketch is refused; it made references without a name before
+D_level_carriers_S01	damaged_level_carriers	S01_X2.fq	-	1	*	a carrier list that is not numbers separated by commas is refused; it was read up to its first letter before
+D_level_numref_S01	damaged_level_numref	S01_X2.fq	-	1	*	a level sketch every line of which names a hundred million references is refused at its first line, for the leaves the tree has; the query was sized for as many before
+D_level_k_S01	damaged_level_k	S01_X2.fq	-	1	*	a level sketch whose first signature is one base short is refused at its first line; it was refused before without the line
+D_leaf_numref_S01	damaged_leaf_numref	S01_X2.fq	-	1	*	a leaf sketch every line of which names a hundred million references is not the leaf sketch of the tree: refused before it is loaded, where it was refused after
+D_group_numref_S12	damaged_group_numref	S12_W.fq	-	1	*	a within-group sketch that names a hundred million references is refused at its first line, for the leaves the tree has
+D_group_cut_S01	damaged_group_cut	S01_X2.fq	-	1	*	the within-group sketch ends inside a line: refused; the line was passed over before and the sketch read in part
+D_group_refid_S01	damaged_group_refid	S01_X2.fq	-	1	*	a reference id of eleven digits in the within-group sketch is refused; it was read as another number before
+D_group_cr_S01	damaged_group_cr	S01_X2.fq	-	1	*	a within-group sketch whose lines end with a carriage return alone is one line, with a carriage return that is not part of a line end: refused at its first line; it was read as that one line before
+D_leaf_cr_S01	damaged_leaf_cr	S01_X2.fq	-	1	*	a carriage return in a name of the leaf sketch is refused, with its line
+D_leaf_fewer_S01	damaged_leaf_fewer	S01_X2.fq	-	1	*	a leaf sketch that numbers one reference fewer than the tree has leaves, in an index without leaves.tsv, is not the leaf sketch of the tree: refused before it is loaded, as one that numbers more is
+D_group_fewer_S12	damaged_group_fewer	S12_W.fq	-	1	*	a within-group sketch that numbers one reference fewer than the tree has leaves is refused at its first line
+D_level_more_S01	damaged_level_more	S01_X2.fq	-	1	*	a level sketch that numbers one reference more than the tree has leaves is refused at its first line
+D_level_k_noparams_S01	damaged_level_k_noparams	S01_X2.fq	-	1	*	no build_params.tsv and a level sketch whose first signature is one base short: refused at its first line, the message naming the sketch the index's k was taken from
+D_leaf_k_noparams_S01	damaged_leaf_k_noparams	S01_X2.fq	-	1	*	no build_params.tsv and a leaf sketch whose first signature is one base short: not the leaf sketch of the tree, the message naming the sketch the index's k was taken from
+D_level_dir_S01	damaged_level_dir	S01_X2.fq	-	1	*	a directory in the place of a level sketch is refused; it was a level without signatures before
+D_level_link_S01	damaged_level_link	S01_X2.fq	-	1	*	a link to nothing in the place of a level sketch is refused; it was a level the index did not have before
+D_group_link_S12	damaged_group_link	S12_W.fq	-	1	*	a link to nothing in the place of the within-group sketch is refused; it was an index without within-group signatures before
+D_all_empty_S01	all_empty	S01_X2.fq	-	1	*	an index none of whose sketches holds a byte: each is said to hold no signatures, and the query is refused, as before
+# Copies of idx with one line added to its within-group sketch (group_line_variants), as the cases G_ above.
+G_twice_S12	group_twice	S12_W.fq	-	0	=S12_W	a within-group signature listed twice is admitted once: the table of the index as built
+G_thrice_S12	group_thrice	S12_W.fq	-	0	=S12_W	a within-group signature on four lines, the first of a leaf that is not in play, is admitted once, at the first of its lines that can be: the table of the index as built
+G_ambiguous_S29	group_ambiguous	S29_X2_12x.fq	-	0	=S29_X2_12x	a hit on a within-group signature of a carrier, when a carrier of that signature is in the sample, does not make it seen: the settlement and the table of S29
+G_seen_S29	group_seen	S29_X2_12x.fq	-	0	=S29_X2_12x	a hit on a within-group signature of a carrier that nothing else carries makes it seen: what it carries is set aside for a carrier seen; the table is the same
+G_far_carriers_S01	far_carriers	S01_X2.fq	-	0	=S01_X2	carrier lists of a level sketch that name numbers no leaf has, beside their carriers: the numbers are passed over, and the table is that of the index as built
+G_far_carriers_S12	far_carriers	S12_W.fq	-	0	=S12_W	the same in the within-group sketch: such a number is no carrier that may be present, and withholds nothing
+G_dropped_own_S01	group_dropped_own	S01_X2.fq	-	0	=S01_X2	a within-group line that the load drops gives its leaf no signature: SL stays a carrier that cannot be seen or excluded, and the table is that of the index as built
+V_no_leaves_S12	no_leaves	S12_W.fq	-	0	W:strain	no leaves.tsv: a leaf without a line in the leaf sketch is named by its within-group lines, and reported by that name
+# Copies of idx that hold what no build writes and the query takes as before.
+L_lower_case_S01	lower_case	S01_X2.fq	-	0	=S01_X2	a leaf signature in lower case, as an index of soft-masked references built before the case was folded has it, is hit like its upper-case form: the table of the index as built
+L_odd_blanks_S01	odd_blanks	S01_X2.fq	-	0	=S01_X2	blanks before a line, between two fields and after a line, and a blank before the first line of the coarsest level sketch: the table of the index as built, and no notice that a sketch holds no signatures
+L_empty_level0_S08	empty_level0	S08_A2.fq	-	0	=V_no_level0_S08	a level sketch of no byte is skipped with a message, as a level sketch that is missing is skipped without one: the same table
+L_empty_group_S12	empty_group	S12_W.fq	-	0	=V_no_group_S12	a within-group sketch of no byte is an index without within-group signatures, and is said to be: the table of the index without the sketch
+L_level_leaves_S01	level_leaves	S01_X2.fq	-	0	=S01_X2	a level sketch that numbers as many references as the tree has leaves is taken (a level can have a reference for every leaf): the table of the index as built
+# crlf_all: every file of the index with CR LF line ends. A carriage return before a line end is part of the line
+# end in the sketches, as it is in the other files: the tables of the index as built, and the driver compares the
+# log_ files and stderr. (flat:crlf_all is its leaf sketch queried without --tree.)
+L_crlf_S01	crlf_all	S01_X2.fq	-	0	=S01_X2	every file of the index with CR LF line ends: the table of the index as built, for a strain row beside a settlement of carried signatures
+L_crlf_S02	crlf_all	S02_X3.fq	-	0	=S02_X3	the same for a family row on carried signatures
+L_crlf_S12	crlf_all	S12_W.fq	-	0	=S12_W	the same for a strain row on within-group signatures
+L_crlf_flat_S22	flat:crlf_all	S22_mix.fq	-	0	=F_mix_S22	a leaf sketch with CR LF line ends as a flat query's sketch: the table of the sketch as built
+# wide_leaf: the leaf sketch of 40 MB (a seventh field in the lines of X2), above the size from which the loader before
+# this one read a sketch in two byte ranges when it had the threads; the driver compares the three log_ files.
+L_wide_t1_S01	wide_leaf	S01_X2.fq	-t 1	0	=S01_X2	a leaf sketch of 40 MB at one thread: the table of the index as built
+L_wide_t2_S01	wide_leaf	S01_X2.fq	-	0	=S01_X2	the same at two threads, where the leaf sketch was read in one byte range as at one thread: the same table, and the log_ file of one thread
+L_wide_t8_S01	wide_leaf	S01_X2.fq	-t 8	0	=S01_X2	the same at eight threads, where it was read in two byte ranges: the same table, and the lines of that log_ file

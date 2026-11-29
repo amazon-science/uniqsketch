@@ -311,6 +311,60 @@ inline bool kmerMatches(const char* kp, const std::string& sig) {
     return true;
 }
 
+/** The 64-bit words of a k-mer packed two bits a base (packKmer). */
+inline unsigned packedKmerWords(unsigned k) { return (k + 31) / 32; }
+
+/**
+ * Pack the k bases at `seq` two bits a base (A 0, C 1, G 2, T 3, in either case):
+ * base i into bits 2 (i mod 32) and up of word i / 32. The query index holds its
+ * signatures this way, 24 bytes for 81 bases where a string in a map node took 160.
+ *
+ * @return 0 when every base is an upper-case letter, 1 when one is in lower case
+ *         (packed as its upper case), -1 when a character is none of the four
+ *         bases; the words are then not a k-mer.
+ */
+inline int packKmer(const char* seq, unsigned k, uint64_t* packed) {
+    unsigned lower = 0, other = 0;
+    for (unsigned i = 0; i < k;) {
+        uint64_t word = 0;
+        for (unsigned bit = 0; bit < 64 && i < k; bit += 2, i++) {
+            const unsigned char c = static_cast<unsigned char>(seq[i]);
+            const uint8_t code = b2f[c];                    // 0xFF: no base
+            other |= code >> 7;
+            lower |= c & 0x20;
+            word |= static_cast<uint64_t>(code & 3) << bit;
+        }
+        *packed++ = word;
+    }
+    return other ? -1 : (lower ? 1 : 0);
+}
+
+/** The bases of a packed k-mer, in upper case. */
+inline std::string unpackKmer(const uint64_t* packed, unsigned k) {
+    std::string seq(k, 'A');
+    for (unsigned i = 0; i < k; i++) seq[i] = "ACGT"[(packed[i >> 5] >> (2 * (i & 31))) & 3];
+    return seq;
+}
+
+/**
+ * kmerMatches for a signature packed by packKmer: does the k-mer at `kp` equal it,
+ * in either orientation and in either case? A character of the read that is no base
+ * matches nothing, as there.
+ */
+inline bool packedKmerMatches(const char* kp, const uint64_t* sig, unsigned k) {
+    auto base = [&](unsigned i) { return static_cast<unsigned>((sig[i >> 5] >> (2 * (i & 31))) & 3); };
+    unsigned f = 0;
+    while (f < k && b2f[static_cast<unsigned char>(kp[f])] == base(f)) ++f;
+    if (f == k) return true;
+    for (unsigned i = 0; i < k; i++) {
+        // The complement of a base has the code 3 minus its own; a character that
+        // is no base has the code 0xFF, which leaves no code of a base.
+        const unsigned code = b2f[static_cast<unsigned char>(kp[k - 1 - i])];
+        if (3 - code != base(i)) return false;
+    }
+    return true;
+}
+
 /**
  * Every canonical ntHash value of a sequence's k-mers, in order: fn(position, hash).
  * The values and the positions are those ntHashIterator yields (a k-mer holding a
@@ -383,7 +437,7 @@ inline bool holdsKmer(const char* s, size_t len, unsigned k) {
  * added up to.
  */
 struct QueryEntry {
-    const std::string* seq; // canonical signature, for collision verification; owned by the caller
+    uint32_t seq;           // the signature, for the verification of a hit: its number among QueryIndex::kmers
     unsigned target;        // what a hit counts toward
     unsigned slot;          // per-signature counter, or NO_SLOT
 };
@@ -391,10 +445,32 @@ struct QueryEntry {
 static const unsigned NO_SLOT = UINT32_MAX;
 
 /**
- * The index does not own its sequences: `seq` points into the caller's
- * signature maps (std::unordered_map keys never move) or containers with stable
- * addresses, which must outlive the index. On a 120-genome tree index that is
- * 1.8 M signatures of 81 bases; one copy instead of four is ~170 MB.
+ * A std::vector that does not write its elements when it is made or grown: they are
+ * default-initialized, which for the numbers these vectors hold is nothing. The
+ * arrays of the index are written once, by the team, each element by the thread that
+ * parses its line or places its entry; a plain vector would first zero them on one
+ * thread, 4 GB of them on the 5 493-genome index.
+ */
+template <class T>
+struct DefaultInitAllocator {
+    typedef T value_type;
+    DefaultInitAllocator() = default;
+    template <class U> DefaultInitAllocator(const DefaultInitAllocator<U>&) noexcept {}
+    T* allocate(size_t n) { return std::allocator<T>().allocate(n); }
+    void deallocate(T* p, size_t n) noexcept { std::allocator<T>().deallocate(p, n); }
+    template <class U> void construct(U* p) { ::new (static_cast<void*>(p)) U; }
+    template <class U, class... Args> void construct(U* p, Args&&... args) {
+        ::new (static_cast<void*>(p)) U(std::forward<Args>(args)...);
+    }
+    template <class U> bool operator==(const DefaultInitAllocator<U>&) const noexcept { return true; }
+    template <class U> bool operator!=(const DefaultInitAllocator<U>&) const noexcept { return false; }
+};
+template <class T> using RawVector = std::vector<T, DefaultInitAllocator<T>>;
+
+/**
+ * The index does not own its signatures: an entry names its k-mer by number in an
+ * array of packed k-mers (packKmer) that the loader of the index holds
+ * (SketchIndex::kmers), which must outlive the index.
  *
  * Layout: the entries sorted by hash, their hashes in an array of their own in
  * the same order, and a directory from a hash's top bits to the run of entries
@@ -405,14 +481,16 @@ static const unsigned NO_SLOT = UINT32_MAX;
  * allocations and three seconds to build for that index; this builds in a sort.
  */
 /**
- * std::sort of distinct (hash, position) keys, in parallel: the keys are first
+ * std::sort of distinct (hash, position) keys, in a vector of pairs or of a type
+ * with their members and order (HashedLine), in parallel: the keys are first
  * scattered into buckets by the hash's top bits (hashes are uniform, so the buckets
  * are even), then each bucket is sorted on its own thread. Distinct keys have one
  * sorted order, so the result is std::sort's whatever the thread count. On the
  * 5 493-genome tree index the 35 M entries took 3.2 s in one thread and 3.2 s as
  * sorted pieces merged pairwise, the top merges being serial.
  */
-inline void parallelSort(std::vector<std::pair<uint64_t, uint32_t>>& v) {
+template <class Keys>
+inline void parallelSort(Keys& v) {
     size_t threads = 1;
 #ifdef _OPENMP
     threads = static_cast<size_t>(std::max(1, omp_get_max_threads()));
@@ -438,7 +516,7 @@ inline void parallelSort(std::vector<std::pair<uint64_t, uint32_t>>& v) {
         for (size_t t = 0; t < parts; t++) { const size_t c = count[t * buckets + k]; count[t * buckets + k] = total; total += c; }
         start[k + 1] = start[k] + total;
     }
-    std::vector<std::pair<uint64_t, uint32_t>> out(v.size());
+    Keys out(v.size());
     #pragma omp parallel for schedule(static) num_threads(static_cast<int>(parts))
     for (size_t t = 0; t < parts; t++) {
         auto [b, e] = range(t);
@@ -454,7 +532,7 @@ inline void parallelSort(std::vector<std::pair<uint64_t, uint32_t>>& v) {
 }
 
 struct QueryIndex {
-    std::vector<QueryEntry> entries;    // sorted by hash after finalize()
+    RawVector<QueryEntry> entries;      // sorted by hash
     // The entries' hashes, in the entries' order, and a directory over them by the
     // hash's top bits: dir[b] is the first entry whose hash has top bits b or more,
     // so the entries of a hash lie between dir[b] and dir[b + 1]. The buckets are a
@@ -467,8 +545,8 @@ struct QueryIndex {
     // one cache miss per entry on one thread (1.2 s there); the directory is filled
     // in one sweep of the sorted hashes. Only the positions that pass the prefilter
     // come here.
-    std::vector<uint64_t> hashes;
-    std::vector<uint32_t> dir;          // one more cell than buckets: the last is entries.size()
+    RawVector<uint64_t> hashes;
+    RawVector<uint32_t> dir;            // one more cell than buckets: the last is entries.size()
     unsigned dirShift = 63;             // a hash's bucket is hash >> dirShift
     // One-hash Bloom filter over the keys, indexed by the hash's high bits (the
     // directory takes the same bits, at least four fewer). At 16+ bits per key it
@@ -479,67 +557,62 @@ struct QueryIndex {
     unsigned prefilterShift = 64;
     unsigned numTargets = 0;
     unsigned numSlots = 0;
+    // The signatures the entries name, kmerWords words each (see QueryEntry::seq).
+    const uint64_t* kmers = nullptr;
+    unsigned kmerLen = 0;
+    unsigned kmerWords = 0;
 
-    /** Register a signature. Targets and slots are numbered by the caller. */
-    void add(const std::string& seq, unsigned target, unsigned slot) {
-        entries.push_back({&seq, target, slot});
+    /** Does the k-mer at `kp` of a read equal the signature of entry `e`, in either orientation? */
+    bool matches(const char* kp, const QueryEntry& e) const {
+        return packedKmerMatches(kp, kmers + static_cast<size_t>(e.seq) * kmerWords, kmerLen);
     }
-    void add(const QueryEntry& e) { entries.push_back(e); }
 
     /**
-     * Sort the entries and build the directory. Call once, after the last add().
-     * Entries with equal hashes keep their add() order, so a duplicate line in
-     * a sketch resolves the way the string-keyed maps resolved it.
+     * Build the directory and the prefilter. Call once, when `entries` and `hashes`
+     * hold every signature, sorted by hash; entries of one hash are found in the
+     * order they have there. The loader of the index sorts every line of the
+     * sketches once and takes the entries from that order (SketchIndex::load).
+     *
+     * The hashes are sorted, so a range of buckets is a range of entries, and so
+     * is a range of prefilter words: both tables are filled in pieces on the team,
+     * each piece finding its first entry by bisection and writing cells that no
+     * other piece writes.
      */
-    void finalize() {
-        std::vector<std::pair<uint64_t, uint32_t>> keyed(entries.size());
-        // A signature is a string in a map node somewhere in the heap: its header
-        // and its bytes are two memory accesses to wait for before the bases are
-        // hashed (35 M signatures of 81 bases on 5 493 genomes, where this loop was
-        // 4.5 s of the load at 4 threads and 1.1 s at 32). The header is asked for
-        // sixteen entries ahead; the bytes, eight ahead, at the string's start and
-        // 64 bytes on, or at its end when it is shorter.
-        #pragma omp parallel for schedule(static)
-        for (size_t i = 0; i < entries.size(); i++) {
-            if (i + 16 < entries.size()) __builtin_prefetch(entries[i + 16].seq, 0, 0);
-            if (i + 8 < entries.size()) {
-                const std::string& ahead = *entries[i + 8].seq;
-                __builtin_prefetch(ahead.data(), 0, 0);
-                __builtin_prefetch(ahead.data() + std::min<size_t>(64, ahead.size()), 0, 0);
-            }
-            keyed[i] = {NTC64(entries[i].seq->c_str(), static_cast<unsigned>(entries[i].seq->size())),
-                        static_cast<uint32_t>(i)};
-        }
-        parallelSort(keyed);                     // by hash, then by add() order
-
-        // Each entry is fetched from where add() left it, one memory access that
-        // misses the cache per entry (0.5 to 0.6 s of that load in one thread): on
-        // the team.
-        std::vector<QueryEntry> sorted(entries.size());
-        #pragma omp parallel for schedule(static)
-        for (size_t i = 0; i < keyed.size(); i++) sorted[i] = entries[keyed[i].second];
-        entries.swap(sorted);
-
-        hashes.resize(entries.size());
-        #pragma omp parallel for schedule(static)
-        for (size_t i = 0; i < keyed.size(); i++) hashes[i] = keyed[i].first;
+    void finish() {
+        const size_t n = entries.size();
         unsigned dirBits = 1;
-        while (dirBits < 32 && (size_t(1) << dirBits) < entries.size()) ++dirBits;
+        while (dirBits < 32 && (size_t(1) << dirBits) < n) ++dirBits;
         dirShift = 64 - dirBits;
         const size_t buckets = size_t(1) << dirBits;
-        dir.assign(buckets + 1, static_cast<uint32_t>(entries.size()));
-        for (size_t b = 0, i = 0; b < buckets; b++) {
-            while (i < hashes.size() && (hashes[i] >> dirShift) < b) ++i;
-            dir[b] = static_cast<uint32_t>(i);
-        }
-
+        dir.resize(buckets + 1);
         unsigned bits = 12;                                   // at least 4096 bits
-        while ((size_t(1) << bits) < 16 * entries.size()) ++bits;
+        while ((size_t(1) << bits) < 16 * n) ++bits;
         prefilterShift = 64 - bits;
-        prefilter.assign((size_t(1) << bits) / 64, 0);
-        for (const auto& kv : keyed) {
-            uint64_t b = kv.first >> prefilterShift;
-            prefilter[b >> 6] |= uint64_t(1) << (b & 63);
+        const size_t words = (size_t(1) << bits) / 64;
+        prefilter.assign(words, 0);
+        const unsigned wordShift = prefilterShift + 6;        // from a hash to its prefilter word
+        size_t pieces = 1;
+#ifdef _OPENMP
+        pieces = static_cast<size_t>(std::max(1, omp_get_max_threads())) * 4;
+#endif
+        // The first entry whose hash, shifted right, is `value` or more.
+        auto firstAtLeast = [&](uint64_t value, unsigned shift) {
+            return static_cast<size_t>(std::partition_point(hashes.begin(), hashes.end(),
+                                                            [&](uint64_t h) { return (h >> shift) < value; }) - hashes.begin());
+        };
+        #pragma omp parallel for schedule(dynamic)
+        for (size_t pc = 0; pc < pieces; pc++) {
+            const size_t b0 = (buckets + 1) * pc / pieces, b1 = (buckets + 1) * (pc + 1) / pieces;
+            size_t i = b0 < b1 ? firstAtLeast(b0, dirShift) : 0;
+            for (size_t b = b0; b < b1; b++) {
+                while (i < n && (hashes[i] >> dirShift) < b) ++i;
+                dir[b] = static_cast<uint32_t>(i);
+            }
+            const size_t w0 = words * pc / pieces, w1 = words * (pc + 1) / pieces;
+            for (size_t j = w0 < w1 ? firstAtLeast(w0, wordShift) : n; j < n && (hashes[j] >> wordShift) < w1; j++) {
+                const uint64_t b = hashes[j] >> prefilterShift;
+                prefilter[b >> 6] |= uint64_t(1) << (b & 63);
+            }
         }
     }
 
@@ -777,7 +850,7 @@ void queryReads(const QuerySketchConfig& cfg, const std::vector<std::string>& sa
                         if (const QueryEntry* e = index.find(blockHash[j], n)) {
                             const char* kp = seq.data() + blockPos[j];
                             for (uint32_t i = 0; i < n; i++) {
-                                if (kmerMatches(kp, *e[i].seq)) {
+                                if (index.matches(kp, e[i])) {
                                     mine.push_back({e[i].target, e[i].slot, static_cast<unsigned>(r)});
                                 }
                             }
@@ -812,7 +885,7 @@ void queryReads(const QuerySketchConfig& cfg, const std::vector<std::string>& sa
                     if (const QueryEntry* e = index.find((*itr)[0], n)) {
                         const char* kp = seq.c_str() + itr.get_pos();
                         for (uint32_t i = 0; i < n; i++) {
-                            if (kmerMatches(kp, *e[i].seq)) {
+                            if (index.matches(kp, e[i])) {
                                 mine.push_back({e[i].target, e[i].slot, static_cast<unsigned>(r)});
                             }
                         }
@@ -886,70 +959,6 @@ void queryReads(const QuerySketchConfig& cfg, const std::vector<std::string>& sa
     }
 }
 
-/**
- * Flat query: every reference of one sketch against the sample.
- *
- * @param sampleFiles  All input read file paths.
- * @param sketchHash  Signature -> refId map, as loaded by loadSketch.
- * @param sketchCount  Per-reference signature hit counts (added to).
- * @param refSigCount  Per-reference signature -> hit count maps (added to).
- * @param refRead  Per-reference distinct read id sets (added to).
- */
-void querySampleBatch(const QuerySketchConfig& cfg, const std::vector<std::string>& sampleFiles,
-                      const SketchHash& sketchHash,
-                      std::vector<unsigned>& sketchCount,
-                      std::vector<SketchHash>& refSigCount,
-                      std::vector<std::unordered_set<std::string>>& refRead) {
-    // One target per reference; one slot per signature, pointing at its counter
-    // in refSigCount so the pass writes straight into the maps the logs print.
-    QueryIndex index;
-    index.numTargets = static_cast<unsigned>(refSigCount.size());
-    std::vector<unsigned*> slotCounter;
-    for (const auto& [sig, refId] : sketchHash) {
-        auto it = refSigCount[refId].find(sig);
-        // A signature present in the sketch but absent from refSigCount is still
-        // counted against its reference, without a per-signature counter.
-        unsigned slot = NO_SLOT;
-        if (it != refSigCount[refId].end()) {
-            slot = static_cast<unsigned>(slotCounter.size());
-            slotCounter.push_back(&it->second);
-        }
-        index.add(sig, refId, slot);
-    }
-    index.numSlots = static_cast<unsigned>(slotCounter.size());
-    index.finalize();
-
-    QueryTally tally(index);
-    queryReads(cfg, sampleFiles, index, tally);
-
-    for (unsigned ref = 0; ref < index.numTargets; ref++) {
-        sketchCount[ref] += tally.count[ref];
-        if (!tally.reads[ref].empty()) {
-            if (refRead[ref].empty()) refRead[ref].swap(tally.reads[ref]);
-            else refRead[ref].insert(tally.reads[ref].begin(), tally.reads[ref].end());
-        }
-    }
-    for (unsigned s = 0; s < index.numSlots; s++) *slotCounter[s] += tally.slotCount[s];
-
-    // Adjust for the first occurrence the --solid filter swallowed.
-    if (cfg.solid) {
-        for (auto& count : sketchCount) {
-            if (count) {
-                ++count;
-            }
-        }
-    }
-}
-
-/**
- * Generate the query result and output to TSV files.
- *
- * @param sketchCount  Per-reference unique k-mer hit counts.
- * @param sketchRef  Vector mapping refId to refName.
- * @param refSigCount  Per-reference per-signature counts.
- * @param refRead  Per-reference distinct read id sets.
- * @param fPath  Path to the output result TSV file.
- */
 /**
  * A detection made at an internal (coarse) tree level: a cluster representative
  * whose signatures cleared the reporting thresholds. Used to report a family-level
@@ -1184,14 +1193,19 @@ inline void writeReadLog(const QuerySketchConfig& cfg,
  *
  * @param sketchCount  Per-leaf signature hit counts.
  * @param sketchRef  Leaf reference names.
- * @param refSigCount  Per-leaf signature:count maps, for the detailed log.
+ * @param sigsHit  Per leaf, the signatures it is scored with that were hit.
+ * @param sigsTotal  Per leaf, the signatures it is scored with.
  * @param refRead  Per-leaf sets of matching read ids.
  * @param families  Coarse-level detections, ordered coarsest first.
  * @param fPath  Unused; retained to mirror generateQueryResult's signature.
+ *
+ * The signature and read logs are the caller's to write (writeSignatureLog in
+ * SketchIndexUtil.hpp, writeReadLog).
  */
 void generateTreeQueryResult(const QuerySketchConfig& cfg, std::vector<unsigned>& sketchCount,
                              const std::vector<std::string>& sketchRef,
-                             const std::vector<SketchHash>& refSigCount,
+                             const std::vector<size_t>& sigsHit,
+                             const std::vector<size_t>& sigsTotal,
                              const std::vector<std::unordered_set<std::string>>& refRead,
                              const std::vector<FamilyCall>& families,
                              const std::string& fPath) {
@@ -1208,10 +1222,10 @@ void generateTreeQueryResult(const QuerySketchConfig& cfg, std::vector<unsigned>
     for (unsigned i = 0; i < sketchCount.size(); i++) {
         if (refRead[i].size() <= static_cast<size_t>(cfg.readCutoff) ||
             sketchCount[i] < static_cast<unsigned>(cfg.sketchHit)) continue;
-        leafSigsHit[i] = countSigsHit(refSigCount[i]);
-        const double ratio = breadthRatio(sketchCount[i], leafSigsHit[i], refSigCount[i].size());
+        leafSigsHit[i] = sigsHit[i];
+        const double ratio = breadthRatio(sketchCount[i], leafSigsHit[i], sigsTotal[i]);
         if (ratio < cfg.treeBreadth) {
-            withheld.push_back({sketchRef[i], sketchCount[i], refRead[i].size(), leafSigsHit[i], refSigCount[i].size(), ratio});
+            withheld.push_back({sketchRef[i], sketchCount[i], refRead[i].size(), leafSigsHit[i], sigsTotal[i], ratio});
             continue;
         }
         leafReported[i] = 1;
@@ -1370,7 +1384,7 @@ void generateTreeQueryResult(const QuerySketchConfig& cfg, std::vector<unsigned>
     for (unsigned i = 0; i < sketchCount.size(); i++) {
         if (leafReported[i]) {
             rows.push_back({sketchRef[i], sketchCount[i], refRead[i].size(),
-                            leafSigsHit[i], refSigCount[i].size(), false, "-"});
+                            leafSigsHit[i], sigsTotal[i], false, "-"});
         }
     }
     // A family row is named after the node, which is named after its cluster
@@ -1475,15 +1489,24 @@ void generateTreeQueryResult(const QuerySketchConfig& cfg, std::vector<unsigned>
                       << "\tbreadth " << std::setprecision(3) << w.ratio << "\n";
         }
     }
-
-    // Signature and read logs over leaves, same files as the flat writer.
-    writeSignatureLog(cfg, sketchRef, refSigCount, refRead);
-    writeReadLog(cfg, sketchRef, refRead);
 }
 
+/**
+ * Generate the result of a flat query and write it to the output TSV file.
+ *
+ * @param sketchCount  Per-reference unique k-mer hit counts.
+ * @param sketchRef  Vector mapping refId to refName.
+ * @param sigsHit  Per reference, its signatures that were hit.
+ * @param sigsTotal  Per reference, its signatures.
+ * @param refRead  Per-reference distinct read id sets.
+ * @param fPath  Path to the output result TSV file.
+ *
+ * The signature and read logs are the caller's to write, as for the tree writer.
+ */
 void generateQueryResult(const QuerySketchConfig& cfg, std::vector<unsigned>& sketchCount,
                          const std::vector<std::string>& sketchRef,
-                         const std::vector<SketchHash>& refSigCount,
+                         const std::vector<size_t>& sigsHit,
+                         const std::vector<size_t>& sigsTotal,
                          const std::vector<std::unordered_set<std::string>>& refRead,
                          const std::string& fPath) {
     // Sort index by descending count
@@ -1522,12 +1545,12 @@ void generateQueryResult(const QuerySketchConfig& cfg, std::vector<unsigned>& sk
     std::vector<size_t> refSigsHit(sketchCount.size(), 0);
     for (unsigned i = 0; i < sketchCount.size(); i++) {
         if (!clearsThresholds(i)) continue;
-        refSigsHit[i] = countSigsHit(refSigCount[i]);
+        refSigsHit[i] = sigsHit[i];
         if (cfg.breadth > 0.0) {
-            const double ratio = breadthRatio(sketchCount[i], refSigsHit[i], refSigCount[i].size());
+            const double ratio = breadthRatio(sketchCount[i], refSigsHit[i], sigsTotal[i]);
             if (ratio < cfg.breadth) {
                 withheld.push_back({sketchRef[i], sketchCount[i], refRead[i].size(),
-                                    refSigsHit[i], refSigCount[i].size(), ratio});
+                                    refSigsHit[i], sigsTotal[i], ratio});
                 continue;
             }
         }
@@ -1541,7 +1564,7 @@ void generateQueryResult(const QuerySketchConfig& cfg, std::vector<unsigned>& sk
     // the rows that reach the file.
     double densitySum = 0.0;
     for (unsigned i = 0; i < sketchCount.size(); i++) {
-        if (reported(i)) densitySum += hitsPerSignature(sketchCount[i], refSigCount[i].size());
+        if (reported(i)) densitySum += hitsPerSignature(sketchCount[i], sigsTotal[i]);
     }
 
     // Primary output: reference abundance table. Columns beyond the third expose
@@ -1561,13 +1584,13 @@ void generateQueryResult(const QuerySketchConfig& cfg, std::vector<unsigned>& sk
             unsigned idx = sketchIndex[i];
             if (reported(idx)) {
                 double abundance =
-                    hitsPerSignature(sketchCount[idx], refSigCount[idx].size()) / densitySum;
+                    hitsPerSignature(sketchCount[idx], sigsTotal[idx]) / densitySum;
                 if (abundance > cfg.abundanceCutoff) {
                     outFile << sketchRef[idx] << "\t" << abundance
                             << "\t" << sketchCount[idx]
                             << "\t" << refRead[idx].size()
                             << "\t" << refSigsHit[idx]
-                            << "\t" << refSigCount[idx].size()
+                            << "\t" << sigsTotal[idx]
                             << "\tstrain\t-\n";
                 }
             }
@@ -1588,9 +1611,6 @@ void generateQueryResult(const QuerySketchConfig& cfg, std::vector<unsigned>& sk
                       << "\tbreadth " << std::setprecision(3) << w.ratio << "\n";
         }
     }
-
-    writeSignatureLog(cfg, sketchRef, refSigCount, refRead);
-    writeReadLog(cfg, sketchRef, refRead);
 }
 
 #endif // QUERYSKETCHUTIL_HPP_

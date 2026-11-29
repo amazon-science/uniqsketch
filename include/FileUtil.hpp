@@ -231,6 +231,20 @@ inline bool fileExists(const std::string& fPath) {
 }
 
 /**
+ * Is there anything at `path`: a file, a directory, a pipe, or a link, whatever it
+ * points to? Asked without opening it. fileExists asks whether the path can be
+ * opened, so a file without read permission is not there for it, and a pipe
+ * without a writer does not let it come back. The query asks this of the sketches
+ * of a tree index that may be absent, a level sketch and the within-group sketch:
+ * one that is there and cannot be read must be refused, not passed over as if the
+ * index had been built without it.
+ */
+inline bool pathExists(const std::string& path) {
+    struct stat st;
+    return lstat(path.c_str(), &st) == 0;
+}
+
+/**
  * Validate that a file exists, printing an error and returning false if not.
  *
  * @param fPath  Path to the file.

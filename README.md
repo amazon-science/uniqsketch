@@ -742,6 +742,13 @@ tables, strain rows down by up to 61 % of their hits, and said nothing. A
 ends the query in the same way, with the system's reason: its index may be of any
 format, and what the query takes from the build is in that file too.
 
+**Line endings of the sketches.** The sketches a query reads, of a tree index and of
+a flat one, may have LF or CRLF line endings: a carriage return before the line feed
+is part of the line ending, as in `build_params.tsv`, and a sketch copied with CRLF
+line endings gives the tables of the sketch as built; the lines of its `log_` file can
+come in another order. A carriage return anywhere else in a sketch line ends the query
+with exit status 1 and a message that names the file and the line.
+
 **`--solid`** discards the first occurrence of every k-mer in the sample and queries
 only k-mers seen at least twice. A sequencing error creates a k-mer that almost
 never recurs, so this removes most error-induced k-mers before they can be matched

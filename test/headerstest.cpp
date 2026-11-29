@@ -21,6 +21,7 @@
 #include "ClusterUtil.hpp"
 #include "OptionUtil.hpp"
 #include "SketchLineUtil.hpp"
+#include "SketchIndexUtil.hpp"
 
 int main() {
     std::cerr << "START: Test headers compose in one TU... \t";
