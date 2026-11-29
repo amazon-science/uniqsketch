@@ -712,6 +712,91 @@ void testSampleWithoutKmers(QuerySketchConfig cfg) {
     std::cerr << "PASSED: Test a sample without k-mers is named\n";
 }
 
+#include <sys/wait.h>
+#include <unistd.h>
+
+// A gzip read file cut where zlib's buffer becomes full, at each 2 MB of text behind
+// the gzbuffer of the read pass, ended the pass like a complete file that is
+// shorter: zlib had not gone back to the stream, and gzerror said nothing
+// (gzErrorAtEnd). FASTA reads, which nothing else shows to be cut: 4.6 MB of them,
+// cut where the buffer is full for the first and for the second time, at the 8 bytes
+// on either side of each, and at each of the file's last 8 bytes. The pass ends the
+// process on such a file, so each one is read in a child process, forked while this
+// process has one thread (see exitStatusOf): main() runs the test before any that
+// starts an OpenMP team, and the test keeps this process on one thread itself.
+void testReadFileCutAtFullBuffer(QuerySketchConfig cfg) {
+    std::cerr << "START: Test a gzip read file cut where a read buffer fills is refused... \t";
+    const unsigned k = 150, others = 31000;
+    cfg.kmerLen = k;
+    cfg.solid = 0;
+#ifdef _OPENMP
+    const int savedThreads = omp_get_max_threads();
+    omp_set_num_threads(1);                                     // no team in this process before the children are forked
+#endif
+    const std::string signature = randDNA(k, 5);                // the index points to it
+    QueryIndex index;
+    index.numTargets = 1;
+    index.add(signature, 0, NO_SLOT);
+    index.finalize();
+    // One read that holds a k-mer, and reads of 140 bases, which the pass counts and
+    // does not hash.
+    {
+        std::string reads = ">first\n" + randDNA(k, 6) + "\n";
+        for (unsigned i = 0; i < others; i++) reads += ">r" + std::to_string(i) + "\n" + randDNA(140, 1000 + i) + "\n";
+        gzFile g = gzopen("cutreads.fa.gz", "wb1");
+        assert(g);
+        assert(gzwrite(g, reads.data(), static_cast<unsigned>(reads.size())) == static_cast<int>(reads.size()));
+        gzclose(g);
+    }
+    // How the pass over the file ends: 0 when it read every read, 1 when it ended the
+    // process with one line that names the file, anything else otherwise.
+    const auto pass = [&](const std::string& path) {
+        std::cout.flush();
+        std::fflush(nullptr);
+        const pid_t child = fork();
+        assert(child >= 0);
+        if (child == 0) {
+#ifdef _OPENMP
+            omp_set_num_threads(1);                             // the team of this process does not exist in the child
+#endif
+            if (!std::freopen("cutreads.err", "w", stderr)) _exit(99);
+            QueryTally tally(index);
+            queryReads(cfg, {path}, index, tally);
+            _exit(tally.sampleReads == others + 1 && tally.sampleHasKmer ? 0 : 98);
+        }
+        int status = 0;
+        assert(waitpid(child, &status, 0) == child);
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 1) return WIFEXITED(status) ? WEXITSTATUS(status) : 97;
+        std::ifstream in("cutreads.err", std::ios::binary);
+        const std::string said((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const std::string head = "Error: " + path + ": ", tail = " (unreadable, truncated or corrupt file?)\n";
+        return said.find(head) == 0 && said.size() > head.size() + tail.size() && said.find(tail) == said.size() - tail.size() ? 1 : 96;
+    };
+    assert(pass("cutreads.fa.gz") == 0);
+
+    size_t bytes = 0;
+    {
+        std::ifstream in("cutreads.fa.gz", std::ios::binary);
+        std::ofstream part("cutreads_part.fa.gz", std::ios::binary);
+        part << in.rdbuf();
+        bytes = static_cast<size_t>(part.tellp());
+    }
+    const bool tells = zlibTellsCutAtFullBuffer("cutreads.fa.gz");
+    const std::vector<size_t> cuts = cutsAtFullBuffers("cutreads.fa.gz", bytes, 1 << 20, 2 << 20, 2, 8);
+    assert(cuts.size() == 8 + 2 * 17);
+    for (size_t n : cuts) {                                             // from the longest to the shortest
+        assert(truncate("cutreads_part.fa.gz", static_cast<off_t>(n)) == 0);
+        const int ended = pass("cutreads_part.fa.gz");
+        assert(ended == 1 || !tells);
+    }
+
+#ifdef _OPENMP
+    omp_set_num_threads(savedThreads);
+#endif
+    for (const char* f : {"cutreads.fa.gz", "cutreads_part.fa.gz", "cutreads.err"}) std::remove(f);
+    std::cerr << "PASSED: Test a gzip read file cut where a read buffer fills is refused\n";
+}
+
 int main() {
     QuerySketchConfig cfg;
     cfg.ref = "expected_out_uniqsketch.txt";
@@ -727,6 +812,7 @@ int main() {
     std::vector<std::string> sampleFiles = {"r.fq"};
 
     testIncompleteFastq(cfg);        // first: it forks (exitStatusOf), and has to while the process has one thread
+    testReadFileCutAtFullBuffer(cfg);   // then this one, which forks as well
 
     // testQuerySampleBatch takes cfg by value: loadSketch sets kmerLen from the
     // index, and that must not leak into the second test.

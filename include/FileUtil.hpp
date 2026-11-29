@@ -15,6 +15,42 @@
 #include <vector>
 
 /**
+ * gzerror for a file that has been read until gzread returned 0: zlib's error code
+ * into *code and its message, the question asked again where zlib did not look.
+ *
+ * zlib inflates until the buffer it fills is full, and goes back to the file only
+ * for a buffer that is not. A gzip stream cut where its bytes run out as that
+ * buffer becomes full is therefore not seen to be incomplete: the next gzread
+ * finds the file at its end, returns 0, and gzerror says Z_OK, as for a complete
+ * file that is shorter. The buffer is zlib's own when the read is smaller than it
+ * (twice the gzbuffer size: every 2 MB of text behind gzbuffer(1 << 20)) and the
+ * reader's otherwise (kseq's 16 384 bytes), and the stream has such a cut point,
+ * or up to four neighbouring ones, at each multiple: 2 of the 12 910 bytes a 40 kb
+ * genome compresses to and, of the 1.4 MB of an E. coli genome, 377 read through
+ * kseq and 2 through the 2 MB buffer. With the end-of-file mark cleared one more
+ * gzread sends zlib back to the stream, which is then "unexpected end of file"
+ * (Z_BUF_ERROR) when it is cut and nothing when it is complete.
+ *
+ * zlib 1.3.2 gives that answer for a complete file as well (it begins the next
+ * gzip stream before it looks for input) and drops it at the next gzread, where
+ * zlib up to 1.3.1 and zlib-ng keep it. So the answer counts only when it is
+ * still there after one more gzread. With zlib 1.3.2 the cut at a full buffer is
+ * not recognised: nothing that library says tells it from a complete file.
+ * That look has one test only: a run of the suites with zlib 1.3.2 preloaded.
+ */
+inline const char* gzErrorAtEnd(gzFile fp, int* code) {
+    const char* said = gzerror(fp, code);
+    if (*code != Z_OK) return said;
+    char more;
+    gzclearerr(fp);
+    gzread(fp, &more, 1);
+    said = gzerror(fp, code);
+    if (*code != Z_BUF_ERROR) return said;
+    gzread(fp, &more, 1);
+    return gzerror(fp, code);
+}
+
+/**
  * Line reader over a plain or gzip-compressed file, with std::getline's
  * contract: a line is the bytes up to a '\n' (not included), the last line
  * needs no newline, an empty line is a line, and getline() is false only at
@@ -81,7 +117,7 @@ private:
         int n = gzread(fp_, buf_.data(), static_cast<unsigned>(buf_.size()));
         if (n <= 0) {
             int code = Z_OK;
-            const char* msg = gzerror(fp_, &code);
+            const char* msg = gzErrorAtEnd(fp_, &code);
             if (n < 0 || (code != Z_OK && code != Z_STREAM_END)) error_ = (msg && *msg) ? msg : "read error";
             return false;
         }

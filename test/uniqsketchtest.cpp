@@ -1913,6 +1913,74 @@ void testStatedGzipSize() {
     std::cerr << "PASSED: Test uncompressedSize takes a stated size of up to 16 times the file's bytes\n";
 }
 
+// A gzip stream cut where the buffer zlib fills becomes full reads like a whole file
+// that is shorter: the next gzread returns 0 and gzerror says nothing. gzErrorAtEnd
+// asks again, and GzLineReader asks through it. The cut points are swept: every byte
+// of a small stream behind a small buffer, and for GzLineReader, whose zlib buffer
+// holds 2 MB of text, the bytes around each 2 MB of a 4.4 MB file and its last ones.
+void testGzipCutAtFullBuffer() {
+    std::cerr << "START: Test a gzip stream cut where a read buffer fills is recognised... \t";
+    const auto sequence = [](size_t lines, unsigned seed) {
+        std::string text;
+        unsigned x = seed;
+        for (size_t i = 0; i < lines; i++) {
+            for (int j = 0; j < 70; j++) { x = x * 1103515245u + 12345u; text += "ACGT"[(x >> 16) & 3]; }
+            text += '\n';
+        }
+        return text;
+    };
+    // Every cut of a 14 kb stream behind a zlib buffer of 1 024 bytes of text, which
+    // fills thirteen times: read 256 bytes at a time it is zlib's buffer that fills,
+    // 2 048 at a time the reader's. The cut stream is handed to zlib in a pipe. From
+    // its fourth byte on it is gzip to every zlib.
+    writeGzip("gzcut.gz", sequence(200, 7));
+    const std::string bytes = slurp("gzcut.gz");
+    const bool tells = zlibTellsCutAtFullBuffer("gzcut.gz");
+    const auto firstBytes = [&bytes](size_t n) {
+        int ends[2];
+        assert(pipe(ends) == 0);
+        assert(write(ends[1], bytes.data(), n) == static_cast<ssize_t>(n));
+        close(ends[1]);
+        return gzdopen(ends[0], "rb");
+    };
+    assert(bytes.size() > 3000 && bytes.size() < 8000);                 // what a pipe holds
+    for (unsigned len : {256u, 2048u}) {
+        assert(!zlibReportsCut(firstBytes(bytes.size()), 512, len));    // the whole stream
+        for (size_t n = 4; n < bytes.size(); n++) assert(zlibReportsCut(firstBytes(n), 512, len) || !tells);
+    }
+
+    // GzLineReader on 62 000 lines, 4.4 MB: cut where zlib's buffer is full for the
+    // first and for the second time, at the 12 bytes on either side of each, and at
+    // each of the file's last 12 bytes.
+    const std::string large = sequence(62000, 11);
+    {
+        gzFile g = gzopen("gzcut_large.gz", "wb1");
+        assert(g);
+        assert(gzwrite(g, large.data(), static_cast<unsigned>(large.size())) == static_cast<int>(large.size()));
+        gzclose(g);
+    }
+    const size_t largeBytes = slurp("gzcut_large.gz").size();
+    const auto readsToEnd = [](const std::string& path, size_t lines) {
+        GzLineReader r(path);
+        size_t n = 0;
+        for (std::string l; r.getline(l);) ++n;
+        return !r.failed() && n == lines;
+    };
+    assert(readsToEnd("gzcut_large.gz", 62000));
+    const std::vector<size_t> cuts = cutsAtFullBuffers("gzcut_large.gz", largeBytes, 1 << 20, 2 << 20, 2, 12);
+    assert(cuts.size() == 12 + 2 * 25);
+    { std::ofstream o("gzcut_part.gz", std::ios::binary); o << slurp("gzcut_large.gz"); }
+    for (size_t n : cuts) {                                             // from the longest to the shortest
+        assert(truncate("gzcut_part.gz", static_cast<off_t>(n)) == 0);
+        GzLineReader r("gzcut_part.gz");
+        for (std::string l; r.getline(l);) {}
+        assert(r.failed() || !tells);
+    }
+
+    for (const char* f : {"gzcut.gz", "gzcut_part.gz", "gzcut_large.gz"}) std::remove(f);
+    std::cerr << "PASSED: Test a gzip stream cut where a read buffer fills is recognised\n";
+}
+
 int main() {
     testScanFastaHeaderLine();       // first: it forks (exitStatusOf), and has to while the process has one thread
 
@@ -1955,6 +2023,7 @@ int main() {
     testSelectionFilterOrder();
     testOptionValue();
     testStatedGzipSize();
+    testGzipCutAtFullBuffer();
 
     std::cerr << "UniqSketch: All tests PASSED!\n\n";
     return 0;
