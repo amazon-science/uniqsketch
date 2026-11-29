@@ -10,6 +10,9 @@
 #include <atomic>
 #include <thread>
 #include <vector>
+#ifdef __linux__
+#include <sched.h>
+#endif
 
 #include "BloomFilter.hpp"
 #include "BlockedBloomFilter.hpp"
@@ -64,6 +67,20 @@ void testInsertMakeChange() {
     std::cerr << "PASSED: Test insert_make_change\n";
 }
 
+// The CPUs this process may run on: on Linux those of its affinity mask, fewer than
+// the machine has under taskset, in a cpuset and in most containers; elsewhere, and
+// where the C library has no CPU_COUNT, the machine's, or one where the C++ library
+// cannot tell.
+static unsigned usableCpus() {
+    unsigned cpus = std::max(1u, std::thread::hardware_concurrency());
+#if defined(__linux__) && defined(CPU_COUNT)
+    cpu_set_t allowed;
+    if (sched_getaffinity(0, sizeof allowed, &allowed) == 0 && CPU_COUNT(&allowed) > 0)
+        cpus = static_cast<unsigned>(CPU_COUNT(&allowed));
+#endif
+    return cpus;
+}
+
 // insert_make_change must report true to exactly one caller for a given k-mer,
 // whatever the thread scheduling. uniqsketch's cascading distinct/solid filter
 // pair depends on this: a k-mer shared by two references has to be seen as
@@ -76,7 +93,22 @@ void testInsertMakeChange() {
 void testInsertMakeChangeConcurrent() {
     std::cerr << "START: Test insert_make_change concurrency... \t";
 
-    const unsigned NTHREADS = 16;
+    // One racing thread fewer than the CPUs the process may use, 16 at most and 2 at
+    // least. The threads wait for the start flag in a yield loop, which is what lets
+    // them collide inside one call, and that loop is cheap only while every racing
+    // thread and this one, which releases them, have a CPU each. Sixteen threads
+    // whatever the machine, as it was, took 8.5 to 9.0 s for the 300 trials on 4 CPUs
+    // and four took 2.4 to 2.7 s, where three take 0.04 to 0.1 s, and 1.3 to 2.5 s
+    // when another job runs on those CPUs. With three threads an insert without the
+    // lock was caught in 9 to 198 of the 300 trials of every run (in 158 or more of
+    // those that had the CPUs to themselves), with two threads on 4 CPUs in 65 to
+    // 126, with sixteen in 256 to 290; one trial is enough. Sixteen threads behind a
+    // start gate that blocks (a barrier, a condition variable, a shared mutex) took
+    // 0.2 to 2.0 s and caught it in 1 to 61 trials, so the loop stays. On 2 CPUs of
+    // its own the test does not see the race, with two threads (0 trials of 300 in
+    // each of ten runs) or with sixteen (0 to 2): the thread that releases the
+    // others holds a CPU while it does.
+    const unsigned NTHREADS = std::min(16u, std::max(2u, usableCpus() - 1));
     const unsigned NTRIALS = 300;
     // Many hash functions widen the window between setting the first and last
     // bit, which is the interval in which the unfixed implementation lets two
@@ -125,7 +157,7 @@ void testInsertMakeChangeConcurrent() {
         assert(bFilter.contains(hVec.data()) == true);
     }
 
-    std::cerr << "PASSED: Test insert_make_change concurrency\n";
+    std::cerr << "PASSED: Test insert_make_change concurrency (" << NTHREADS << " threads)\n";
 }
 
 // Test that an empty Bloom filter contains nothing
