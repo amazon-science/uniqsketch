@@ -1460,6 +1460,53 @@ def rule_checks(R, facts, ix):
     rule("V_no_level0_S08", "nothing rejoined", R["V_no_level0_S08"].rejoined() == 0)
 
 
+# ---------------------------------------------------------------- within-group lines added to the index
+# Cases G_*: copies of the index whose within-group sketch has one line more, for what the
+# load does with a within-group signature before a read is seen. The fixture's genomes
+# give the build no such line, so the index as built cannot show it.
+GROUP_DUP = "group_dup"         # the added line repeats a leaf signature of its leaf
+
+
+def leaf_rows(work, name):
+    """The leaf sketch's rows of one reference, in file order."""
+    return [r for r in tsv(os.path.join(work, "idx", "sketch_uniq.tsv")) if r[2] == name]
+
+
+def group_line_variants(work):
+    """Copies of the index with one line added to sketch_group.tsv, made anew on every run, also with --reuse."""
+    idx = os.path.join(work, "idx")
+
+    def mk(name, line):
+        top = os.path.join(work, "variants", name)
+        shutil.rmtree(top, ignore_errors=True)
+        os.makedirs(os.path.join(top, "outdir"))
+        shutil.copy(os.path.join(idx, "sketch_uniq.tsv"), top)
+        for f in QUERY_FILES:
+            shutil.copy(os.path.join(idx, "outdir", f), os.path.join(top, "outdir"))
+        with open(os.path.join(top, "outdir", "sketch_group.tsv"), "a") as fh:
+            fh.write("\t".join(line) + "\n")
+
+    # X2's middle leaf signature once more, as a within-group signature of X2. The load
+    # drops a within-group signature that repeats a leaf signature: left in, the k-mer
+    # would be two entries of the query index and every hit on it would count twice.
+    x2 = leaf_rows(work, "X2")
+    if x2:                      # none: not the fixture's index, which index_checks reports
+        mk(GROUP_DUP, x2[len(x2) // 2][:6] + ["-", "cluster_L1_X1"])
+
+
+def group_line_checks(work, R):
+    """RULE: what the added within-group lines did (cases G_*)."""
+    x2 = leaf_rows(work, "X2")
+    sig = x2[len(x2) // 2][0] if x2 else None
+
+    def hits(case):
+        return [int(r[3]) for r in tsv(R[case].log, 1) if r[0] == "X2" and r[2] == sig] if os.path.exists(R[case].log) else []
+
+    a, b = hits("G_dup_S01"), hits("S01_X2")
+    check("RULE", "G_dup_S01", "the repeated signature was hit, and the log has it once with the hits it has on the index as built",
+          len(a) == 1 and a == b and a[0] > 0, "hits %s, on the index as built %s" % (a, b))
+
+
 # ---------------------------------------------------------------- CLI: what the tools refuse, and what they still take
 CLI = "cli"                # under WORKDIR: inputs and outputs of the command lines below
 PAIR = CLI + "/pair.txt"   # two unrelated genomes of the fixture, as a list for comparesketch
@@ -1844,6 +1891,7 @@ def main():
         sized = rebuild_with_sizes(bindir, work, args.build_threads)
         used = rebuild_into_used(bindir, work, args.build_threads)
         unnamed = build_without_name(bindir, work, args.build_threads)
+    group_line_variants(work)
     tree_file_check(work, rebuilt)
     tree_file_refusal(bindir, work)
     direct_pass_compiled(bindir)
@@ -1885,6 +1933,7 @@ def main():
             check("ROWS", c["id"], c["pins"], ok, detail)
         rule_checks(R, facts, ix)
         stale_levels_rule(R)
+        group_line_checks(work, R)
         cli_checks(bindir, work, G, R, cli_reads)
 
     failed = [c for c in checks if not c[3]]

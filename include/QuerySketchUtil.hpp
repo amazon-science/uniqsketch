@@ -497,13 +497,30 @@ struct QueryIndex {
      */
     void finalize() {
         std::vector<std::pair<uint64_t, uint32_t>> keyed(entries.size());
+        // A signature is a string in a map node somewhere in the heap: its header
+        // and its bytes are two memory accesses to wait for before the bases are
+        // hashed (35 M signatures of 81 bases on 5 493 genomes, where this loop was
+        // 4.5 s of the load at 4 threads and 1.1 s at 32). The header is asked for
+        // sixteen entries ahead; the bytes, eight ahead, at the string's start and
+        // 64 bytes on, or at its end when it is shorter.
         #pragma omp parallel for schedule(static)
-        for (size_t i = 0; i < entries.size(); i++)
+        for (size_t i = 0; i < entries.size(); i++) {
+            if (i + 16 < entries.size()) __builtin_prefetch(entries[i + 16].seq, 0, 0);
+            if (i + 8 < entries.size()) {
+                const std::string& ahead = *entries[i + 8].seq;
+                __builtin_prefetch(ahead.data(), 0, 0);
+                __builtin_prefetch(ahead.data() + std::min<size_t>(64, ahead.size()), 0, 0);
+            }
             keyed[i] = {NTC64(entries[i].seq->c_str(), static_cast<unsigned>(entries[i].seq->size())),
                         static_cast<uint32_t>(i)};
+        }
         parallelSort(keyed);                     // by hash, then by add() order
 
+        // Each entry is fetched from where add() left it, one memory access that
+        // misses the cache per entry (0.5 to 0.6 s of that load in one thread): on
+        // the team.
         std::vector<QueryEntry> sorted(entries.size());
+        #pragma omp parallel for schedule(static)
         for (size_t i = 0; i < keyed.size(); i++) sorted[i] = entries[keyed[i].second];
         entries.swap(sorted);
 
