@@ -404,6 +404,9 @@ homopolymer filter, thresholds, Bloom filter layout) to `<outdir>/build_params.t
 full-resolution leaf sketch to `-o`. Query it with `querysketch --tree=DIR`
 (pointing at that output directory) together with `--ref` set to the leaf sketch;
 the query narrows candidates from the coarsest level down to individual references.
+A tree build into the directory of an earlier tree index first removes that index's
+level sketches, `sketch_group.tsv` and `node_representatives.tsv`, or stops if it may
+not (see the end of the paragraph on `--tree-file` below).
 
 **What a level's groups are.** The levels are built from the finest threshold up. A
 level joins the groups it finds, each standing in the merges by its largest genome,
@@ -453,8 +456,8 @@ another cluster's family call. The single-copy requirement is the one the leaf
 level applies too: a k-mer repeated inside the representative sits in a mobile
 element, so it is liable to turn up in an organism missing from the index and
 collect that organism's reads for the cluster. Levels whose clustering is
-identical to the next finer level are not written; the query walks whatever level
-files exist.
+identical to the next finer level are not written; the query walks the level files
+that exist for the levels above the leaves.
 
 **Which member stands for a cluster.** A cluster's signatures come from its *central*
 member, the one whose node-unique k-mers the other members carry. Before 2.0 it was
@@ -518,9 +521,15 @@ for byte, `build_params.tsv` apart (the 8-phage and 120-genome indexes: 27 and 6
 files). An index built from another tree is another index: its nodes and their
 signatures, the within-group signatures of its leaves and its family rows are not
 those of the default tree, so its query results cannot be compared with the default
-tree's row for row. Build it into an empty directory: the level sketches and the
-within-group sketch that an earlier build left and the new tree does not write stay in
-a used one, and the build's reachability pass counts them.
+tree's row for row. It can be built into the directory of an earlier index: when its
+tree is made, and before it writes anything, a tree build removes the level sketches,
+`sketch_group.tsv` and `node_representatives.tsv` it finds in `-f`, which it writes
+only for some trees and options, and names them on stderr, so that nothing of the
+earlier build is read as part of the new index. If one of them is write-protected,
+is a symbolic link or is not a regular file, or `-f` cannot be listed, it removes none
+of them, writes nothing and ends with exit status 1, naming it: a link is neither
+removed nor written through. The earlier build's candidate files stay; no query reads
+them.
 
 **Within-group signatures.** A tree build also writes `<outdir>/sketch_group.tsv`,
 a second signature set for the leaves (turn it off with `--no-group-signatures`).

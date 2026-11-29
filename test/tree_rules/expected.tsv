@@ -86,5 +86,16 @@ V_dup_line_S09	dup_line	S09_B2.fq	-	0	cluster_L1_B2:family:B1|B2	KNOWN: the seco
 V_no_level1_S02	no_level1	S02_X3.fq	-	0	cluster_L0_X3:family:SB|SL|X1|X1s|X2|X3	a level sketch missing: the level is skipped
 V_no_level0_S08	no_level0	S08_A2.fq	-	0	cluster_L1_A2:family:A1|A2	the coarsest level sketch missing: nothing is pruned above, no rejoin needed
 V_no_tree_S12	no_tree	S12_W.fq	-	1	*	no tree_index.tsv: a message and exit 1
+# A directory an earlier build used. stale_levels: the index with sketches numbered at the leaf level and beyond it, as a
+# build with five thresholds left them. rebuilt_used, rebuilt_clean: the genomes built with two thresholds and
+# --no-group-signatures into a copy of the index's directory and into an empty one (run_tree_rules.py, rebuild_into_used).
+V_stale_levels_S02	stale_levels	S02_X3.fq	-	0	=S02_X3	level sketches numbered at the leaf level and beyond it are not of the tree and are not loaded: the table of the index as built
+V_stale_levels_S22	stale_levels	S22_mix.fq	-	0	=S22_mix	the same for four strain rows and their abundances
+U_clean_S12	rebuilt_clean	S12_W.fq	-	0	cluster_L0_W:family:V|W	two thresholds and --no-group-signatures, built into an empty directory: W, which has within-group signatures only, falls back to its family
+U_used_S12	rebuilt_used	S12_W.fq	-	0	=U_clean_S12	the same build into the directory of the index as built gives the same table: the earlier within-group sketch is gone
+U_clean_S23	rebuilt_clean	S23_V_grouprescue.fq	-	0	-	no within-group signatures: no leaf is rescued on them, empty table
+U_used_S23	rebuilt_used	S23_V_grouprescue.fq	-	0	=U_clean_S23	the same in the used directory
+U_clean_S11	rebuilt_clean	S11_X1.fq	-	0	cluster_L1_X1:family:X1|X1s	two nested family calls of the two-level tree: the finer is kept
+U_used_S11	rebuilt_used	S11_X1.fq	-	0	=U_clean_S11	the same in the used directory, which held a level-2 sketch at what is now the leaf level
 T_tree_file_S02	tree_file	S02_X3.fq	-	0	=S02_X3	the index rebuilt from its own tree_index.tsv (uniqsketch --tree-file) gives the table of the index as built: a family row on carried signatures
 T_tree_file_S22	tree_file	S22_mix.fq	-	0	=S22_mix	the same for four strain rows and their abundances

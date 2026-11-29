@@ -464,6 +464,28 @@ int main(int argc, char** argv) {
 
     // Optional: build hierarchical tree index with per-level sketches
     if (!treeThresholds.empty()) {
+        // The sketches an earlier build left in this directory, which this one may
+        // not write and which would be read as part of its index
+        // (removeEarlierTreeFiles). They go when the tree is made, just before it is
+        // written, which is the first thing a tree build writes, and not before the
+        // references are sketched and clustered (36 s on 32 threads for 5 493
+        // genomes, docs/v2.0-validation.md): a build that stops there has touched
+        // nothing, and the earlier index is whole. What was removed is said before
+        // what could not be.
+        auto removeEarlier = [&cfg] {
+            std::vector<std::string> removed;
+            const std::string problem = removeEarlierTreeFiles(cfg.outdir, removed);
+            if (!removed.empty()) {
+                std::cerr << PROGRAM ": removed from the output directory (-f) " << cfg.outdir
+                          << ", where an earlier build left them:";
+                for (size_t i = 0; i < removed.size(); i++) std::cerr << (i ? ", " : " ") << removed[i];
+                std::cerr << "\n";
+            }
+            if (!problem.empty()) {
+                std::cerr << "Error: output directory (-f) " << cfg.outdir << ": " << problem << "\n";
+                exit(EXIT_FAILURE);
+            }
+        };
         std::string treeFile = cfg.outdir + "/tree_index.tsv";
         if (treeFileGiven) {
             // The grouping is the file's. Which member stands for a node is decided
@@ -471,6 +493,7 @@ int main(int argc, char** argv) {
             // says why), so from here on the build is that of a tree it clustered
             // itself, and it writes the tree to the index as that build does.
             treeFileRepresentatives(tree, cfg.kmerLen);
+            removeEarlier();
             writeTreeIndex(tree, treeFile);
             std::cerr << "Hierarchical tree read from " << treeFileArg << ": " << refFiles.size() << " leaves, "
                       << tree.size() - refFiles.size() << " internal nodes, " << treeThresholds.size()
@@ -479,7 +502,7 @@ int main(int argc, char** argv) {
         } else {
             tree = buildHierarchicalTree(refFiles, treeThresholds, cfg.kmerLen,
                                               cfg.nhash1, cfg.bits,
-                                              estimateMaxGenomeSize(refFiles), treeFile, minhashSize);
+                                              estimateMaxGenomeSize(refFiles), treeFile, minhashSize, removeEarlier);
         }
         // No two references merged at any threshold: the tree is its leaves and the
         // index will have no node level. That is what a list written with thousands
@@ -500,7 +523,7 @@ int main(int argc, char** argv) {
         // against every genome present at the level. A level that partitions the
         // leaves exactly like the next finer level (or like the leaf level itself,
         // when nothing merged there) would yield the same sketch and is skipped;
-        // the query walks whatever level files exist.
+        // the query walks the level files that exist for the levels above the leaves.
         // Each entry becomes a group: the representative first, then the node's
         // other members, so identifyGroupUniqKmers can make the representative's
         // signatures unique against every genome outside the node rather than
@@ -633,7 +656,7 @@ int main(int argc, char** argv) {
         // Per node, the choice made: <outdir>/node_representatives.tsv.
         std::ofstream repTable;
         if (samples) {
-            repTable.open(cfg.outdir + "/node_representatives.tsv");
+            repTable.open(nodeRepresentativesPath(cfg.outdir));
             repTable << "level\tnode\tleaves\ttree_genome\trepresentative\tmoved\trule\treached\tcarriage\tpool_unique\tpool_carried\tfill\n";
         }
         for (unsigned level : levelsToBuild) {

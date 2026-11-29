@@ -649,6 +649,211 @@ def failed_write_checks(bindir, work, threads):
               (rc, " | ".join(said)[:300] or "no Error line", "written" if leaf else "not written"))
 
 
+# ---------------------------------------------------------------- a directory an earlier build used
+REBUILD = ["--tree=12000,300", "--no-group-signatures"] + BUILD[1:]   # two levels for three, no within-group sketch
+REMOVED = ["sketch_level_0.tsv", "sketch_level_1.tsv", "sketch_level_2.tsv", "sketch_group.tsv", "node_representatives.tsv"]
+
+
+def rebuild_into_used(bindir, work, threads):
+    """Another index of the genomes, built into a copy of the first index's directory and into an empty one.
+
+    With two thresholds and --no-group-signatures the build writes neither a level-2
+    sketch nor a within-group sketch, and both are in the directory it is given. Also a
+    copy of the index with level sketches numbered at the leaf level and beyond it, as a
+    build with five thresholds would have left them for a uniqsketch that did not remove
+    them: the query has to pass them over. Returns the exit statuses of the two builds.
+    """
+    vdir = os.path.join(work, "variants")
+    idx = os.path.join(work, "idx")
+    for name in ("rebuilt_used", "rebuilt_clean", "stale_levels"):
+        shutil.rmtree(os.path.join(vdir, name), ignore_errors=True)
+    shutil.copytree(idx, os.path.join(vdir, "rebuilt_used"))
+    os.makedirs(os.path.join(vdir, "rebuilt_clean"))
+    rcs = {}
+    for name in ("rebuilt_used", "rebuilt_clean"):
+        out = os.path.join("variants", name)
+        rcs[name] = run([os.path.join(bindir, "uniqsketch")] + REBUILD + ["-t", str(threads), "-o", out + "/sketch_uniq.tsv",
+                         "-f", out + "/outdir", "-r", out + "/db.tsv", "@list.txt"], work, os.path.join(work, out, "build.log"))
+    out = os.path.join(vdir, "stale_levels", "outdir")
+    os.makedirs(out)
+    shutil.copy(os.path.join(idx, "sketch_uniq.tsv"), os.path.join(vdir, "stale_levels"))
+    for f in QUERY_FILES:
+        shutil.copy(os.path.join(idx, "outdir", f), out)
+    for level in (3, 4):
+        shutil.copy(os.path.join(idx, "outdir", "sketch_level_1.tsv"), os.path.join(out, "sketch_level_%d.tsv" % level))
+    return rcs
+
+
+def used_directory_check(work, rcs):
+    """INDEX: built into the directory of an earlier index, an index is the one an empty directory gives."""
+    what = "rebuilt with two thresholds and --no-group-signatures into a copy of its own directory, the index is the one " \
+           "that build gives in an empty directory, file for file; the build names the five files it removed, and what " \
+           "else the directory holds is the earlier build's candidate files and the stat files beside them"
+    used, clean = os.path.join(work, "variants", "rebuilt_used"), os.path.join(work, "variants", "rebuilt_clean")
+    if any(rcs.get(n, 0) != 0 or not os.path.exists(os.path.join(work, "variants", n, "sketch_uniq.tsv"))
+           for n in ("rebuilt_used", "rebuilt_clean")):
+        check("INDEX", "-", what, False, "uniqsketch: exit %d and %d, or no index (--reuse of a run without one); see %s" %
+              (rcs.get("rebuilt_used", 0), rcs.get("rebuilt_clean", 0), os.path.join(used, "build.log")))
+        return
+    differ, total = index_differences(clean, used)
+    # A file of the clean build that the used directory lacks or holds with other
+    # bytes, and a file of the used directory alone that is not scratch.
+    wrong = [n for n in differ if os.path.exists(os.path.join(clean, n)) or not
+             (n.endswith((".cand", ".carried")) or (os.path.basename(n) == "db_uniq_count.tsv" and n.count(os.sep) > 1))]
+    line = "uniqsketch: removed from the output directory (-f) %s, where an earlier build left them: %s\n"
+    with open(os.path.join(used, "build.log")) as fh:
+        said = (line % (os.path.join("variants", "rebuilt_used", "outdir"), ", ".join(REMOVED))) in fh.read()
+    with open(os.path.join(clean, "build.log")) as fh:
+        quiet = "removed from the output directory" not in fh.read()
+    check("INDEX", "-", what, not wrong and said and quiet,
+          "%d of %d files are not as in the empty directory or are no scratch: %s; the removed files %s; the build into "
+          "the empty directory %s" % (len(wrong), total, ", ".join(wrong[:8]), "named" if said else "not named",
+                                      "names none" if quiet else "names some"))
+
+
+def stale_levels_rule(R):
+    """RULE: beside sketches numbered at the leaf level and beyond it, the query walks the tree's levels alone."""
+    def walked(case):
+        return re.findall(r"^Tree query: level (\d+) -> ", R[case].err, re.M)
+
+    stale, built = R["V_stale_levels_S02"].settle(), R["S02_X3"].settle()
+    check("RULE", "V_stale_levels_S02", "the levels walked are 0, 1 and 2, and the carried signatures settled are those of "
+          "the index as built", walked("V_stale_levels_S02") == ["0", "1", "2"] and stale == built and bool(built),
+          "levels %s; %s" % (",".join(walked("V_stale_levels_S02")), stale))
+
+
+def earlier_index(work, name):
+    """A copy of the index under variants/, as an earlier build left it; its path."""
+    top = os.path.join(work, "variants", name)
+    shutil.rmtree(top, ignore_errors=True)
+    shutil.copytree(os.path.join(work, "idx"), top)
+    return top
+
+
+def holds(top):
+    """What a directory holds: path -> the bytes of a file and the time it was last written, where a symbolic
+    link points, None for a directory. A file written again with the bytes it had is another entry."""
+    found = {}
+    for d, dirs, names in os.walk(top):
+        for n in dirs + names:
+            path = os.path.join(d, n)
+            if os.path.islink(path):
+                found[os.path.relpath(path, top)] = ("link", os.readlink(path))
+            elif os.path.isdir(path):
+                found[os.path.relpath(path, top)] = None
+            else:
+                with open(path, "rb") as fh:
+                    found[os.path.relpath(path, top)] = (fh.read(), os.stat(path).st_mtime_ns)
+    return found
+
+
+def in_the_way_checks(bindir, work):
+    """INDEX: a tree build that cannot take out what an earlier build left removes nothing and writes nothing.
+
+    Three builds into a copy of the index's directory, each of which has to end with
+    exit status 1, say what is in the way and leave every file of the copy as it was,
+    not written again either.
+
+    A directory has the name of the within-group sketch (an empty one, which a removal
+    would take). The tree is clustered, with a sketch size above every genome so that
+    the clustering says a line of its own, and that line has to come before the
+    refusal: the directory is looked at when the tree is made, which is when the build
+    first writes, not before the references are sketched and clustered. A build that
+    stops there, as one that is interrupted while it sketches thousands of genomes,
+    has then removed nothing of the earlier index.
+
+    The five files a tree build removes are write-protected, which does not keep them
+    from being removed. The tree is read from a file, the other way to the first write,
+    and the files every tree build writes are left writable, tree_index.tsv among them:
+    a build that wrote its tree before it looked at the five would have written that
+    file again. -o is another name (a write-protected -o is refused before anything
+    else). Left out for a user whom the mode of a file does not stop.
+
+    A level sketch is a symbolic link to a file kept beside the directory. The build
+    neither takes the link away nor writes through it: the link and the file are as
+    they were. The tree is read from a file here too, so this build holds the order of
+    the refusal and the first write for every user.
+    """
+    line = "Error: output directory (-f) %s: cannot remove %s, which a tree build removes before it writes its own; " \
+           "nothing was removed\n"
+
+    def refused(name, options, leaf, in_the_way, what, after=None):
+        top = os.path.join(work, "variants", name)
+        out = os.path.join("variants", name)
+        before = holds(top)
+        log = top + ".log"
+        rc = run([os.path.join(bindir, "uniqsketch")] + options + ["-t", "1", "-o", os.path.join(out, leaf), "-f", out + "/outdir",
+                  "-r", out + "/db.tsv", "@list.txt"], work, log)
+        with open(log) as fh:
+            said = fh.read()
+        now = holds(top)
+        changed = sorted(n for n in set(before) | set(now) if before.get(n, 0) != now.get(n, 0))
+        named = (line % (out + "/outdir", in_the_way)) in said
+        quiet = "removed from the output directory" not in said
+        late = after is None or 0 <= said.find(after) < said.find("Error: output directory")
+        check("INDEX", "-", what, rc == 1 and named and quiet and not changed and late,
+              "exit %d; what is in the way %s; %s; %d file(s) or directories of the copy gone, changed, written again or "
+              "new: %s%s" %
+              (rc, "named" if named else "not named", "nothing said to be removed" if quiet else "a removal is named",
+               len(changed), ", ".join(changed[:6]),
+               "" if after is None else "; the refusal comes %s the clustering's line" % ("after" if late else "before, or without,")))
+
+    top = earlier_index(work, "in_the_way_dir")
+    os.remove(os.path.join(top, "outdir", "sketch_group.tsv"))
+    os.mkdir(os.path.join(top, "outdir", "sketch_group.tsv"))
+    refused("in_the_way_dir", BUILD + ["--minhash-size=1000000"], "sketch_uniq.tsv", "sketch_group.tsv (not a file)",
+            "a directory under the name of the within-group sketch stops a tree build into the directory of an earlier "
+            "index: exit status 1, the name and the reason, no file of the earlier index removed or written, and that "
+            "when the tree is made, after the references are clustered", after="sketched whole (--minhash-size)")
+
+    top = earlier_index(work, "in_the_way_protected")
+    protected = [os.path.join(top, "outdir", f) for f in REMOVED]
+    for f in protected:
+        os.chmod(f, 0o444)
+    try:
+        if not os.access(protected[0], os.W_OK):
+            refused("in_the_way_protected", BUILD + ["--tree-file=" + TREE_FILE_ARG], "other_leaf.tsv",
+                    ", ".join("%s (write-protected)" % f for f in REMOVED),
+                    "the five files a tree build removes, write-protected in the directory of an earlier index, stop a "
+                    "tree build into it (the tree read from a file, -o under another name): exit status 1, the five names "
+                    "and the reason, no file of the earlier index removed or written, its tree_index.tsv, which is "
+                    "writable, included")
+    finally:
+        for f in protected:
+            if os.path.exists(f):
+                os.chmod(f, 0o644)
+
+    top = earlier_index(work, "in_the_way_link")
+    os.mkdir(os.path.join(top, "elsewhere"))
+    os.rename(os.path.join(top, "outdir", "sketch_level_1.tsv"), os.path.join(top, "elsewhere", "sketch_level_1.tsv"))
+    os.symlink(os.path.join("..", "elsewhere", "sketch_level_1.tsv"), os.path.join(top, "outdir", "sketch_level_1.tsv"))
+    refused("in_the_way_link", BUILD + ["--tree-file=" + TREE_FILE_ARG], "sketch_uniq.tsv", "sketch_level_1.tsv (a symbolic link)",
+            "a symbolic link under the name of a level sketch stops a tree build into the directory of an earlier index "
+            "(the tree read from a file): exit status 1, the name and the reason, the link not removed and the file it "
+            "points at not written, no other file of the earlier index removed or written")
+
+
+def flat_build_check(bindir, work, threads):
+    """INDEX: a build without --tree removes nothing from a directory that holds a tree index."""
+    what = "a flat build into the directory of the index removes none of its files: the ten .tsv files at the top of the " \
+           "directory are there with the same bytes, and no removal is named"
+    top = earlier_index(work, "flat_in_used")
+    out = os.path.join("variants", "flat_in_used")
+    kept = sorted(f for f in os.listdir(os.path.join(top, "outdir")) if f.endswith(".tsv"))
+    before = holds(os.path.join(top, "outdir"))
+    log = top + ".log"
+    rc = run([os.path.join(bindir, "uniqsketch")] + [o for o in BUILD if not o.startswith(("--tree", "--node-carriers"))] +
+             ["-t", str(threads), "-o", out + "/flat_sketch.tsv", "-f", out + "/outdir", "-r", out + "/flat_db.tsv", "@list.txt"],
+             work, log)
+    now = holds(os.path.join(top, "outdir"))
+    with open(log) as fh:
+        quiet = "removed from the output directory" not in fh.read()
+    changed = [f for f in kept if now.get(f) != before[f]]
+    check("INDEX", "-", what, rc == 0 and len(kept) == 10 and not changed and quiet and os.path.exists(os.path.join(top, "flat_sketch.tsv")),
+          "exit %d; %d of %d .tsv files gone or changed: %s; %s" %
+          (rc, len(changed), len(kept), ", ".join(changed), "no removal named" if quiet else "a removal is named"))
+
+
 # ---------------------------------------------------------------- INDEX: what the samples rely on
 def loci(positions):
     """Number of loci: runs of signature positions less than LOCUS_GAP apart."""
@@ -914,6 +1119,7 @@ def main():
     reuse = args.reuse and os.path.exists(os.path.join(work, "reads", "EMPTY.fq"))
     rebuilt = 0                 # exit status of the rebuild from the index's own tree
     sized = {}                  # exit statuses of the builds with --minhash-size
+    used = {}                   # exit statuses of the builds into a used and into an empty directory
     if reuse:
         B, G = gen_fixture.build()
         G = dict(G, NEG=B["NEG"])
@@ -924,6 +1130,7 @@ def main():
         make_variants(work)
         rebuilt = rebuild_from_tree(bindir, work, args.build_threads)
         sized = rebuild_with_sizes(bindir, work, args.build_threads)
+        used = rebuild_into_used(bindir, work, args.build_threads)
     tree_file_check(work, rebuilt)
     tree_file_refusal(bindir, work)
     direct_pass_compiled(bindir)
@@ -931,6 +1138,9 @@ def main():
     tiny = cardinality_memory_check(bindir, work, args.build_threads)
     leaf_size_checks(bindir, work, args.build_threads, reuse, tiny)
     failed_write_checks(bindir, work, args.build_threads)
+    used_directory_check(work, used)
+    in_the_way_checks(bindir, work)
+    flat_build_check(bindir, work, args.build_threads)
     if args.index_digest:
         index_digest(work, os.path.abspath(args.index_digest))
     ix = index_checks(work)
@@ -957,6 +1167,7 @@ def main():
                 detail = "got %s; expected %s" % (", ".join(sorted(r.kinds())) or "no rows", ", ".join(sorted(want)) or "no rows")
             check("ROWS", c["id"], c["pins"], ok, detail)
         rule_checks(R, facts, ix)
+        stale_levels_rule(R)
 
     failed = [c for c in checks if not c[3]]
     for stage, case, what, ok, detail in checks:
