@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "SequenceUtil.hpp"
+#include "FileUtil.hpp"
 #include "BloomFilter.hpp"
 #include "ntHashIterator.hpp"
 #include "kseq_gz.h"
@@ -169,7 +170,9 @@ inline std::vector<std::string> clusterReferencesExact(
         }
         ++clusterId;
     }
-    clusterOut.close();
+    // clusters.tsv is the only record of which references a representative stands
+    // for: one that could not be written ends the build (closeWritten).
+    closeWritten(clusterOut, clusterFile);
 
     std::cerr << "Clustering complete: " << n << " references -> "
               << representatives.size() << " clusters\n";
@@ -567,7 +570,7 @@ inline std::vector<std::string> clusterReferencesMinHash(
                        << "\t" << kmerCount[m] << "\n";
         ++clusterId;
     }
-    clusterOut.close();
+    closeWritten(clusterOut, clusterFile);       // as in clusterReferencesExact
 
     std::cerr << "Clustering complete: " << n << " references -> "
               << representatives.size() << " clusters\n";

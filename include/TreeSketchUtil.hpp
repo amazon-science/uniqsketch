@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "SequenceUtil.hpp"
+#include "FileUtil.hpp"
 #include "BloomFilter.hpp"
 #include "ntHashIterator.hpp"
 #include "ClusterUtil.hpp"
@@ -35,7 +36,19 @@ struct TreeNode {
     bool isLeaf;                            // true if this is an individual reference
 };
 
-/** Write the tree to tree_index.tsv (one row per node; loadTree reads it back). */
+/**
+ * Write the tree to tree_index.tsv (one row per node; loadTree reads it back).
+ *
+ * A tree that cannot be written ends the build (closeWritten). So do the other
+ * files a tree build writes whatever its tree: build_params.tsv, leaves.tsv, the
+ * table of representatives, ancestor_signatures.tsv and reachability.tsv. None of
+ * them was looked at when it was closed, and the build went on to exit status 0
+ * with an earlier build's file, or none, in its place. The query reads the tree
+ * first: with a write-protected tree_index.tsv in the directory of the
+ * three-level index of test/tree_rules, a rebuild with two thresholds left the
+ * earlier tree over its own sketches, and 2 of 6 samples queried there gave
+ * another table than on the same build into an empty directory.
+ */
 inline void writeTreeIndex(const std::vector<TreeNode>& tree, const std::string& treeFile) {
     std::ofstream treeOut(treeFile);
     treeOut << "node_id\tname\tlevel\tparent_id\tis_leaf\tchildren\tfile_path\n";
@@ -48,6 +61,7 @@ inline void writeTreeIndex(const std::vector<TreeNode>& tree, const std::string&
         }
         treeOut << "\t" << node.filePath << "\n";
     }
+    closeWritten(treeOut, treeFile);
 }
 
 /**
@@ -563,6 +577,10 @@ inline void writeTreeBuildParams(const std::string& path, const TreeBuildParams&
         << "group_signatures\t" << (p.groupSignatures ? 1 : 0) << "\n"
         << "tree\t" << p.thresholds << "\n"
         << "bloom_filter\t" << p.bloomFilter << "\n";
+    // The query takes its reporting defaults from this file, and those of an index
+    // without one when it is not there: a file that could not be written ends the
+    // build (closeWritten), where it left an earlier build's or none.
+    closeWritten(out, path);
 }
 
 /**
@@ -571,11 +589,13 @@ inline void writeTreeBuildParams(const std::string& path, const TreeBuildParams&
  * writeTreeBuildParams wrote. The build calls this only for a size that is not the
  * default (--minhash-size), so the file of a default build is the one it always
  * was. The line has no reader: loadTreeBuildParams passes over a key it does not
- * know, so it changes nothing for querysketch, this one or an earlier one.
+ * know, so it changes nothing for querysketch, this one or an earlier one. A
+ * line that cannot be added ends the build, as the file's other lines do.
  */
 inline void recordMinhashSize(const std::string& buildParamsPath, unsigned sketchSize) {
     std::ofstream out(buildParamsPath, std::ios::app);
     out << "minhash_size\t" << sketchSize << "\n";
+    closeWritten(out, buildParamsPath);
 }
 
 /**
@@ -636,6 +656,10 @@ inline void writeTreeLeaves(const std::string& path, const std::vector<std::stri
     out << "ref_id\tname\tfile_path\n";
     for (size_t i = 0; i < refFiles.size(); i++)
         out << i << "\t" << getBaseId(refFiles[i]) << "\t" << refFiles[i] << "\n";
+    // Without this file, or with an earlier build's, the query names the leaves
+    // that have no signature of their own wrongly or not at all: a file that
+    // could not be written ends the build (closeWritten).
+    closeWritten(out, path);
 }
 
 /** refId -> leaf name, or an empty vector when the file is absent. */

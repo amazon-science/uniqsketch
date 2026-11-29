@@ -755,6 +755,13 @@ inline void reportReachability(const UniqSketchConfig& cfg, const std::vector<Tr
         reach << g << "\t" << name << "\t" << leafSigs[g] << "\t" << groupSigs[g] << "\t"
               << ancestors << "\t" << status << "\n";
     }
+    // Both tables are the build's last files, and the summary below names one of
+    // them. The query takes from ancestor_signatures.tsv how much of a node each
+    // member carries, and where the table could not be written it took an earlier
+    // build's, left in its place. Either ends the build if it is not whole
+    // (closeWritten), before the summary is given.
+    closeWritten(anc, ancestorSignaturesPath(cfg.outdir));
+    closeWritten(reach, reachabilityPath(cfg.outdir));
     std::cerr << "Reachability: " << own << " references have leaf signatures, " << group
               << " only within-group signatures, " << family
               << " only a family row (an ancestor's signatures carried), " << none
