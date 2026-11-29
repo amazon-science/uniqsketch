@@ -400,12 +400,13 @@ static const unsigned NO_SLOT = UINT32_MAX;
  * addresses, which must outlive the index. On a 120-genome tree index that is
  * 1.8 M signatures of 81 bases; one copy instead of four is ~170 MB.
  *
- * Layout: the entries sorted by hash, and an open-addressing table from hash to
- * the run of entries carrying it. A probe touches one 16-byte slot, and for the
- * miss that almost every k-mer position is, that is the whole cost. The
- * std::unordered_map of vectors this replaced touched a bucket, a node and a
- * vector's storage, and took 1.7 M allocations and three seconds to build for
- * that index; this builds in a sort.
+ * Layout: the entries sorted by hash, their hashes in an array of their own in
+ * the same order, and a directory from a hash's top bits to the run of entries
+ * that share them (QueryIndex::dir). A position that passes the prefilter reads
+ * two neighbouring cells of the directory and the hashes between them, and an
+ * entry only when its hash is the position's. The std::unordered_map of vectors
+ * this replaced touched a bucket, a node and a vector's storage, and took 1.7 M
+ * allocations and three seconds to build for that index; this builds in a sort.
  */
 /**
  * std::sort of distinct (hash, position) keys, in parallel: the keys are first
@@ -457,18 +458,27 @@ inline void parallelSort(std::vector<std::pair<uint64_t, uint32_t>>& v) {
 }
 
 struct QueryIndex {
-    struct Slot {
-        uint64_t hash;
-        uint32_t first;         // index of the first entry with this hash
-        uint32_t count;         // number of entries with this hash; 0 marks an empty slot
-    };
     std::vector<QueryEntry> entries;    // sorted by hash after finalize()
-    std::vector<Slot> slots;            // size is a power of two, at most half full
-    uint64_t mask = 0;
+    // The entries' hashes, in the entries' order, and a directory over them by the
+    // hash's top bits: dir[b] is the first entry whose hash has top bits b or more,
+    // so the entries of a hash lie between dir[b] and dir[b + 1]. The buckets are a
+    // power of two, as many as the entries or up to twice that, so a bucket holds
+    // one entry on average or fewer. The open-addressing table this replaced had
+    // two to four 16-byte slots for every entry, 2^27 of them on 5 493 genomes
+    // (2.1 GB for 35 M entries), where a hash takes 8 bytes and a bucket 4: the
+    // peak memory of a query on that index fell by 1.45 to 1.47 GiB. The table was
+    // filled in the order of the sorted hashes, each at the slot of its low bits,
+    // one cache miss per entry on one thread (1.2 s there); the directory is filled
+    // in one sweep of the sorted hashes. Only the positions that pass the prefilter
+    // come here.
+    std::vector<uint64_t> hashes;
+    std::vector<uint32_t> dir;          // one more cell than buckets: the last is entries.size()
+    unsigned dirShift = 63;             // a hash's bucket is hash >> dirShift
     // One-hash Bloom filter over the keys, indexed by the hash's high bits (the
-    // table uses the low ones). At 16+ bits per key it answers ~94% of the
-    // misses from a table small enough to stay in cache (4 MB for a 120-genome
-    // tree index), so the common case never touches the 64 MB slot table.
+    // directory takes the same bits, at least four fewer). At 16+ bits per key it
+    // answers ~94% of the misses from a table small enough to stay in cache (4 MB
+    // for a 120-genome tree index), so the common case touches neither the
+    // directory nor the hashes.
     std::vector<uint64_t> prefilter;
     unsigned prefilterShift = 64;
     unsigned numTargets = 0;
@@ -481,7 +491,7 @@ struct QueryIndex {
     void add(const QueryEntry& e) { entries.push_back(e); }
 
     /**
-     * Sort the entries and build the table. Call once, after the last add().
+     * Sort the entries and build the directory. Call once, after the last add().
      * Entries with equal hashes keep their add() order, so a duplicate line in
      * a sketch resolves the way the string-keyed maps resolved it.
      */
@@ -497,17 +507,17 @@ struct QueryIndex {
         for (size_t i = 0; i < keyed.size(); i++) sorted[i] = entries[keyed[i].second];
         entries.swap(sorted);
 
-        size_t n = 1;
-        while (n < 2 * entries.size() + 1) n <<= 1;
-        slots.assign(n, Slot{0, 0, 0});
-        mask = n - 1;
-        for (size_t i = 0; i < keyed.size();) {
-            size_t j = i + 1;
-            while (j < keyed.size() && keyed[j].first == keyed[i].first) ++j;
-            size_t s = keyed[i].first & mask;
-            while (slots[s].count) s = (s + 1) & mask;
-            slots[s] = Slot{keyed[i].first, static_cast<uint32_t>(i), static_cast<uint32_t>(j - i)};
-            i = j;
+        hashes.resize(entries.size());
+        #pragma omp parallel for schedule(static)
+        for (size_t i = 0; i < keyed.size(); i++) hashes[i] = keyed[i].first;
+        unsigned dirBits = 1;
+        while (dirBits < 32 && (size_t(1) << dirBits) < entries.size()) ++dirBits;
+        dirShift = 64 - dirBits;
+        const size_t buckets = size_t(1) << dirBits;
+        dir.assign(buckets + 1, static_cast<uint32_t>(entries.size()));
+        for (size_t b = 0, i = 0; b < buckets; b++) {
+            while (i < hashes.size() && (hashes[i] >> dirShift) < b) ++i;
+            dir[b] = static_cast<uint32_t>(i);
         }
 
         unsigned bits = 12;                                   // at least 4096 bits
@@ -533,18 +543,19 @@ struct QueryIndex {
 
     /**
      * The entries whose signature hashes to `h`: a pointer to the first and their
-     * number, or nullptr. Linear probing; the table is at most half full.
+     * number, or nullptr. The hashes of h's bucket are compared one after another;
+     * equal hashes are neighbours, so the run of h lies inside the bucket.
      */
     const QueryEntry* find(uint64_t h, uint32_t& count) const {
         uint64_t b = h >> prefilterShift;
         if (!(prefilter[b >> 6] & (uint64_t(1) << (b & 63)))) return nullptr;
-        size_t s = h & mask;
-        while (slots[s].count) {
-            if (slots[s].hash == h) {
-                count = slots[s].count;
-                return &entries[slots[s].first];
-            }
-            s = (s + 1) & mask;
+        const size_t bk = h >> dirShift;
+        for (uint32_t i = dir[bk], e = dir[bk + 1]; i < e; i++) {
+            if (hashes[i] != h) continue;
+            uint32_t j = i + 1;
+            while (j < e && hashes[j] == h) ++j;
+            count = j - i;
+            return &entries[i];
         }
         return nullptr;
     }
