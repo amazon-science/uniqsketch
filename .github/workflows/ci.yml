@@ -101,7 +101,7 @@ jobs:
   sanitizers:
     # AddressSanitizer and UndefinedBehaviorSanitizer over the seven suites and the
     # tree rule-stack test, which runs the real uniqsketch and querysketch through
-    # five index builds and 71 queries, and the three tools through the command
+    # 18 index builds and 153 queries, and the three tools through the command
     # lines they have to refuse (test/tree_rules). The first such run found a
     # use-after-free on every --tree build that renames a node, a test reading
     # past its strings, and an integer conversion of NaN on an empty --solid

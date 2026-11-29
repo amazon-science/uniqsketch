@@ -86,8 +86,8 @@ e2etest: test/e2etest.cpp
 	$(CXX) $(TESTFLAGS) $(INCLUDEPATH) $(OWNFLAGS) $(CPPFLAGS) $(OPENMP) $(STD) -o test/$@ $^ $(LDFLAGS) $(LIBPATH)
 
 # Rule-stack test of the tree query, through the binaries: runTreeQuery lives in
-# src/querysketch.cpp, where no in-process suite can call it. Generates 16
-# synthetic genomes and their reads, builds a tree index and checks 71 queries
+# src/querysketch.cpp, where no in-process suite can call it. Generates 17
+# synthetic genomes and their reads, builds a tree index and checks 153 queries
 # against test/tree_rules/expected.tsv (a few seconds; needs python3). Its last
 # stage runs command lines of all three tools that main() has to refuse.
 # The tools are file targets here, so they are rebuilt only when a source is
