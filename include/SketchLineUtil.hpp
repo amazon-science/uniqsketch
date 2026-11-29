@@ -24,13 +24,13 @@
  * genomes that hold the k-mer, separated by commas, or `-` for none, and node the node
  * within which a within-group signature is unique.
  *
- * The query's loader (SketchIndexUtil.hpp) takes its fields from splitSketchLine, and
- * so do the two readers of NodeCarrierUtil.hpp, of a level's carriers and of the
- * signature positions; each used to state the split by hand. The build's own passes
- * over the sketches it has just written (GroupSketchUtil.hpp: the leaf signatures the
- * within-group selection leaves out, the selected lines, the counts and the level
- * signatures of the reachability report, the copy with the carriers column) still
- * split by hand, at tabs or through a stream.
+ * The query's loader (SketchIndexUtil.hpp) takes its fields from splitSketchLine; the
+ * loaders it replaced each stated the split by hand, as did two readers that no tool
+ * called, of a level's carriers and of the signature positions, which are gone. The
+ * build's own passes over the sketches it has just written (GroupSketchUtil.hpp: the
+ * leaf signatures the within-group selection leaves out, the selected lines, the
+ * counts and the level signatures of the reachability report, the copy with the
+ * carriers column) still split by hand, at tabs or through a stream.
  */
 enum SketchColumn : size_t {
     SKETCH_SEQ = 0,

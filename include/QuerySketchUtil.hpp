@@ -26,7 +26,6 @@
 #include "BloomFilter.hpp"
 #include "ntHashIterator.hpp"
 #include "FileUtil.hpp"
-#include "SketchLineUtil.hpp"
 
 #include "kseq_gz.h"
 
@@ -34,9 +33,8 @@
  * Settings for one query run. Passed explicitly; see UniqSketchConfig for why
  * these are no longer file-scope globals.
  *
- * kmerLen is not a user option: loadSketch sets it from the signature length in
- * the index, which is why loadSketch takes the config by non-const reference and
- * every other function takes it by const reference.
+ * kmerLen is not a user option: the query sets it from the signature length in
+ * the index (SketchLevel::kmerLen), before it loads the index and reads the sample.
  */
 struct QuerySketchConfig {
     // Inputs and outputs
@@ -46,7 +44,7 @@ struct QuerySketchConfig {
     std::string ref;                                    // uniqsketch index (leaf sketch in tree mode)
 
     // Core parameters
-    unsigned kmerLen = 0;                               // k-mer length, read from the index by loadSketch
+    unsigned kmerLen = 0;                               // k-mer length, read from the index
     unsigned threads = 1;                               // number of threads
 
     // Read Bloom filters (sized per sample by ntCard)
@@ -88,192 +86,9 @@ struct QuerySketchConfig {
     unsigned locusGap = 500;                            // bases between signatures of different loci
 };
 
-using SketchHash = std::unordered_map<std::string, unsigned>;
-
-/**
- * One byte range of a sketch file, parsed into maps of its own (loadSketch).
- */
-struct SketchPart {
-    unsigned refNum = 0, kmerLen = 0;
-    bool init = true;
-    SketchHash hash;
-    std::vector<SketchHash> sig;
-    std::vector<std::string> ref;
-    std::unordered_map<std::string, std::vector<unsigned>> carriers;
-    std::vector<std::vector<std::pair<uint64_t, uint32_t>>> pos;   // per ref: (contig hash, position), if asked for
-    std::string badLine;                 // the first line that did not parse, if any
-    bool bad = false;
-};
-
 /** Per reference, the (contig hash, position) of each of its signatures (countSignatureLoci). */
 using SignaturePositions = std::vector<std::vector<std::pair<uint64_t, uint32_t>>>;
 
-/**
- * Parse the lines of a sketch file that start in [begin, end) into `part`.
- * Fields: seq, refId, refName, numRef, contig, pos, and in a level sketch of an
- * index with node carriers a seventh, the carriers (NodeCarrierUtil.hpp), read when
- * `withCarriers`. Split by splitSketchLine (SketchLineUtil.hpp): an istringstream
- * per line cost 1.2 us, which on a 120-genome tree index (1.5 M signatures over
- * five files) was 1.8 s of the query.
- */
-inline void parseSketchRange(const std::string& fPath, uint64_t begin, uint64_t end, bool withCarriers,
-                             bool withPositions, SketchPart& part) {
-    const std::hash<std::string> hs;
-    std::ifstream in(fPath, std::ios::binary);
-    uint64_t pos = begin;
-    if (begin > 0) {
-        // A line that starts before the range belongs to the range before.
-        in.seekg(static_cast<std::streamoff>(begin - 1));
-        if (in.get() != '\n') {
-            std::string skip;
-            std::getline(in, skip);
-            pos += skip.size() + 1;
-        }
-    }
-    const size_t want = withCarriers ? SKETCH_CARRIERS + 1 : SKETCH_POS + 1;
-    SketchField field[SKETCH_COLUMNS];
-    std::string line;
-    while (pos < end && std::getline(in, line)) {
-        pos += line.size() + 1;
-        // The fields point into the line, whose terminator ends the last of them
-        // for strtoul.
-        const size_t n = splitSketchLine(line.c_str(), line.c_str() + line.size(), want, field);
-        auto number = [&](size_t f, unsigned& out) {
-            char* e = nullptr;
-            unsigned long v = std::strtoul(field[f].begin, &e, 10);
-            if (e != field[f].end) return false;
-            out = static_cast<unsigned>(v);
-            return true;
-        };
-        unsigned refId = 0, refNum = 0, p = 0;
-        if (n <= SKETCH_POS || !number(SKETCH_REF_ID, refId) || !number(SKETCH_NUM_REF, refNum) || !number(SKETCH_POS, p)) {
-            part.badLine = line;
-            part.bad = true;
-            return;
-        }
-        std::string uniqSeq(field[SKETCH_SEQ].begin, field[SKETCH_SEQ].end);
-        if (part.init) {
-            part.kmerLen = static_cast<unsigned>(uniqSeq.length());
-            part.refNum = refNum;
-            part.sig.resize(refNum);
-            part.ref.resize(refNum);
-            part.init = false;
-        }
-        if (refId >= part.sig.size()) { part.sig.resize(refId + 1); part.ref.resize(refId + 1); }
-        part.ref[refId].assign(field[SKETCH_REF_NAME].begin, field[SKETCH_REF_NAME].end);
-        if (withPositions) {
-            if (part.pos.size() < part.sig.size()) part.pos.resize(part.sig.size());
-            part.pos[refId].push_back({hs(std::string(field[SKETCH_CONTIG].begin, field[SKETCH_CONTIG].end)), p});
-        }
-        if (withCarriers && n > SKETCH_CARRIERS && *field[SKETCH_CARRIERS].begin != '-') {
-            std::vector<unsigned> c;
-            const char* q = field[SKETCH_CARRIERS].begin;
-            const char* e = field[SKETCH_CARRIERS].end;
-            while (q < e) {
-                char* r = nullptr;
-                unsigned long v = std::strtoul(q, &r, 10);
-                if (r == q) break;
-                c.push_back(static_cast<unsigned>(v));
-                q = (r < e && *r == ',') ? r + 1 : r;
-            }
-            if (!c.empty()) part.carriers.emplace(uniqSeq, std::move(c));
-        }
-        part.sig[refId].emplace(uniqSeq, 0);
-        part.hash.emplace(std::move(uniqSeq), refId);
-    }
-}
-
-/**
- * Load the uniqsketch index into a hash table.
- *
- * The file is parsed in byte ranges side by side, each into maps of its own, and
- * the parts are joined in file order by moving their nodes, so a k-mer with two
- * lines resolves to the first, as one pass had it, and a reference's name is its
- * last line's. Filling the maps is what the load costs (two string keys per line;
- * the 1.7 GB level-3 sketch of the 5 493-genome index, 8 M lines, took 12 s in one
- * thread), and the join moves nodes without copying the strings.
- *
- * @param fPath  Path to the uniqsketch file.
- * @param sketchHash  Hash table for the uniqsketch.
- * @param sketchRef  Vector mapping refId to refName.
- * @param refSigCount  Per-reference signature count map.
- * @param carriers  If given, filled with the carriers of each signature that has
- *                  them (the seventh column of a level sketch), keyed by signature.
- * @param threads  Byte ranges parsed side by side (1: one pass).
- * @param positions  If given, filled per reference with each signature's contig
- *                   hash and position (for countSignatureLoci, which otherwise
- *                   reads the file again).
- * @param minChunk  Smallest byte range worth a thread of its own (tests lower it).
- */
-void loadSketch(QuerySketchConfig& cfg, const std::string& fPath, SketchHash& sketchHash,
-                std::vector<std::string>& sketchRef,
-                std::vector<SketchHash>& refSigCount,
-                std::unordered_map<std::string, std::vector<unsigned>>* carriers = nullptr,
-                unsigned threads = 1, SignaturePositions* positions = nullptr,
-                uint64_t minChunk = 32u << 20) {
-    std::ifstream probe(fPath, std::ios::binary | std::ios::ate);
-    const uint64_t size = probe ? static_cast<uint64_t>(probe.tellg()) : 0;
-    probe.close();
-    if (size == 0) return;
-    const unsigned chunks = static_cast<unsigned>(std::max<uint64_t>(1, std::min<uint64_t>(std::max(threads, 1u), size / minChunk + 1)));
-    std::vector<SketchPart> parts(chunks);
-    #pragma omp parallel for schedule(dynamic) num_threads(static_cast<int>(chunks))
-    for (unsigned c = 0; c < chunks; c++)
-        parseSketchRange(fPath, size * c / chunks, size * (c + 1) / chunks, carriers != nullptr, positions != nullptr, parts[c]);
-    for (const SketchPart& part : parts) {
-        if (!part.bad) continue;
-        std::cerr << "Error in parsing uniqsketch entry:\n" << part.badLine << "\n";
-        exit(EXIT_FAILURE);
-    }
-    // The join: the first part's maps are taken whole, the others' nodes moved in
-    // (a key already present stays behind and is dropped). A sketch is written one
-    // reference after another, so a reference's map is in one part, or two at a
-    // range boundary, and the per-reference joins are swaps; the seq -> ref map
-    // spans the parts and is sized once before the nodes come, so they are not
-    // rehashed again as it grows.
-    auto join = [](auto& dst, auto& src, size_t total) {
-        if (src.empty()) { src = {}; return; }
-        if (dst.empty()) dst.swap(src);
-        else { if (total) dst.reserve(total); dst.merge(src); }
-        src = {};
-    };
-    size_t totalSigs = 0, totalCarriers = 0;
-    for (const SketchPart& part : parts) { totalSigs += part.hash.size(); totalCarriers += part.carriers.size(); }
-    bool first = true;
-    for (SketchPart& part : parts) {
-        if (part.init) continue;             // no line started in this range
-        if (first) { cfg.kmerLen = part.kmerLen; first = false; }
-        if (sketchRef.size() < part.ref.size()) {
-            sketchRef.resize(part.ref.size());
-            refSigCount.resize(part.ref.size());
-            if (positions) positions->resize(part.ref.size());
-        }
-        for (size_t r = 0; r < part.ref.size(); r++) {
-            if (!part.ref[r].empty()) sketchRef[r] = std::move(part.ref[r]);
-            join(refSigCount[r], part.sig[r], 0);
-            if (positions && r < part.pos.size() && !part.pos[r].empty()) {
-                auto& dst = (*positions)[r];
-                if (dst.empty()) dst.swap(part.pos[r]);
-                else dst.insert(dst.end(), part.pos[r].begin(), part.pos[r].end());
-                part.pos[r] = {};
-            }
-        }
-        join(sketchHash, part.hash, totalSigs);
-        if (carriers) join(*carriers, part.carriers, totalCarriers);
-    }
-}
-
-/**
- * Query an input read file against the uniqsketch index.
- *
- * @param in  Path to the input read file.
- * @param sketchHash  Hash table for the uniqsketch.
- * @param dbFilter  Bloom filter for tracking distinct k-mers.
- * @param sbFilter  Bloom filter for tracking solid k-mers.
- * @param sketchCount  Per-reference unique k-mer hit counts.
- * @param refSigCount  Per-reference per-signature counts.
- * @param refRead  Per-reference distinct read id sets.
- */
 /**
  * Does the k-mer at `kp` equal the canonical signature `sig`, in either
  * orientation? Compares in place -- no substring or reverse-complement
@@ -980,21 +795,6 @@ struct FamilyCall {
 };
 
 /**
- * Count how many of a reference's signatures were observed at least once.
- *
- * @param sigCount  Signature -> hit count map for one reference (all signatures
- *                  present, unobserved ones at zero).
- * @return Number of entries with a non-zero count.
- */
-inline size_t countSigsHit(const SketchHash& sigCount) {
-    size_t n = 0;
-    for (const auto& [sig, c] : sigCount) {
-        if (c) ++n;
-    }
-    return n;
-}
-
-/**
  * Signature hits per signature: the quantity abundance is computed from.
  *
  * A reference's total hit count grows with the number of signatures it carries
@@ -1123,33 +923,6 @@ inline FamilyBreadth familyBreadthRatio(const FamilyCall& f) {
     }
     if (fewest == 0) fewest = f.sigsTotal;
     return {breadthRatio(f.count, f.sigsHit, fewest), fewest};
-}
-
-/**
- * Write the per-signature hit log (`log_<out>`): one row per signature that was
- * seen at least once, with the number of distinct reads supporting its reference.
- * Shared by the flat and tree writers so both produce the same evidence trail.
- */
-inline void writeSignatureLog(const QuerySketchConfig& cfg,
-                              const std::vector<std::string>& sketchRef,
-                              const std::vector<SketchHash>& refSigCount,
-                              const std::vector<std::unordered_set<std::string>>& refRead) {
-    std::ofstream logSig(prefixBasename(cfg.out, "log_"));
-    logSig << "ref\ttotal_reads\tsignature\tcount\n";
-    for (unsigned i = 0; i < refSigCount.size(); i++) {
-        // A signature with a count has a read behind it (queryReads leaves the read
-        // of every hit it counts with the hit's target), so a reference without
-        // reads has no line, and its map is not walked: 7.6 M signatures over the
-        // 5 493 leaves of that index, of which 0 to 9 have reads in a mixture of its
-        // validation sweep.
-        if (i < refRead.size() && refRead[i].empty()) continue;
-        for (const auto& [sig, count] : refSigCount[i]) {
-            if (count) {
-                logSig << sketchRef[i] << "\t" << refRead[i].size()
-                       << "\t" << sig << "\t" << count << "\n";
-            }
-        }
-    }
 }
 
 /**

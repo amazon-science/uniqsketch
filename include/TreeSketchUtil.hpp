@@ -761,7 +761,7 @@ inline std::string indexFormatDefect(const std::string& buildParamsPath) {
 
 /**
  * Does the sketch given as --ref number the leaves of this tree? `leafRef` is
- * refId -> name as loadSketch read it (empty for a leaf without signatures),
+ * refId -> name as the query's index has it (empty for a leaf without signatures),
  * `recorded` the names in leaves.tsv (empty for an index older than that file).
  * Returns an empty string, or what does not fit.
  *

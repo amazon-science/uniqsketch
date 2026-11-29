@@ -88,37 +88,6 @@
 #include "UniqSketchUtil.hpp"
 #include "TreeSketchUtil.hpp"
 #include "FileUtil.hpp"
-#include "SketchLineUtil.hpp"
-
-/**
- * Carriers recorded in a level sketch: seq -> leaf ids of the genomes outside the node
- * that contain it, for the lines whose seventh column is not `-`. Empty for a sketch
- * without the column (an index built with node carriers off, or before them).
- */
-inline std::unordered_map<std::string, std::vector<unsigned>> loadLevelCarriers(const std::string& path) {
-    std::unordered_map<std::string, std::vector<unsigned>> out;
-    std::ifstream in(path);
-    std::string line;
-    SketchField field[SKETCH_COLUMNS];
-    while (std::getline(in, line)) {
-        // The fields point into the line, whose terminator ends the last of them
-        // for strtoul.
-        if (splitSketchLine(line.c_str(), line.c_str() + line.size(), SKETCH_CARRIERS + 1, field) <= SKETCH_CARRIERS ||
-            *field[SKETCH_CARRIERS].begin == '-') continue;
-        std::vector<unsigned> c;
-        const char* s = field[SKETCH_CARRIERS].begin;
-        const char* end = field[SKETCH_CARRIERS].end;
-        while (s < end) {
-            char* q = nullptr;
-            unsigned long v = std::strtoul(s, &q, 10);
-            if (q == s) break;
-            c.push_back(static_cast<unsigned>(v));
-            s = (q < end && *q == ',') ? q + 1 : q;
-        }
-        if (!c.empty()) out.emplace(std::string(field[SKETCH_SEQ].begin, field[SKETCH_SEQ].end), std::move(c));
-    }
-    return out;
-}
 
 /** Default carrier cap for an index of n leaves: 50, or a tenth of the leaves if smaller. */
 inline unsigned defaultNodeCarriers(size_t leaves) {
@@ -126,50 +95,23 @@ inline unsigned defaultNodeCarriers(size_t leaves) {
 }
 
 /**
- * Signature loci per leaf: the positions of a leaf's own signatures (leaf sketch, and
- * within-group signatures given as (refId, contig, pos)) clustered on each contig,
- * a new locus where the gap exceeds `gap` bases. The query uses this to ask how many
- * distinct reads a genome's own signatures would collect were it present at a given
- * coverage: a genome one to three substitutions from its relatives has its few
- * signatures packed into two or three sites (on the 5 493-genome E. coli index one
+ * Signature loci per leaf: the positions of a leaf's own signatures clustered on
+ * each contig, a new locus where the gap exceeds `gap` bases. The query uses this to
+ * ask how many distinct reads a genome's own signatures would collect were it present
+ * at a given coverage: a genome one to three substitutions from its relatives has its
+ * few signatures packed into two or three sites (on the 5 493-genome E. coli index one
  * such strain's 146 signatures took 15 494 hits from 304 reads at 99 % abundance),
  * and the number of signatures says nothing about how often they are seen; the
- * number of loci does. The leaf sketch is read once more for the positions, which
- * loadSketch does not keep (split by splitSketchLine, as there; 22 M lines at
- * 5 493 genomes).
- */
-inline std::vector<unsigned> countSignatureLoci(std::vector<std::vector<std::pair<uint64_t, uint32_t>>> pos,
-                                                size_t nLeaves,
-                                                const std::vector<std::tuple<unsigned, std::string, unsigned>>& extra,
-                                                unsigned gap);
-inline std::vector<unsigned> countSignatureLoci(const std::string& leafSketch, size_t nLeaves,
-                                                const std::vector<std::tuple<unsigned, std::string, unsigned>>& extra,
-                                                unsigned gap) {
-    std::vector<std::vector<std::pair<uint64_t, uint32_t>>> pos(nLeaves);   // (contig hash, position)
-    const std::hash<std::string> hs;
-    std::ifstream in(leafSketch);
-    std::string line;
-    SketchField field[SKETCH_COLUMNS];
-    while (std::getline(in, line)) {
-        // The fields point into the line, whose terminator ends the last of them
-        // for strtoul.
-        if (splitSketchLine(line.c_str(), line.c_str() + line.size(), SKETCH_POS + 1, field) <= SKETCH_POS) continue;
-        const unsigned long refId = std::strtoul(field[SKETCH_REF_ID].begin, nullptr, 10);
-        if (refId >= nLeaves) continue;
-        pos[refId].push_back({hs(std::string(field[SKETCH_CONTIG].begin, field[SKETCH_CONTIG].end)),
-                              static_cast<uint32_t>(std::strtoul(field[SKETCH_POS].begin, nullptr, 10))});
-    }
-    return countSignatureLoci(std::move(pos), nLeaves, extra, gap);
-}
-
-/**
- * countSignatureLoci on positions already in hand: per leaf the (contig hash,
- * position) of its leaf signatures, as loadSketch collects them when asked
- * (SignaturePositions), so the leaf sketch is not read a second time (1.5 GB and
- * 2.5 s of every query on the 5 493-genome index). The result is the same: the
- * positions are sorted before the loci are counted. The tree query adds the
- * within-group signatures to `pos` itself, by std::hash of the contig name as
- * here, and gives no `extra`.
+ * number of loci does.
+ *
+ * @param pos  per leaf the (contig hash, position) of its signatures, by std::hash
+ *             of the contig name, in any order: the query's index keeps them so for
+ *             the leaf sketch and the within-group signatures
+ *             (SketchIndex::signaturePositions). The leaf sketch was read a second
+ *             time for them, 1.5 GB and 2.5 s of every query on the 5 493-genome
+ *             index.
+ * @param extra  further signatures as (leaf, contig, position); one of a leaf
+ *               beyond nLeaves is passed over. The tree query gives none.
  */
 inline std::vector<unsigned> countSignatureLoci(std::vector<std::vector<std::pair<uint64_t, uint32_t>>> pos,
                                                 size_t nLeaves,
