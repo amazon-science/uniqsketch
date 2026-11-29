@@ -897,6 +897,32 @@ void testKmerHashLoop() {
               << sequences << " sequences, " << kmers << " k-mers)\n";
 }
 
+// scanFasta folds the lower-case letters and nothing else: every other byte value
+// a sequence line can hold reaches the scanners as it is in the file, the bytes
+// next to the letters ('`' and '{') and those above 127, negative where char is
+// signed, among them. The fold is one unsigned comparison and no branch; written
+// as a mask of the case bit, or with its bound one off, it moves some of those
+// bytes or leaves a z, and still passes the soft-masked ACGT of
+// testScanFastaLineEndings.
+void testScanFastaCaseFold() {
+    std::cerr << "START: Test scanFasta folds a to z and no other byte... \t";
+    std::string line, expect;                               // every byte value but the line feed
+    for (int b = 0; b < 256; b++) {
+        if (b == '\n') continue;
+        line.push_back(static_cast<char>(b));
+        expect.push_back(static_cast<char>(b >= 'a' && b <= 'z' ? b - 'a' + 'A' : b));
+    }
+    { std::ofstream o("scan_bytes.fa", std::ios::binary); o << ">every byte\n" << line << "\n" << line << "\n"; }
+    size_t contigs = 0;
+    scanFasta("scan_bytes.fa", [&](const std::string& header, std::string& seq, size_t trueLen) {
+        assert(header == "every_byte" && seq == expect + expect && trueLen == 2 * expect.size());
+        ++contigs;
+    });
+    assert(contigs == 1);
+    std::remove("scan_bytes.fa");
+    std::cerr << "PASSED: Test scanFasta folds a to z and no other byte\n";
+}
+
 // isTwoSafe against a brute-force definition on a small universe: a candidate
 // is 2-safe iff none of its Hamming-1 neighbours is in the universe. The
 // filter is sized so that false positives cannot occur at this scale.
@@ -1083,6 +1109,7 @@ int main() {
     testGroupScanIdentical();
     testKmerLookAhead();
     testKmerHashLoop();
+    testScanFastaCaseFold();
     testGzLineReader();
     testOutputProbes();
     testScanFastaLineEndings();
