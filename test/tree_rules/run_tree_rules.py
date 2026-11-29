@@ -57,6 +57,7 @@ What the cases do not pin (each survived a one-edit mutant of querysketch):
 Exit status: 0 when every check passes, 1 otherwise.
 """
 import argparse
+import gzip
 import hashlib
 import os
 import re
@@ -1426,6 +1427,7 @@ REFUSED_VALUES = [
     ("comparesketch", ["-d", "-1"], "is negative"),
     ("comparesketch", ["-d", "513"], "is too large (at most 512)"),
     ("comparesketch", ["-g", "-1"], "is negative"),
+    ("comparesketch", ["-g", "0"], "=-g must be at least 1"),
     ("comparesketch", ["-g", "18446744073709551616"], "is too large (at most 18446744073709551615)"),
     ("comparesketch", ["-g", "1152921504606846945"],                 # 16 times that is 511 bits short of 2^64
      "=-g 1152921504606846945 at 16 bits per element is more bits than a filter can have"),
@@ -1447,6 +1449,32 @@ def cli_inputs(work, G):
     os.makedirs(os.path.join(work, CLI))
     with open(os.path.join(work, PAIR), "w") as fh:
         fh.write("genomes/D.fa\ngenomes/U.fa\n")
+    # References comparesketch cannot use, each in a list of its own with genome U (cli/<name>.txt): genome D as a
+    # gzip stream cut to half its bytes, three files that begin as bzip2, xz and zip files do, D without its header
+    # line and with four lines of sequence before it, a sequence one base short of k, and an empty file. And two
+    # it can: D as a whole gzip file, and D behind comment lines and a blank one (in a directory of its own, the
+    # file's name being the genome's in the table).
+    with open(os.path.join(work, "genomes", "D.fa"), "rb") as fh:
+        fasta = fh.read()
+    lines = fasta.split(b"\n")
+    whole = gzip.compress(fasta)
+    commented = b";genome D behind a comment line of an old FASTA file\n# and one with a > in it\n\n" + fasta
+    os.makedirs(os.path.join(work, CLI, "comment"))
+    for name, data in (("D.fa.gz", whole), ("cut.fa.gz", whole[:len(whole) // 2]), ("bzip2.fa.bz2", b"BZh91AY&SY" + fasta[:200]),
+                       ("xz.fa.xz", b"\xfd7zXZ\x00" + fasta[:200]), ("zip.fa.zip", b"PK\x03\x04" + fasta[:200]),
+                       ("nohdr.fa", b"\n".join(lines[1:])), ("late.fa", b"\n".join(lines[1:5]) + b"\n" + fasta),
+                       ("short.fa", b">short\n" + G["D"][:KMER - 1].encode() + b"\n"), ("empty.fa", b""),
+                       ("comment/D.fa", commented)):
+        with open(os.path.join(work, CLI, name), "wb") as fh:
+            fh.write(data)
+        with open(os.path.join(work, CLI, re.split(r"[./]", name)[0] + ".txt"), "w") as fh:
+            fh.write("%s/%s\ngenomes/U.fa\n" % (CLI, name))
+    # Lists of three: two unusable files in one list, a cut file behind two genomes, and an unusable file before another.
+    for name, files in (("two", ("%s/cut.fa.gz" % CLI, "%s/short.fa" % CLI, "genomes/U.fa")),
+                        ("last", ("genomes/U.fa", "genomes/D.fa", "%s/cut.fa.gz" % CLI)),
+                        ("first", ("%s/short.fa" % CLI, "%s/nohdr.fa" % CLI, "genomes/U.fa"))):
+        with open(os.path.join(work, CLI, name + ".txt"), "w") as fh:
+            fh.write("".join(f + "\n" for f in files))
     # Samples without a k-mer of the index's length: reads of genome X2 one base short of k, reads of N, and a
     # file that is not reads (EMPTY.fq is the fourth).
     short = [G["X2"][i:i + KMER - 1] for i in range(0, 4000, 40)]
@@ -1588,6 +1616,93 @@ def cli_tree_twice(bindir, work):
               "exit %d; the message %s; written: %s" % (rc, "given" if want in said else "not given", ", ".join(left) or "nothing"))
 
 
+# A reference comparesketch cannot use: the list (cli_inputs), the file named after "Error: ", and the reason
+# ({base}: the first base of genome D). The three compression formats are told by the file's first bytes, before
+# anything is read or written.
+UNUSABLE_REFERENCES = [
+    ("cut", "cut.fa.gz", " (truncated or corrupt file?)"),
+    ("bzip2", "bzip2.fa.bz2", " is bzip2-compressed; references must be plain or gzip-compressed"),
+    ("xz", "xz.fa.xz", " is xz-compressed; references must be plain or gzip-compressed"),
+    ("zip", "zip.fa.zip", " is zip-compressed; references must be plain or gzip-compressed"),
+    ("nohdr", "nohdr.fa", ": text before the first header line: line 1 starts with '{base}', not '>'"),
+    ("late", "late.fa", ": text before the first header line: line 1 starts with '{base}', not '>'"),
+    ("short", "short.fa", ": no k-mer of length %d (1 sequence(s), the longest of %d bases)" % (KMER, KMER - 1)),
+    ("empty", "empty.fa", ": no k-mer of length %d (no sequence)" % KMER),
+]
+
+
+def cli_compare_inputs(bindir, work, G):
+    """CLI: comparesketch names a reference it cannot use and writes no row; before, each of them got rows, exit status 0."""
+    def compare(name, list1, list2, options=()):
+        rc, said, _ = cli_run(bindir, work, name, "comparesketch", ["-t", "2", "-k%d" % KMER, "-o", "@OUT@/sim.tsv"] +
+                              list(options) + ["%s/%s.txt" % (CLI, list1), "%s/%s.txt" % (CLI, list2)])
+        return rc, said, cli_file(work, name, "sim.tsv")
+
+    reasons = {lst: (file, reason.format(base=G["D"][0])) for lst, file, reason in UNUSABLE_REFERENCES}
+
+    def named(said, *lists):
+        """The "Error: " lines are those of these files and no other, in this order, each with its reason."""
+        errors = [l for l in said.splitlines() if l.startswith("Error: ")]
+        return len(errors) == len(lists) and all(l.startswith("Error: %s/%s" % (CLI, reasons[lst][0])) and reasons[lst][1] in l
+                                                 for l, lst in zip(errors, lists))
+
+    def left(table):
+        return "none or empty" if not table else "%d bytes" % len(table)
+
+    plain = cli_file(work, "taken_comparesketch", "sim.tsv")
+    for what, lst in (("a gzip reference", "D"), ("comment lines before a reference's header line", "comment")):
+        for side, lists in (("LIST2", ("pair", lst)), ("LIST1", (lst, "pair"))):
+            rc, said, table = compare("%s_%s" % (lst, side), *lists)
+            check("CLI", "-", "comparesketch with %s in %s: the table of the plain file" % (what, side),
+                  rc == 0 and plain and table == plain,
+                  "exit %d; the table %s" % (rc, "is the same" if table == plain else "differs or is missing"))
+    for lst, (file, reason) in ((u[0], reasons[u[0]]) for u in UNUSABLE_REFERENCES):
+        early = "compressed" in reason                  # refused before the table is opened: no file at all
+        for side, lists in (("LIST2", ("pair", lst)), ("LIST1", (lst, "pair"))):
+            rc, said, table = compare("%s_%s" % (lst, side), *lists)
+            check("CLI", "-", "comparesketch with %s in %s is an error: exit status 1, \"Error: %s/%s%s\" and no other, %s" %
+                  (file, side, CLI, file, reason, "nothing written" if early else "no row written"),
+                  rc == 1 and named(said, lst) and (table is None if early else not table),
+                  "exit %d; the file %s; table: %s" % (rc, "named" if named(said, lst) else "not named alone and with the reason",
+                                                      "none" if table is None else "%d bytes" % len(table)))
+    rc, said, table = compare("two_LIST2", "pair", "two")
+    both = named(said, "cut", "short")
+    check("CLI", "-", "comparesketch with two unusable references in LIST2 names both, in list order: exit status 1, "
+          "no row written", rc == 1 and both and not table,
+          "exit %d; %s; table: %s" % (rc, "both named" if both else "not both named", left(table)))
+    rc, said, table = compare("cut_last_LIST1", "last", "pair", ["-t", "1"])
+    check("CLI", "-", "comparesketch -t 1 with cut.fa.gz as the last of three LIST1 genomes: exit status 1, the file named, "
+          "and the rows of the two genomes before it are not left behind", rc == 1 and named(said, "cut") and not table,
+          "exit %d; table: %s" % (rc, left(table)))
+    rc, said, table = compare("first_LIST1", "first", "pair", ["-t", "1"])
+    check("CLI", "-", "comparesketch -t 1 with short.fa and nohdr.fa as the first two of three LIST1 genomes: exit status 1, "
+          "short.fa named and nohdr.fa, whose turn does not come, not read", rc == 1 and named(said, "short") and not table,
+          "exit %d; %s; table: %s" % (rc, "; ".join(l for l in said.splitlines() if l.startswith("Error: ")), left(table)))
+    rc, said, table = compare("cut_LIST1_m0", "cut", "pair", ["-m", "0"])
+    check("CLI", "-", "comparesketch -m 0 (one LIST2 genome a batch) with cut.fa.gz in LIST1: exit status 1, the file named, "
+          "no row written", rc == 1 and named(said, "cut") and not table, "exit %d; table: %s" % (rc, left(table)))
+    rc, said, table = compare("cut_last_LIST2_m0", "pair", "last", ["-m", "0"])
+    check("CLI", "-", "comparesketch -m 0 with cut.fa.gz as the last of three LIST2 genomes, met after the two batches before "
+          "it were compared: exit status 1, the file named, no row written", rc == 1 and named(said, "cut") and not table,
+          "exit %d; table: %s" % (rc, left(table)))
+    # The table into a pipe, which cannot be emptied: the rows of the genomes before the file stay, as they were
+    # written, and the file gets none.
+    try:
+        piped = subprocess.run([os.path.join(bindir, "comparesketch"), "-t", "1", "-k%d" % KMER, "-o", "/dev/stdout",
+                                "%s/last.txt" % CLI, PAIR], cwd=work, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
+        rc, rows, said = piped.returncode, piped.stdout.decode(errors="replace").splitlines(), piped.stderr.decode(errors="replace")
+    except subprocess.TimeoutExpired:
+        rc, rows, said = -1, [], ""
+    want = ["ref1\tref2\tuniq_ref1\tall_ref1\tsimilarity"]
+    for ref2 in "UD":
+        for ref1 in "DU":
+            n = len(G[ref1]) - KMER + 1
+            want.append("%s\t%s\t%d\t%d\t%d" % (ref1, ref2, 0 if ref1 == ref2 else n, n, ref1 == ref2))
+    check("CLI", "-", "comparesketch -t 1 -o /dev/stdout, a pipe, with cut.fa.gz as the last of three LIST1 genomes: exit "
+          "status 1, the file named, the rows of the two genomes before it and no row of cut.fa.gz",
+          rc == 1 and named(said, "cut") and rows == want, "exit %d; %d lines on stdout for %d" % (rc, len(rows), len(want)))
+
+
 def cli_checks(bindir, work, G, R, reads):
     """The checks of this block: the K_ cases among the queries, then every command line, in WORKDIR/cli."""
     cli_samples_without_kmers(R, reads)
@@ -1597,6 +1712,7 @@ def cli_checks(bindir, work, G, R, reads):
     cli_option_values(bindir, work, G)
     cli_flat_build_values(bindir, work)
     cli_tree_twice(bindir, work)
+    cli_compare_inputs(bindir, work, G)
 
 
 def main():

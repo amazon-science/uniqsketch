@@ -37,6 +37,20 @@
  * still there after one more gzread. With zlib 1.3.2 the cut at a full buffer is
  * not recognised: nothing that library says tells it from a complete file.
  * That look has one test only: a run of the suites with zlib 1.3.2 preloaded.
+ *
+ * The first answer is taken as zlib gives it, and with zlib 1.3.2 it is wrong
+ * both ways. That library has dropped the error of a cut by the read after the
+ * one that met it, so a file cut short is read as complete unless that read
+ * handed over no text: 12 706 of the 12 755 lengths the gzip of 40 000 bytes of
+ * FASTA can be cut to, where zlib 1.2.7 and 1.3.1 leave none. And it gives the
+ * error unasked, on the read that returns 0, for a complete file whose bytes end
+ * where zlib's input buffer is full and whose text ends where the buffer zlib
+ * fills is (24 576 bytes of gzip with 65 536 of text through kseq; 2 MiB with
+ * 4 MiB behind gzbuffer(1 << 20)): every reader that asks here refuses that file
+ * as cut, comparesketch among them since it asks. Counting this answer, too,
+ * only when it outlasts one more gzread takes that file, and with it the 49
+ * cuts that are still refused. What tells the two apart is the stream's own
+ * end (inflate, or the trailer), which no gz function hands out.
  */
 inline const char* gzErrorAtEnd(gzFile fp, int* code) {
     const char* said = gzerror(fp, code);

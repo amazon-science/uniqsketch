@@ -2,8 +2,10 @@
 #define COMPARESKETCHUTIL_HPP_
 
 #include <algorithm>
+#include <cctype>
 #include <climits>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <iomanip>
 #include <limits>
@@ -65,6 +67,12 @@ double fprBits(double fpr, unsigned nhash) {
  */
 std::string unusableOptions(const CompareSketchConfig& cfg) {
     if (cfg.kmerLen < 1 || cfg.bits < 1 || cfg.nhash < 1) return "-k, -b and -d must be at least 1";
+    // -g 0 asks for a filter of no element, so of no bit, as -b 0 does, and gave the
+    // table of the smallest filter with exit status 0: two unrelated genomes of 40
+    // and 31 kb at similarity 0.14 and 0.22, where the default size gives 0 (the
+    // standard filter: exit status 136). It is refused beside --auto and
+    // --auto-gsize too, which would have replaced it, as -b 0 is beside --fpr.
+    if (cfg.dbfSize < 1) return "-g must be at least 1";
     // The bits per element are -b, or what --fpr asks for (fprBits). A rate that asks
     // for more than the field holds (3.4e-28 or less with three hash functions) was
     // converted all the same: --fpr 1e-60 gave "0 bits/element", from an infinite
@@ -225,6 +233,113 @@ void sortHashes(std::vector<uint64_t>& hashes, std::vector<uint64_t>& scratch) {
 }
 
 /**
+ * A reference as the comparison reads it, kseq over zlib, with what the two leave
+ * unsaid. kseq passes over whatever stands before the first header line, and ends
+ * a file like a complete one when zlib could not read it to its end; zlib hands
+ * over what a gzip stream cut short still held and says so only when asked. The
+ * comparison asked neither, so with exit status 0:
+ *   - a gzip reference cut to half its bytes was a shorter genome (19 030 k-mer
+ *     positions of a 40 kb genome's 39 920, at similarity 1 to the whole one);
+ *   - a file without a header line was a genome without k-mers, and one with
+ *     sequence before its first header lost that sequence;
+ *   - a genome without a k-mer of length k (shorter than k, empty, only N) got
+ *     rows of zeros: similarity 0 to every genome, itself included.
+ * uniqsketch stops on the first (scanFasta) and warns of the last.
+ */
+struct ReferenceFile {
+    std::string path;
+    gzFile fp;
+    kseq_t* ks;
+    int first = -1;             // the first character that is no white space, byte order mark or comment; -1: none
+    size_t firstLine = 1;       // the line it stands in
+    int64_t last = 0;           // what kseq_read returned last
+    size_t records = 0;         // sequences read
+    size_t longest = 0;         // bases of the longest of them
+
+    explicit ReferenceFile(const std::string& fPath) : path(fPath), fp(gzopen(fPath.c_str(), "r")) {
+        // What the file starts with is asked of zlib before kseq skips to the first
+        // '>' or '@' wherever it stands. What holds no sequence is passed over, as
+        // kseq passes over it and as these files were compared before: white space,
+        // a UTF-8 byte order mark, and comment lines, which begin with ';' (the
+        // comment line of the original FASTA format) or with '#'. A comment is
+        // passed over to the end of its line, a '>' or '@' in it included. The
+        // character of a header line is handed back for kseq to find.
+        if (fp) {
+            first = gzgetc(fp);
+            for (;;) {
+                if (first == ';' || first == '#') {
+                    while (first != -1 && first != '\n') first = gzgetc(fp);
+                } else if (first == 0xEF) {
+                    if (gzgetc(fp) != 0xBB || gzgetc(fp) != 0xBF) break;
+                    first = gzgetc(fp);
+                } else if (first != -1 && std::isspace(first)) {
+                    if (first == '\n') ++firstLine;
+                    first = gzgetc(fp);
+                } else {
+                    break;
+                }
+            }
+            if (first == '>' || first == '@') gzungetc(first, fp);
+        }
+        ks = kseq_init(fp);
+    }
+    ~ReferenceFile() {
+        kseq_destroy(ks);
+        if (fp) gzclose(fp);
+    }
+    ReferenceFile(const ReferenceFile&) = delete;
+    ReferenceFile& operator=(const ReferenceFile&) = delete;
+
+    /** The next sequence into ks->seq; false at the end of the file and where reading stopped. */
+    bool next() {
+        last = kseq_read(ks);
+        if (last < 0) return false;
+        ++records;
+        longest = std::max(longest, static_cast<size_t>(ks->seq.l));
+        return true;
+    }
+
+    /**
+     * Once next() has returned false: an empty string, or why the file cannot be
+     * compared, the file named.
+     *
+     * @param anyKmer  A sequence of the file held a k-mer of length kmerLen.
+     */
+    std::string defect(bool anyKmer, unsigned kmerLen) const {
+        if (!fp) return path + ": cannot be opened";
+        // kseq_read ends on -1 at the end of the file, -2 on a FASTQ record without
+        // (all of) its quality line, -3 on a read error; zlib ends a gzip stream cut
+        // short like a complete one and keeps the error for gzerror, which has to be
+        // asked twice for a stream cut where kseq's buffer was full (gzErrorAtEnd).
+        int zcode = Z_OK;
+        const char* zmsg = gzErrorAtEnd(fp, &zcode);
+        const bool zfailed = zcode != Z_OK && zcode != Z_STREAM_END;
+        if (last != -1 || zfailed) {
+            std::string what = zfailed && zmsg && *zmsg ? std::string(zmsg) :
+                               last == -2 ? std::string("incomplete or malformed FASTQ record") : std::string("read error");
+            if (what.find(path) != 0) what = path + ": " + what;       // zlib's message names the file itself
+            return what + " (truncated or corrupt file?)";
+        }
+        // Text that kseq would pass over on its way to the first '>' or '@': sequence
+        // that lost its header line, or a file that is not FASTA. Its first character
+        // is shown, by its value when it cannot be seen.
+        if (first != -1 && first != '>' && first != '@') {
+            char shown[8];
+            if (first > 0x20 && first < 0x7F) std::snprintf(shown, sizeof shown, "'%c'", first);
+            else std::snprintf(shown, sizeof shown, "0x%02X", static_cast<unsigned>(first) & 0xFFu);
+            return path + ": text before the first header line: line " + std::to_string(firstLine) + " starts with " +
+                   shown + ", not '>' (sequence without its header line, or not a FASTA file?)";
+        }
+        if (anyKmer) return std::string();
+        std::string what = path + ": no k-mer of length " + std::to_string(kmerLen);
+        if (records == 0) return what + " (no sequence)";
+        what += " (" + std::to_string(records) + " sequence(s), the longest of " + std::to_string(longest) + " bases";
+        if (longest >= kmerLen) what += ", none with " + std::to_string(kmerLen) + " bases A, C, G or T in a row";
+        return what + ")";
+    }
+};
+
+/**
  * The leading hash of every k-mer position of a reference, in file order: hVal[0]
  * of ntHashIterator, the canonical ntHash, one value per position, so a k-mer that
  * occurs m times in the reference is m values. This is what the comparison caches
@@ -234,24 +349,24 @@ void sortHashes(std::vector<uint64_t>& hashes, std::vector<uint64_t>& scratch) {
  *
  * @param fPath  Path to a reference file (plain or gzipped).
  * @param kmerLen  K-mer length.
+ * @param defect  Gets why the file cannot be compared (ReferenceFile::defect), or an
+ *                empty string. What is returned of such a file is not its genome.
  * @return Leading hash values, one per k-mer position.
  */
-std::vector<uint64_t> loadLeadingHashes(const std::string& fPath, unsigned kmerLen) {
+std::vector<uint64_t> loadLeadingHashes(const std::string& fPath, unsigned kmerLen, std::string& defect) {
     std::vector<uint64_t> hashes;
     // The file's bytes, an upper bound of its k-mer positions. Grown by doubling
     // instead, the vector of a 5 Mb genome took 0.18 s to fill where it takes
     // 0.06 s, with eight threads loading at once (0.08 and 0.05 s with one).
     hashes.reserve(uncompressedSize(fPath));
-    gzFile fp = gzopen(fPath.c_str(), "r");
-    kseq_t* ks = kseq_init(fp);
-    while (kseq_read(ks) >= 0) {
-        std::string seq(ks->seq.s, ks->seq.l);
+    ReferenceFile ref(fPath);
+    while (ref.next()) {
+        std::string seq(ref.ks->seq.s, ref.ks->seq.l);
         for (ntHashIterator itr(seq, 1, kmerLen); itr != itr.end(); ++itr) {
             hashes.push_back((*itr)[0]);
         }
     }
-    kseq_destroy(ks);
-    gzclose(fp);
+    defect = ref.defect(!hashes.empty(), kmerLen);
     return hashes;
 }
 
@@ -262,18 +377,21 @@ std::vector<uint64_t> loadLeadingHashes(const std::string& fPath, unsigned kmerL
  *
  * @param fPath  Path to a reference file (plain or gzipped).
  * @param dbFilter  Bloom filter to populate; its hash number and k-mer size are used.
+ * @param defect  Gets why the file cannot be compared (ReferenceFile::defect), or an
+ *                empty string. The filter then holds what was read of such a file.
  */
-void insertReference(const std::string& fPath, BloomFilter& dbFilter) {
-    gzFile fp = gzopen(fPath.c_str(), "r");
-    kseq_t* ks = kseq_init(fp);
-    while (kseq_read(ks) >= 0) {
-        std::string seq(ks->seq.s, ks->seq.l);
-        for (ntHashIterator itr(seq, dbFilter.getHashNum(), dbFilter.getKmerSize()); itr != itr.end(); ++itr) {
+void insertReference(const std::string& fPath, BloomFilter& dbFilter, std::string& defect) {
+    ReferenceFile ref(fPath);
+    bool anyKmer = false;
+    while (ref.next()) {
+        std::string seq(ref.ks->seq.s, ref.ks->seq.l);
+        ntHashIterator itr(seq, dbFilter.getHashNum(), dbFilter.getKmerSize());
+        anyKmer = anyKmer || itr != itr.end();
+        for (; itr != itr.end(); ++itr) {
             dbFilter.insert_exclusive(*itr);
         }
     }
-    kseq_destroy(ks);
-    gzclose(fp);
+    defect = ref.defect(anyKmer, dbFilter.getKmerSize());
 }
 
 /**
@@ -413,6 +531,31 @@ void identifyDifference(const CompareSketchConfig& cfg, const std::vector<std::s
     std::vector<char> complete(refSet1.size(), 0);
     size_t nextRow = 0;     // the first refSet1 genome whose rows are not written
 
+    // A reference that cannot be compared (ReferenceFile::defect) ends the run with
+    // exit status 1 once the loop that read it is over: every such file the loop met
+    // is named, in list order. A file is met when it is read: a refSet2 genome when
+    // its batch is loaded, with several batches after the batches before it were
+    // compared, and a refSet1 genome when its turn comes. The table is left without
+    // a row when it is a regular file, so that what is found beside the error is not
+    // a table cut short: with one batch the rows of the refSet1 genomes before the
+    // file are written by then. They stay where the table is a pipe (-o /dev/stdout),
+    // which cannot be emptied; no row of the file itself is written.
+    auto stopOnDefects = [&](const std::vector<std::string>& defects) {
+        bool any = false;
+        for (const std::string& defect : defects) {
+            if (defect.empty()) continue;
+            std::cerr << "Error: " << defect << "\n";
+            any = true;
+        }
+        if (!any) return;
+        simOut.close();
+        // truncate() empties a regular file and fails on anything else, which stays as
+        // it is. The path is not opened again: a named pipe would wait for a reader.
+        const bool emptied = truncate(cfg.outfile.c_str(), 0) == 0;
+        (void)emptied;
+        exit(EXIT_FAILURE);
+    };
+
     // Process refSet2 in batches that fit the budget; stream refSet1 within each.
     for (size_t bStart = 0; bStart < refSet2.size(); bStart += batchSize) {
         size_t bEnd = std::min(bStart + batchSize, refSet2.size());
@@ -420,16 +563,23 @@ void identifyDifference(const CompareSketchConfig& cfg, const std::vector<std::s
         const bool lastBatch = bEnd == refSet2.size();
 
         std::vector<std::vector<uint64_t>> batchHashes(bCount);
+        std::vector<std::string> defects2(bCount);           // per genome of the batch: why it cannot be compared
         #pragma omp parallel
         {
             std::vector<uint64_t> scratch;                   // the sort's second array, one per thread
             #pragma omp for schedule(dynamic)
             for (size_t b = 0; b < bCount; b++) {
-                batchHashes[b] = loadLeadingHashes(refSet2[bStart + b], cfg.kmerLen);
+                batchHashes[b] = loadLeadingHashes(refSet2[bStart + b], cfg.kmerLen, defects2[b]);
                 if (sorted) sortHashes(batchHashes[b], scratch);
             }
         }
+        stopOnDefects(defects2);
         for (size_t b = 0; b < bCount; b++) countAll[bStart + b] = batchHashes[b].size();
+
+        // Per refSet1 genome: why it cannot be compared. Once one cannot, the genomes
+        // not yet started are passed over; the ones being read are finished.
+        std::vector<std::string> defects1(refSet1.size());
+        bool unusable = false;
 
         #pragma omp parallel
         {
@@ -439,8 +589,17 @@ void identifyDifference(const CompareSketchConfig& cfg, const std::vector<std::s
 
             #pragma omp for schedule(dynamic)
             for (unsigned i = 0; i < refSet1.size(); i++) {
+                bool stop;
+                #pragma omp atomic read
+                stop = unusable;
+                if (stop) continue;
                 std::memset(filterPtr, 0, filterBytes);
-                insertReference(refSet1[i], dbFilter);
+                insertReference(refSet1[i], dbFilter, defects1[i]);
+                if (!defects1[i].empty()) {
+                    #pragma omp atomic write
+                    unusable = true;
+                    continue;
+                }
 
                 // One thread at a time has genome i, in every batch.
                 std::vector<size_t>& unique = countUnique[i];
@@ -468,6 +627,7 @@ void identifyDifference(const CompareSketchConfig& cfg, const std::vector<std::s
                 }
             }
         }
+        stopOnDefects(defects1);
     }
     simOut.close();
     if (!simOut) {

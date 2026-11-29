@@ -177,6 +177,21 @@ int main(int argc, char** argv) {
 
     if (!validateFiles(refSet1, "reference file (list 1)")) exit(EXIT_FAILURE);
     if (!validateFiles(refSet2, "reference file (list 2)")) exit(EXIT_FAILURE);
+    // zlib reads plain text and gzip and passes anything else through as it is: a
+    // bzip2, xz or zip reference was read as a text without a header line and got
+    // rows of zeros, with exit status 0. Refused as uniqsketch refuses them.
+    {
+        bool bad = false;
+        for (const std::vector<std::string>* refSet : {&refSet1, &refSet2}) {
+            for (const std::string& f : *refSet) {
+                if (const char* format = unsupportedCompression(f)) {
+                    std::cerr << "Error: " << f << " is " << format << "-compressed; references must be plain or gzip-compressed\n";
+                    bad = true;
+                }
+            }
+        }
+        if (bad) exit(EXIT_FAILURE);
+    }
     // Written as the comparison runs, and opened without a check before.
     if (!canWriteFile(cfg.outfile)) {
         std::cerr << "Error: cannot write the output file (-o): " << cfg.outfile << "\n";
