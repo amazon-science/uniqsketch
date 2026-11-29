@@ -236,7 +236,8 @@ static size_t checkCountAbsent(unsigned bits, size_t elements, unsigned nhash, u
     std::vector<std::vector<uint64_t>> all(cmpRefs.size()), leading(cmpRefs.size());
     for (size_t r = 0; r < cmpRefs.size(); r++) {
         all[r] = loadKmerHashes(cmpRefs[r], nhash, k);
-        leading[r] = loadLeadingHashes(cmpRefs[r], k);
+        std::string defect;         // `e` holds no k-mer: no reference for a comparison, an empty set of hashes here
+        leading[r] = loadLeadingHashes(cmpRefs[r], k, defect);
         // The leading hashes are hVal[0] of every position, in file order.
         std::vector<uint64_t> first;
         for (size_t x = 0; x < all[r].size(); x += nhash) first.push_back(all[r][x]);
@@ -357,17 +358,18 @@ static std::vector<std::string> runIdentifyDifference(const CompareSketchConfig&
 // numbers of every pair, and the table, at the default sizing, with thin filters
 // (false positives in most rows) and with other numbers of hash functions and
 // other k. A budget of 0 takes refSet2 one genome a batch; the table is the same
-// file. refSet2 names a reference twice and one that holds no k-mer. With one
-// refSet1 genome identifyDifference leaves the leading hashes in file order, with
-// four and with nine it sorts them (the blocked filter); the settings take the
-// three in turn.
+// file. refSet2 names two references twice. With one refSet1 genome
+// identifyDifference leaves the leading hashes in file order, with four and with
+// nine it sorts them (the blocked filter); the settings take the three in turn.
+// The reference that holds no k-mer was in both sets and gave rows of zeros: it
+// ends a comparison now (testReferenceDefects).
 void testComparisonPath() {
     std::cerr << "START: Test the comparison gives the numbers of loadBloomFilter and checkBloomFilter... \t";
-    const std::vector<std::string> four = {cmpRefs[0], cmpRefs[1], cmpRefs[2], cmpRefs[4]};
-    const std::vector<std::string> nine = {cmpRefs[0], cmpRefs[1], cmpRefs[2], cmpRefs[4], cmpRefs[3],
-                                           cmpRefs[3], cmpRefs[2], cmpRefs[4], cmpRefs[3]};
+    const std::vector<std::string> four = {cmpRefs[0], cmpRefs[1], cmpRefs[2], cmpRefs[3]};
+    const std::vector<std::string> nine = {cmpRefs[0], cmpRefs[1], cmpRefs[2], cmpRefs[1], cmpRefs[3],
+                                           cmpRefs[3], cmpRefs[2], cmpRefs[0], cmpRefs[3]};
     const std::vector<std::string> one = {cmpRefs[1]};
-    const std::vector<std::string> refSet2 = {cmpRefs[1], cmpRefs[0], cmpRefs[3], cmpRefs[4], cmpRefs[2], cmpRefs[3]};
+    const std::vector<std::string> refSet2 = {cmpRefs[1], cmpRefs[0], cmpRefs[3], cmpRefs[0], cmpRefs[2], cmpRefs[3]};
     struct Setting { unsigned bits; size_t elements; unsigned nhash, k; };
     const Setting settings[] = {{16, 5000000, 3, 81}, {8, 50000, 3, 31}, {6, 40000, 2, 21}, {10, 50000, 5, 64}, {16, 50000, 1, 31}};
     std::vector<uint64_t> scratch;
@@ -385,13 +387,17 @@ void testComparisonPath() {
             BloomFilter before(cfg.bits * cfg.dbfSize, cfg.nhash, cfg.kmerLen);
             BloomFilter now(cfg.bits * cfg.dbfSize, cfg.nhash, cfg.kmerLen);
             loadBloomFilter(cfg, ref1, before);
-            insertReference(ref1, now);
+            std::string defect = "unset";           // what a reader has to say of a reference it can compare: nothing
+            insertReference(ref1, now, defect);
+            assert(defect.empty());
             assert(before.sizeBytes() == now.sizeBytes());
             assert(std::equal(before.getFilter(), before.getFilter() + before.sizeBytes(), now.getFilter()));
             for (const std::string& ref2 : refSet2) {
                 size_t allBefore = 0, uniqueBefore = 0, allNow = 0, uniqueNow = 0;
                 const double scoreBefore = checkBloomFilter(cfg, ref2, before, allBefore, uniqueBefore);
-                std::vector<uint64_t> leading = loadLeadingHashes(ref2, cfg.kmerLen);
+                defect = "unset";
+                std::vector<uint64_t> leading = loadLeadingHashes(ref2, cfg.kmerLen, defect);
+                assert(defect.empty());
                 const double scoreNow = checkBloomFilterFromLeading(leading, now, allNow, uniqueNow);
                 assert(allNow == allBefore && uniqueNow == uniqueBefore && scoreNow == scoreBefore);
                 sortHashes(leading, scratch);
@@ -427,7 +433,7 @@ void testComparisonPath() {
 // of threads and the budget. Before, the rows were written as they were computed:
 // with one refSet2 genome a batch (a budget of 0) refSet2 became the outer loop,
 // and with several threads a refSet1 genome's rows came when its thread finished.
-// The first refSet1 genome here has 300 000 bases and the ones after it 6 to
+// The first refSet1 genome here has 300 000 bases and the ones after it 9 000 to
 // 48 000, so that with several threads they are complete, and have to wait, while
 // it is still being read. Either of the old orders fails this test, the first of
 // them on one thread.
@@ -435,8 +441,8 @@ void testRowOrder() {
     std::cerr << "START: Test rows are in list order on any thread count and budget... \t";
     const std::string big = "cmp_big.fa";
     { std::ofstream o(big); o << ">big\n" << dna(300000) << "\n"; }
-    const std::vector<std::string> refSet1 = {big, cmpRefs[3], cmpRefs[2], cmpRefs[4], cmpRefs[3], cmpRefs[2], cmpRefs[3], cmpRefs[1]};
-    const std::vector<std::string> refSet2 = {cmpRefs[1], cmpRefs[3], cmpRefs[4], cmpRefs[2], cmpRefs[0]};
+    const std::vector<std::string> refSet1 = {big, cmpRefs[3], cmpRefs[2], cmpRefs[0], cmpRefs[3], cmpRefs[2], cmpRefs[3], cmpRefs[1]};
+    const std::vector<std::string> refSet2 = {cmpRefs[1], cmpRefs[3], cmpRefs[3], cmpRefs[2], cmpRefs[0]};
     CompareSketchConfig cfg;
     cfg.bits = 8;
     cfg.dbfSize = 300000;
@@ -472,6 +478,8 @@ void testRowOrder() {
     std::remove(cfg.outfile.c_str());
     std::cerr << "PASSED: Test rows are in list order on any thread count and budget\n";
 }
+
+#include "TestUtil.hpp"
 
 // unusableOptions also names the sizes no filter can have. --fpr sets the bits per
 // element (fprBits): a rate too small for the field gave 0 bits (--fpr 1e-60 printed
@@ -514,6 +522,15 @@ void testUnusableSizes() {
     cfg.targetFpr = 0.0;
     assert(unusableOptions(cfg).empty());
 
+    // -g 0 is a filter of no bit as -b 0 is, and gave its table.
+    CompareSketchConfig none;
+    none.dbfSize = 0;
+    assert(unusableOptions(none) == "-g must be at least 1");
+    none.autoSize = true;                                    // refused beside the options that would replace it
+    assert(unusableOptions(none) == "-g must be at least 1");
+    none.dbfSize = 1;
+    assert(unusableOptions(none).empty());
+
     // The filter rounds its bits up to blocks of 512: the product has to leave room
     // for that, or the blocks wrap to none (the smallest filter, and its table).
     const size_t most = std::numeric_limits<size_t>::max() - 511;
@@ -541,6 +558,201 @@ void testUnusableSizes() {
     std::cerr << "PASSED: Test filter sizes no comparison can use are named\n";
 }
 
+// A reference the comparison cannot use is named by the function that read it
+// (ReferenceFile::defect, through loadLeadingHashes for a refSet2 genome and
+// insertReference for a refSet1 genome), and a reference it can use is read as
+// before. Each defective file here was compared, with exit status 0: a gzip
+// stream cut short as a shorter genome, a file without a header line or without a
+// k-mer as a genome of no k-mer positions, sequence before the first header line
+// as if it were not there.
+void testReferenceDefects() {
+    std::cerr << "START: Test a reference that cannot be compared is named... \t";
+    const unsigned k = 31;
+    const std::string body = dna(30000);
+    auto write = [](const std::string& path, const std::string& content) {
+        std::ofstream o(path, std::ios::binary);
+        o << content;
+    };
+    auto gzip = [](const std::string& path, const std::string& content) {
+        gzFile g = gzopen(path.c_str(), "wb");
+        assert(g);
+        assert(gzwrite(g, content.data(), static_cast<unsigned>(content.size())) == static_cast<int>(content.size()));
+        gzclose(g);
+    };
+    std::string folded;                                      // 70 bases a line, as a FASTA file has them
+    for (size_t i = 0; i < body.size(); i += 70) folded += body.substr(i, 70) + "\n";
+    const std::string fasta = ">whole a comment\n" + folded;
+
+    // Read both ways; `defect` is what either reader says, which has to be the same.
+    BloomFilter filter(16 * 50000, 3, k);
+    auto read = [&](const std::string& path, std::vector<uint64_t>* hashes = nullptr) {
+        std::string defect2 = "unset", defect1 = "unset";
+        const std::vector<uint64_t> leading = loadLeadingHashes(path, k, defect2);
+        std::memset(filter.getFilter(), 0, filter.sizeBytes());
+        insertReference(path, filter, defect1);
+        assert(defect1 == defect2);
+        if (hashes) *hashes = leading;
+        return defect2;
+    };
+
+    // What can be compared: plain, gzip, CRLF line endings, no final newline, the
+    // genome as a FASTQ record, and what holds no sequence before the header line:
+    // blank lines, blanks, a byte order mark, comment lines that begin with ';' or
+    // '#', one of them with a '>' and an '@' in it. The same positions, which are
+    // also what kseq alone reads of each (loadKmerHashes), as before.
+    write("cmp_ok.fa", fasta);
+    gzip("cmp_ok.fa.gz", fasta);
+    std::string crlf;
+    for (char c : fasta) crlf += c == '\n' ? std::string("\r\n") : std::string(1, c);
+    write("cmp_ok_crlf.fa", crlf);
+    write("cmp_ok_blank.fa", "\n \n" + fasta);
+    write("cmp_ok_bom.fa", "\xEF\xBB\xBF" + fasta);
+    write("cmp_ok_nonl.fa", fasta.substr(0, fasta.size() - 1));
+    write("cmp_ok.fq", "@whole\n" + body + "\n+\n" + std::string(body.size(), 'I') + "\n");
+    write("cmp_ok_semi.fa", ";a comment line of an old FASTA file, with a > and an @ in it\n" + fasta);
+    write("cmp_ok_hash.fa", "# written by a pipeline\n#\n" + fasta);
+    write("cmp_ok_mixed.fa", "\n\xEF\xBB\xBF\r\n  ; a comment behind blanks\n\t#another\n\n  " + fasta);
+    std::vector<uint64_t> plain;
+    assert(read("cmp_ok.fa", &plain).empty() && plain.size() == body.size() - k + 1);
+    for (const char* ok : {"cmp_ok.fa.gz", "cmp_ok_crlf.fa", "cmp_ok_blank.fa", "cmp_ok_bom.fa", "cmp_ok_nonl.fa", "cmp_ok.fq",
+                           "cmp_ok_semi.fa", "cmp_ok_hash.fa", "cmp_ok_mixed.fa"}) {
+        std::vector<uint64_t> same;
+        assert(read(ok, &same).empty() && same == plain);
+        assert(loadKmerHashes(ok, 1, k) == plain);
+    }
+
+    // A gzip stream cut short: the file is named with zlib's reason, and what is
+    // handed over is not the genome. It is cut at the first byte from half the stream
+    // on where the last four bytes state more than 16 times the bytes, as nearly any
+    // four of a stream do: gigabytes, which the vector of its hashes was reserved for
+    // (uncompressedSize).
+    size_t cutAt = 0;
+    {
+        std::ifstream in("cmp_ok.fa.gz", std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const auto stated = [&](size_t n) {
+            size_t size = 0;
+            for (size_t i = 0; i < 4; i++) size |= static_cast<size_t>(static_cast<unsigned char>(bytes[n - 4 + i])) << (8 * i);
+            return size;
+        };
+        for (cutAt = bytes.size() / 2; stated(cutAt) <= 16 * cutAt;) ++cutAt;
+        assert(cutAt < bytes.size() - 8);
+        write("cmp_cut.fa.gz", bytes.substr(0, cutAt));
+    }
+    std::vector<uint64_t> part;
+    const std::string cut = read("cmp_cut.fa.gz", &part);
+    assert(part.size() < plain.size());
+    // A zlib that has forgotten the error of a cut stream when it is asked (1.3.2)
+    // leaves nothing to name the file for: it is compared as it was before.
+    assert((cut.find("cmp_cut.fa.gz: ") == 0 && cut.find(" (truncated or corrupt file?)") != std::string::npos) ||
+           !zlibTellsCutAtFullBuffer("cmp_ok.fa.gz"));
+    assert(cut.find("cmp_cut.fa.gz", 1) == std::string::npos);                  // named once
+    {
+        std::string defect;
+        const std::vector<uint64_t> held = loadLeadingHashes("cmp_cut.fa.gz", k, defect);
+        assert(held == part && held.capacity() <= 16 * cutAt);
+    }
+
+    // The same wherever the cut falls. kseq reads 16 384 bytes at a time, and a stream
+    // cut where that buffer becomes full ended like a complete one: zlib had not gone
+    // back to it (gzErrorAtEnd). A genome of 61 kb, cut where the buffer is full for
+    // the first, the second and the third time, at the 12 bytes on either side of
+    // each, and at each of the file's last 12 bytes. No k-mer is hashed: a k beyond
+    // the genome, which a file that is read to its end is then named for.
+    {
+        const unsigned beyond = 100000;
+        std::string longer = ">longer\n";
+        const std::string bases = dna(60000);
+        for (size_t i = 0; i < bases.size(); i += 70) longer += bases.substr(i, 70) + "\n";
+        gzip("cmp_long.fa.gz", longer);
+        BloomFilter none(16 * 1000, 3, beyond);
+        const auto readAsCut = [&](const std::string& path) {
+            std::string defect2, defect1;
+            loadLeadingHashes(path, beyond, defect2);
+            insertReference(path, none, defect1);
+            assert(defect1 == defect2 && defect2.find(path + ": ") == 0);
+            return defect2.find(" (truncated or corrupt file?)") != std::string::npos;
+        };
+        assert(!readAsCut("cmp_long.fa.gz"));
+        size_t bytes = 0;
+        {
+            std::ifstream in("cmp_long.fa.gz", std::ios::binary);
+            std::ofstream copy("cmp_long_cut.fa.gz", std::ios::binary);
+            copy << in.rdbuf();
+            bytes = static_cast<size_t>(copy.tellp());
+        }
+        const bool tells = zlibTellsCutAtFullBuffer("cmp_long.fa.gz");
+        const std::vector<size_t> cuts = cutsAtFullBuffers("cmp_long.fa.gz", bytes, 0, 16384, 3, 12);
+        assert(cuts.size() >= 12);
+        for (size_t n : cuts) {                                         // from the longest to the shortest
+            assert(truncate("cmp_long_cut.fa.gz", static_cast<off_t>(n)) == 0);
+            assert(readAsCut("cmp_long_cut.fa.gz") || !tells);
+        }
+    }
+
+    // A FASTQ record without its quality line.
+    write("cmp_cut.fq", "@whole\n" + body + "\n+\n" + std::string(100, 'I'));
+    assert(read("cmp_cut.fq") == "cmp_cut.fq: incomplete or malformed FASTQ record (truncated or corrupt file?)");
+
+    // Text before the first header line that is neither white space nor a comment:
+    // sequence without a header line at all, or with one further down, behind blank
+    // lines and behind comment lines (a file with its header in a ';' line and no
+    // '>'), and what is no sequence. The line and its first character are named,
+    // by its value when it cannot be seen.
+    const auto before = [&](const std::string& path, size_t line, const std::string& shown) {
+        return path + ": text before the first header line: line " + std::to_string(line) + " starts with " + shown +
+               ", not '>' (sequence without its header line, or not a FASTA file?)";
+    };
+    const std::string base = std::string("'") + folded[0] + "'";
+    write("cmp_nohdr.fa", folded);
+    assert(read("cmp_nohdr.fa") == before("cmp_nohdr.fa", 1, base));
+    write("cmp_late.fa", folded.substr(0, 4 * 71) + fasta);
+    assert(read("cmp_late.fa", &part) == before("cmp_late.fa", 1, base) && part == plain);   // read without the four lines: the reason
+    write("cmp_late3.fa", "\n\r\n" + folded.substr(0, 71) + fasta);
+    assert(read("cmp_late3.fa") == before("cmp_late3.fa", 3, base));
+    write("cmp_semi_hdr.fa", ";whole, the name of the sequence in a comment line\n;a comment\n" + folded);
+    assert(read("cmp_semi_hdr.fa") == before("cmp_semi_hdr.fa", 3, base));
+    write("cmp_text.fa", "!!NA_SEQUENCE 1.0\n" + fasta);
+    assert(read("cmp_text.fa") == before("cmp_text.fa", 1, "'!'"));
+    write("cmp_mark.fa", "\xEF\xBB" + fasta);                                      // two bytes of a byte order mark are no mark
+    assert(read("cmp_mark.fa") == before("cmp_mark.fa", 1, "0xEF"));
+    write("cmp_ctrl.fa", "\n\x01" + fasta);
+    assert(read("cmp_ctrl.fa") == before("cmp_ctrl.fa", 2, "0x01"));
+    write("cmp_del.fa", "\x7F" + fasta);
+    assert(read("cmp_del.fa") == before("cmp_del.fa", 1, "0x7F"));
+
+    // No k-mer of length k: a sequence too short (the suite's fixture e), none, a
+    // comment alone, only N, an N every 30 bases, k bases with an N among them.
+    assert(read(cmpRefs[4]) == cmpRefs[4] + ": no k-mer of length 31 (1 sequence(s), the longest of 6 bases)");
+    write("cmp_empty.fa", "");
+    assert(read("cmp_empty.fa") == "cmp_empty.fa: no k-mer of length 31 (no sequence)");
+    write("cmp_semi_only.fa", ";a comment and nothing else");
+    assert(read("cmp_semi_only.fa") == "cmp_semi_only.fa: no k-mer of length 31 (no sequence)");
+    write("cmp_hdr.fa", ">only\n");
+    assert(read("cmp_hdr.fa") == "cmp_hdr.fa: no k-mer of length 31 (1 sequence(s), the longest of 0 bases)");
+    std::string gapped = body.substr(0, 300);
+    for (size_t i = 15; i < gapped.size(); i += 30) gapped[i] = 'N';
+    write("cmp_n.fa", ">n1\n" + std::string(200, 'N') + "\n>n2\n" + gapped + "\n");
+    assert(read("cmp_n.fa") == "cmp_n.fa: no k-mer of length 31 (2 sequence(s), the longest of 300 bases, "
+                               "none with 31 bases A, C, G or T in a row)");
+    write("cmp_kn.fa", ">exact\n" + body.substr(0, k - 1) + "N\n");
+    assert(read("cmp_kn.fa") == "cmp_kn.fa: no k-mer of length 31 (1 sequence(s), the longest of 31 bases, "
+                                "none with 31 bases A, C, G or T in a row)");
+    write("cmp_k.fa", ">exact\n" + body.substr(0, k) + "\n>short\n" + body.substr(100, k - 1) + "\n");
+    assert(read("cmp_k.fa", &part).empty() && part.size() == 1);              // one k-mer is a genome
+
+    // A file that cannot be opened.
+    assert(read("cmp_missing.fa") == "cmp_missing.fa: cannot be opened");
+
+    for (const char* f : {"cmp_ok.fa", "cmp_ok.fa.gz", "cmp_ok_crlf.fa", "cmp_ok_blank.fa", "cmp_ok_bom.fa", "cmp_ok_nonl.fa",
+                          "cmp_ok.fq", "cmp_ok_semi.fa", "cmp_ok_hash.fa", "cmp_ok_mixed.fa", "cmp_cut.fa.gz", "cmp_cut.fq",
+                          "cmp_nohdr.fa", "cmp_late.fa", "cmp_late3.fa", "cmp_semi_hdr.fa", "cmp_text.fa", "cmp_mark.fa",
+                          "cmp_ctrl.fa", "cmp_del.fa", "cmp_empty.fa", "cmp_semi_only.fa", "cmp_hdr.fa", "cmp_n.fa", "cmp_kn.fa",
+                          "cmp_k.fa", "cmp_long.fa.gz", "cmp_long_cut.fa.gz"})
+        std::remove(f);
+    std::cerr << "PASSED: Test a reference that cannot be compared is named\n";
+}
+
 int main() {
 #ifdef _OPENMP
     // One thread, unless a test asks for more: identifyDifference takes the number
@@ -565,6 +777,7 @@ int main() {
     testComparisonPath();
     testRowOrder();
     testUnusableSizes();
+    testReferenceDefects();
     removeCmpRefs();
 
     std::cerr << "CompareSketch: All tests PASSED!\n\n";
