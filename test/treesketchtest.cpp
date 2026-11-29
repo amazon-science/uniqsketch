@@ -1095,6 +1095,124 @@ void testNodeCarriers() {
     std::cerr << "PASSED: Test node signatures with carriers (" << rows << " level signatures, " << carried << " carried)\n";
 }
 
+// chooseNodeRepresentative on nodes whose table has to grow. The function gives
+// the table of a node's sampled k-mers room for one and a half times the largest
+// member's sample and lets it grow from there (KmerTable grows by 5/3 when its
+// load passes 0.6). The members of the first node share little: its distinct
+// sampled k-mers are over 14 times that room, so the table grows six times while
+// the members are entered; in the second node it grows three times. The choice and
+// its figures must be those the make-up of the node gives, in whatever order
+// the members come (their order is what numbers the k-mers in the table).
+//
+// No file is read: the samples are written here, every k-mer sampled (shift
+// 64). 40 members. All hold a core of 400 k-mers; members 0 to 9 hold 300 more
+// among themselves; member m holds 1 500 + 150 * ((7 m + 13) mod 40) of its own,
+// 1 500 for member 21 and 7 350 for member 38; all hold 200 k-mers that are in
+// the solid filter (not node-unique: not scored) and 50 k-mers twice (not
+// candidates: not scored). With a quota of 500, a member with u node-unique
+// k-mers gives a member that shares c of them 500 c / u signatures, so it
+// reaches the sum of c / u over the other members. Member 21 (u = 1 900, 400
+// shared with each of the 39) reaches 15 600 / 1 900 = 8.21, ahead of member 4,
+// the one of the ten with the fewest of its own (u = 2 350, 700 shared with the
+// other nine and 400 with the thirty: 18 300 / 2 350 = 7.79). The ten as a node
+// of their own are member 4's: 6 300 / 2 350 = 2.68.
+void testChoiceTableGrows() {
+    std::cerr << "START: Test node representative choice on a table that grows... \t";
+    const unsigned N = 40, CLADE = 10, CORE = 400, SHARED = 300, SOLID = 200, TWICE = 50;
+    auto own = [](unsigned m) { return 1500u + 150u * ((7u * m + 13u) % 40u); };
+    uint64_t counter = 0;
+    auto fresh = [&counter]() {                  // distinct keys: a bijection of a counter (splitmix64)
+        uint64_t z = (counter += 0x9E3779B97F4A7C15ULL);
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+        return z ^ (z >> 31);
+    };
+    auto keys = [&](unsigned n) {
+        std::vector<uint64_t> v(n);
+        for (uint64_t& k : v) k = fresh();
+        return v;
+    };
+    const std::vector<uint64_t> core = keys(CORE), shared = keys(SHARED), solid = keys(SOLID), twice = keys(TWICE);
+
+    UniqSketchConfig cfg;
+    cfg.kmerLen = 21;
+    cfg.sketchnum = 500;
+    BloomFilter sbFilter(size_t(1) << 24, cfg.nhash2, cfg.kmerLen);
+    for (uint64_t k : solid) {
+        std::vector<uint64_t> h(cfg.nhash2);
+        h[0] = k;
+        for (unsigned i = 1; i < cfg.nhash2; i++) h[i] = NTE64(k, cfg.kmerLen, i);
+        sbFilter.insert(h.data());
+    }
+
+    GenomeSamples samples;
+    samples.shift = 64;
+    assert(samples.scale() == 1.0);
+    std::vector<std::string> node, clade;
+    size_t largest = 0, largestOfClade = 0;
+    std::set<uint64_t> distinct, distinctOfClade;
+    for (unsigned m = 0; m < N; m++) {
+        std::vector<uint64_t> v = keys(own(m));
+        v.insert(v.end(), core.begin(), core.end());
+        v.insert(v.end(), solid.begin(), solid.end());
+        for (int copy = 0; copy < 2; copy++) v.insert(v.end(), twice.begin(), twice.end());
+        if (m < CLADE) v.insert(v.end(), shared.begin(), shared.end());
+        std::sort(v.begin(), v.end());           // a sample is sorted: a k-mer held twice is a run
+        const std::string name = "choice_member_" + std::to_string(m);
+        node.push_back(name);
+        largest = std::max(largest, v.size());
+        distinct.insert(v.begin(), v.end());
+        if (m < CLADE) {
+            clade.push_back(name);
+            largestOfClade = std::max(largestOfClade, v.size());
+            distinctOfClade.insert(v.begin(), v.end());
+        }
+        samples.byPath.emplace(name, std::move(v));
+    }
+    assert(own(21) == 1500 && own(4) == 1650 && own(38) == 7350);
+    assert(largest == 7350 + CORE + SOLID + 2 * TWICE && distinct.size() == 177950);
+
+    // The table of each node as the function starts it, filled with the node's
+    // k-mers: how often it grows.
+    auto growths = [](size_t largestSample, const std::set<uint64_t>& kmers) {
+        KmerTable t(largestSample + largestSample / 2);
+        size_t grown = 0, cap = t.capacity();
+        uint32_t next = 0;
+        for (uint64_t k : kmers) {
+            bool inserted = false;
+            t.findOrInsert(k, next++, inserted);
+            assert(inserted);
+            if (t.capacity() != cap) { ++grown; cap = t.capacity(); }
+        }
+        return grown;
+    };
+    assert(distinct.size() > 14 * (largest + largest / 2) && growths(largest, distinct) == 6);
+    assert(growths(largestOfClade, distinctOfClade) == 3);
+
+    auto near = [](double a, double b) { return std::fabs(a - b) < 1e-9; };
+    auto isMember21 = [&](const std::vector<std::string>& group) {
+        const RepresentativeChoice ch = chooseNodeRepresentative(cfg, group, samples, sbFilter, nullptr, 0);
+        assert(ch.decided && ch.rule == RepresentativeChoice::Rule::Reached);
+        assert(group[ch.member] == "choice_member_21");
+        assert(near(ch.reached, 39.0 * 400 / 1900));
+        assert(near(ch.carriage, (400.0 * 40 + 1500) / (1900.0 * 40)));
+        assert(ch.poolUnique == 1900 && ch.poolCarried == 0 && ch.fill == 0);
+        assert(near(ch.expectedCarried, 500 * ch.carriage));
+    };
+    isMember21(node);
+    std::vector<std::string> other(node.rbegin(), node.rend());
+    isMember21(other);
+    std::rotate(other.begin(), other.begin() + 17, other.end());
+    isMember21(other);
+
+    const RepresentativeChoice ch = chooseNodeRepresentative(cfg, clade, samples, sbFilter, nullptr, 0);
+    assert(ch.decided && ch.rule == RepresentativeChoice::Rule::Reached && ch.member == 4);
+    assert(near(ch.reached, 9.0 * 700 / 2350) && near(ch.carriage, (700.0 * 10 + 1650) / (2350.0 * 10)));
+    assert(ch.poolUnique == 2350 && ch.poolCarried == 0);
+
+    std::cerr << "PASSED: Test node representative choice on a table that grows\n";
+}
+
 // The shared-hash counts behind the tree's merges, from dense counting
 // (countSharedSketchHashes) against the original one-increment-per-visit loop:
 // same pairs, same counts, and the same map iteration order, which is what the
@@ -1833,6 +1951,7 @@ int main() {
     testSignatureIndex();
     testBuildGroupSketch();
     testNodeCarriers();
+    testChoiceTableGrows();
     testBuildHierarchicalTree();
     testMergeCandidates();
     testSharedSketchHashes();
