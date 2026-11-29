@@ -1213,6 +1213,40 @@ void testChoiceTableGrows() {
     std::cerr << "PASSED: Test node representative choice on a table that grows\n";
 }
 
+// A genome's sample takes the memory of its entries and no more. The samples of
+// all the genomes are held until the levels are built, and a vector filled by
+// push_back keeps the capacity of its last doubling: 65 536 entries for the
+// 49 980 of the first case here, 131 072 for the 71 000 to 90 000 of an E. coli
+// genome sampled 1 in 64. Checked on what sampleGenome returns and on what
+// sampleGenomes keeps, which has to be the same entries as before: the sampled
+// k-mers of the genome, every occurrence, in ascending order.
+void testGenomeSampleFitted() {
+    std::cerr << "START: Test genome samples hold no spare capacity... \t";
+    writeFasta("gs_A.fa", randDNA(50000, 4242));
+    writeFasta("gs_B.fa", randDNA(33000, 2424));
+    writeFasta("gs_short.fa", randDNA(12, 99));
+    UniqSketchConfig cfg;
+    cfg.kmerLen = 21;
+    const std::vector<uint64_t> every = sampleGenome(cfg, "gs_A.fa", 64);          // every k-mer
+    assert(every.size() == 50000 - 21 + 1 && every.capacity() == every.size());
+    assert(std::is_sorted(every.begin(), every.end()));
+    const std::vector<uint64_t> none = sampleGenome(cfg, "gs_short.fa", 64);       // no k-mer of 21 bases
+    assert(none.empty() && none.capacity() == 0);
+    const std::vector<std::string> refs = {"gs_A.fa", "gs_B.fa", "gs_short.fa"};
+    const GenomeSamples kept = sampleGenomes(cfg, refs);                           // 1 in 64
+    assert(kept.byPath.size() == 3 && kept.scale() == 64.0);
+    for (const std::string& r : refs) {
+        std::vector<uint64_t> sampled;           // of the genome's k-mers taken whole, in order, the sampled ones
+        for (uint64_t h : sampleGenome(cfg, r, 64))
+            if (sampledHash(h, kept.shift)) sampled.push_back(h);
+        const std::vector<uint64_t>& v = kept.byPath.at(r);
+        assert(v == sampled && v.capacity() == v.size());
+        assert((v.size() > 300) == (r != "gs_short.fa"));
+    }
+    for (const std::string& r : refs) std::remove(r.c_str());
+    std::cerr << "PASSED: Test genome samples hold no spare capacity\n";
+}
+
 // The shared-hash counts behind the tree's merges, from dense counting
 // (countSharedSketchHashes) against the original one-increment-per-visit loop:
 // same pairs, same counts, and the same map iteration order, which is what the
@@ -1952,6 +1986,7 @@ int main() {
     testBuildGroupSketch();
     testNodeCarriers();
     testChoiceTableGrows();
+    testGenomeSampleFitted();
     testBuildHierarchicalTree();
     testMergeCandidates();
     testSharedSketchHashes();
