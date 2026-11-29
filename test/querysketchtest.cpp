@@ -1209,6 +1209,71 @@ void testFlatBreadthFloor(QuerySketchConfig cfg) {
     std::cerr << "PASSED: Test flat breadth floor\n";
 }
 
+// parallelSort, the sort of the query index (QueryIndex::finalize), gives what
+// std::sort gives whatever the thread count: distinct (hash, position) keys have
+// one sorted order. On two threads or more, from 262 144 keys up, it scatters the
+// keys into 1 024 buckets by the top ten bits of the hash, every thread writing
+// its share of the input into ranges of its own, and sorts the buckets side by
+// side; otherwise it calls std::sort. 300 000 keys on 4 threads, of three kinds:
+//   uniform   random hashes, as the signatures of an index have them;
+//   repeats   one hash in four drawn from 1 000 values, so each of these stands
+//             at about 75 positions: equal hashes come out in position order,
+//             the order finalize() gives a k-mer that is a signature at several
+//             levels of a tree;
+//   lopsided  half the hashes in the first bucket, a quarter in the first four,
+//             the rest in the lower half of the range: buckets of very unequal
+//             sizes, half of them empty.
+// And the first 299 999 uniform keys, which four threads do not share evenly. On
+// one thread the uniform keys alone: there the function is std::sort.
+// The buckets are reached only in a suite built with OpenMP. Without it this
+// test compares std::sort with itself, on the uniform keys, and its last line
+// says which of the two it was. Which path a call took is asserted, by where the
+// sorted keys are: the buckets are filled in a second vector, which the function
+// hands back in place of the caller's, and std::sort leaves the keys where they
+// were. A threshold moved above 300 000 keys, or a suite that no longer reaches
+// the buckets on four threads, fails here.
+void testParallelSortPaths() {
+    std::cerr << "START: Test parallelSort against std::sort... \t";
+    using Keys = std::vector<std::pair<uint64_t, uint32_t>>;
+    uint64_t x = 0x2545F4914F6CDD1Dull;
+    auto next = [&x] { x ^= x << 13; x ^= x >> 7; x ^= x << 17; return x; };
+    const uint32_t n = 300000;
+    std::vector<Keys> cases(3, Keys(n));
+    for (uint32_t i = 0; i < n; i++) {
+        const uint64_t u = next(), r = next(), l = next();
+        cases[0][i] = {u, i};
+        cases[1][i] = {i % 4 == 0 ? (r % 1000) * 0x9E3779B97F4A7C15ull : r, i};
+        cases[2][i] = {i % 2 == 0 ? l >> 10 : i % 4 == 1 ? l >> 8 : l >> 1, i};
+    }
+    Keys uneven(cases[0].begin(), cases[0].end() - 1);
+    cases.push_back(std::move(uneven));
+    // The first `upTo` key sets, each against std::sort; `buckets` is the path the
+    // calls have to take.
+    auto check = [&](size_t upTo, bool buckets) {
+        for (size_t c = 0; c < upTo; c++) {
+            Keys expected = cases[c], sorted = cases[c];
+            std::sort(expected.begin(), expected.end());
+            const std::pair<uint64_t, uint32_t>* const before = sorted.data();
+            parallelSort(sorted);
+            assert(sorted == expected);
+            assert((sorted.data() != before) == buckets);
+        }
+    };
+#ifdef _OPENMP
+    const int savedThreads = omp_get_max_threads();
+    omp_set_num_threads(1);
+    check(1, false);
+    omp_set_num_threads(4);
+    assert(omp_get_max_threads() == 4);                     // the count parallelSort reads
+    check(cases.size(), true);
+    omp_set_num_threads(savedThreads);
+    std::cerr << "PASSED: Test parallelSort against std::sort (buckets, 4 threads)\n";
+#else
+    check(1, false);
+    std::cerr << "PASSED: Test parallelSort against std::sort (std::sort only: the suite is built without OpenMP)\n";
+#endif
+}
+
 int main() {
     QuerySketchConfig cfg;
     cfg.ref = "expected_out_uniqsketch.txt";
@@ -1241,6 +1306,7 @@ int main() {
     testSignatureLog(cfg);
     testSolidReadPass(cfg);
     testFlatBreadthFloor(cfg);
+    testParallelSortPaths();
 
     std::cerr << "QuerySketch: All tests PASSED!\n\n";
     return 0;
