@@ -1086,7 +1086,13 @@ reporting thresholds. Confirm the sample really should contain something in your
 index, then retry with `--very-sensitive` (`h=5`) and without `--solid`, which is the
 most permissive combination. Inspect `log_out_sample.tsv` — it lists per-signature
 counts regardless of whether the reference was reported, so it shows whether there
-were hits that merely fell short of the thresholds.
+were hits that merely fell short of the thresholds. If stderr has
+`Warning: the sample has no k-mer of length <k>: <N> read(s) read, none of them holds one`,
+the query had nothing to look at, and the table and the exit status are those of a
+sample without the references: N is 0 for an empty file and for a file that holds
+neither `>` nor `@`; a file that is not reads but holds one of them counts as one read
+or a few. Otherwise every read is shorter than the index's `k` (rebuild the index with
+a smaller `-k`) or holds no `k` bases A, C, G, T in a row.
 
 **Abundances do not match expectations across similar strains.** Near-identical
 references split each other's signatures. Run `comparesketch` on the reference set to

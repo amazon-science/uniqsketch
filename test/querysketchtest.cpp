@@ -625,6 +625,93 @@ void testCarrierStatus() {
     std::cerr << "PASSED\n";
 }
 
+// A sample that holds no k-mer of the index's length: the pass counts its reads,
+// says that none of them holds a k-mer, in one line on stderr, and finds nothing.
+// Before, an empty file, a file that is not reads and reads shorter than k ended
+// like a sample without the references, without a word.
+void testSampleWithoutKmers(QuerySketchConfig cfg) {
+    std::cerr << "START: Test a sample without k-mers is named... \t";
+
+    // holdsKmer is true exactly when the hash loop of the pass yields a k-mer.
+    assert(holdsKmer("ACGTACGTAC", 10, 10) && !holdsKmer("ACGTACGTA", 9, 10));
+    assert(holdsKmer("acgtacgtac", 10, 10) && holdsKmer("NNACGTACGTACNN", 14, 10));
+    assert(!holdsKmer("ACGTANGTACACGTANGTAC", 20, 10) && !holdsKmer("", 0, 10) && !holdsKmer("ACGT", 4, 0));
+    uint64_t x = 0x2545F4914F6CDD1Dull;
+    auto next = [&] { x ^= x << 13; x ^= x >> 7; x ^= x << 17; return x; };
+    const char alpha[] = "ACGTacgtNnRX-";
+    size_t with = 0, without = 0;
+    for (unsigned k : {1u, 2u, 15u, 31u, 32u, 33u, 64u, 81u}) {
+        for (int rep = 0; rep < 400; rep++) {
+            const size_t len = next() % (3 * k + 2);
+            std::string s(len, 'A');
+            for (size_t i = 0; i < len; i++) {
+                const uint64_t r = next();
+                s[i] = (r % (k + 1) == 0) ? alpha[8 + (r >> 8) % 5] : alpha[r % 8];     // a stray non-base about every k
+            }
+            bool hashed = false;
+            forEachCanonicalHash(s.data(), s.size(), k, [&](size_t, uint64_t) { hashed = true; });
+            assert(holdsKmer(s.data(), s.size(), k) == hashed);
+            (hashed ? with : without)++;
+        }
+    }
+    assert(with > 500 && without > 500);
+
+    // One signature, 21 bases; reads that hold it, reads of 20 bases, reads of N, a
+    // text file and an empty one.
+    const unsigned k = 21;
+    const std::string genome = randDNA(300, 777);
+    const std::string sig = genome.substr(100, k);
+    auto fastq = [](const std::string& path, const std::vector<std::string>& reads) {
+        std::ofstream out(path);
+        for (size_t i = 0; i < reads.size(); i++)
+            out << "@r" << i << "\n" << reads[i] << "\n+\n" << std::string(reads[i].size(), 'I') << "\n";
+    };
+    fastq("nokmer_good.fq", {genome.substr(90, 60), genome.substr(0, 50), genome.substr(95, 40)});
+    fastq("nokmer_short.fq", {genome.substr(100, 20), genome.substr(101, 20), "ACGT", genome.substr(110, 20), genome.substr(0, 20)});
+    fastq("nokmer_n.fq", {std::string(60, 'N'), genome.substr(100, 10) + "N" + genome.substr(111, 10)});
+    fastq("nokmer_late.fq", {genome.substr(100, 20), std::string(60, 'N'), genome.substr(95, 40), "ACGT"});
+    { std::ofstream out("nokmer_text.txt"); out << "not a read file\nat all\n"; }
+    { std::ofstream out("nokmer_empty.fq"); }
+    cfg.kmerLen = k;
+    cfg.solid = 0;
+    QueryIndex index;
+    index.numTargets = 1;
+    index.add(sig, 0, NO_SLOT);
+    index.finalize();
+    struct Sample { std::vector<std::string> files; size_t reads; bool kmer; unsigned hits; };
+    const Sample samples[] = {
+        {{"nokmer_good.fq"}, 3, true, 2},
+        {{"nokmer_late.fq"}, 4, true, 1},                           // its third read is the first to hold a k-mer
+        {{"nokmer_short.fq"}, 5, false, 0},
+        {{"nokmer_n.fq"}, 2, false, 0},
+        {{"nokmer_text.txt"}, 0, false, 0},
+        {{"nokmer_empty.fq"}, 0, false, 0},
+        {{"nokmer_short.fq", "nokmer_n.fq"}, 7, false, 0},
+        {{"nokmer_short.fq", "nokmer_good.fq"}, 8, true, 2},       // one file of the two holds k-mers: a sample
+        {{"nokmer_empty.fq", "nokmer_good.fq"}, 3, true, 2},
+    };
+    for (const Sample& sample : samples) {
+        QueryTally tally(index);
+        std::ostringstream captured;
+        std::streambuf* keep = std::cerr.rdbuf(captured.rdbuf());
+        queryReads(cfg, sample.files, index, tally);
+        std::cerr.rdbuf(keep);
+        const std::string said = captured.str();
+        assert(tally.sampleReads == sample.reads && tally.sampleHasKmer == sample.kmer && tally.count[0] == sample.hits);
+        const std::string warning = "Warning: the sample has no k-mer of length 21: " + std::to_string(sample.reads) +
+                                    " read(s) read, none of them holds one";
+        if (sample.kmer) {
+            assert(said.empty());
+        } else {
+            assert(said.find(warning) == 0);
+            assert(std::count(said.begin(), said.end(), '\n') == 1 && said.back() == '\n');     // one line
+        }
+    }
+    for (const char* f : {"nokmer_good.fq", "nokmer_short.fq", "nokmer_n.fq", "nokmer_late.fq", "nokmer_text.txt", "nokmer_empty.fq"})
+        std::remove(f);
+    std::cerr << "PASSED: Test a sample without k-mers is named\n";
+}
+
 int main() {
     QuerySketchConfig cfg;
     cfg.ref = "expected_out_uniqsketch.txt";
@@ -651,6 +738,7 @@ int main() {
     testChunkedLoad(cfg);
     testReadPass(cfg);
     testCarrierStatus();
+    testSampleWithoutKmers(cfg);
 
     std::cerr << "QuerySketch: All tests PASSED!\n\n";
     return 0;

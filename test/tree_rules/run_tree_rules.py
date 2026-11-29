@@ -1439,11 +1439,24 @@ REFUSED_VALUES = [
 
 
 def cli_inputs(work, G):
-    """The inputs of the command lines below, written once under WORKDIR/cli (and nothing else of the fixture touched)."""
+    """The inputs of this block: WORKDIR/cli, and under reads/ the samples of the K_ cases of expected.tsv.
+
+    Called before the queries. Returns the number of reads in each of those samples.
+    """
     shutil.rmtree(os.path.join(work, CLI), ignore_errors=True)
     os.makedirs(os.path.join(work, CLI))
     with open(os.path.join(work, PAIR), "w") as fh:
         fh.write("genomes/D.fa\ngenomes/U.fa\n")
+    # Samples without a k-mer of the index's length: reads of genome X2 one base short of k, reads of N, and a
+    # file that is not reads (EMPTY.fq is the fourth).
+    short = [G["X2"][i:i + KMER - 1] for i in range(0, 4000, 40)]
+    with open(os.path.join(work, "reads", "K_short.fq"), "w") as fh:
+        fh.write("".join("@short_%d\n%s\n+\n%s\n" % (i, r, "I" * len(r)) for i, r in enumerate(short)))
+    with open(os.path.join(work, "reads", "K_alln.fq"), "w") as fh:
+        fh.write("".join("@n_%d\n%s\n+\n%s\n" % (i, "N" * 150, "I" * 150) for i in range(50)))
+    with open(os.path.join(work, "reads", "K_notreads.txt"), "w") as fh:
+        fh.write("sample\tlibrary\nS1\tnot a read file\n")
+    return dict(K_short=len(short), K_alln=50, K_notreads=0, O_empty=0)
 
 
 def cli_command(tool, extra):
@@ -1553,6 +1566,18 @@ def cli_flat_build_values(bindir, work):
           "exit %d and %d; the sketch %s" % (plain[0], zeros[0], "is the same" if plain[1] == zeros[1] else "differs or is missing"))
 
 
+def cli_samples_without_kmers(R, reads):
+    """RULE: a sample that holds no k-mer of the index's length says so, once, with its number of reads; others do not."""
+    warning = re.compile(r"^Warning: the sample has no k-mer of length %d: (\d+) read\(s\) read, none of them holds one " %
+                         KMER, re.M)
+    for case, n in sorted(reads.items()):
+        got = warning.findall(R[case].err)
+        check("RULE", case, "stderr has the warning once: no k-mer of length %d, %d read(s) read" % (KMER, n),
+              got == [str(n)], str(got))
+    for case in ("K_short_r2", "S20_NEG", "S01_X2", "S25_X3_gz"):
+        check("RULE", case, "no warning: the sample holds k-mers", "has no k-mer of length" not in R[case].err)
+
+
 def cli_tree_twice(bindir, work):
     """CLI: --tree given twice is refused. The second list used to be added to the first and one tree built of both."""
     for i, second in enumerate(["--tree=10000,1000,300", BUILD[0]]):
@@ -1563,12 +1588,12 @@ def cli_tree_twice(bindir, work):
               "exit %d; the message %s; written: %s" % (rc, "given" if want in said else "not given", ", ".join(left) or "nothing"))
 
 
-def cli_checks(bindir, work, G):
-    """The CLI stage: every command line of this block, in WORKDIR/cli."""
+def cli_checks(bindir, work, G, R, reads):
+    """The checks of this block: the K_ cases among the queries, then every command line, in WORKDIR/cli."""
+    cli_samples_without_kmers(R, reads)
     if not os.path.exists(os.path.join(bindir, "comparesketch")):
         check("CLI", "-", "comparesketch is in the directory of the binaries", False, "not found in %s" % bindir)
         return
-    cli_inputs(work, G)
     cli_option_values(bindir, work, G)
     cli_flat_build_values(bindir, work)
     cli_tree_twice(bindir, work)
@@ -1627,6 +1652,7 @@ def main():
         index_digest(work, os.path.abspath(args.index_digest))
     ix = index_checks(work)
     facts = gen_reads.write_all(work, G, os.path.join(work, "idx"), files=not reuse) if ix is not None else {}
+    cli_reads = cli_inputs(work, G) if ix is not None else {}
 
     cases = load_cases()
     if ix is not None:
@@ -1650,7 +1676,7 @@ def main():
             check("ROWS", c["id"], c["pins"], ok, detail)
         rule_checks(R, facts, ix)
         stale_levels_rule(R)
-        cli_checks(bindir, work, G)
+        cli_checks(bindir, work, G, R, cli_reads)
 
     failed = [c for c in checks if not c[3]]
     for stage, case, what, ok, detail in checks:
