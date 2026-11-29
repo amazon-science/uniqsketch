@@ -243,8 +243,11 @@ void sortHashes(std::vector<uint64_t>& hashes, std::vector<uint64_t>& scratch) {
  *   - a file without a header line was a genome without k-mers, and one with
  *     sequence before its first header lost that sequence;
  *   - a genome without a k-mer of length k (shorter than k, empty, only N) got
- *     rows of zeros: similarity 0 to every genome, itself included.
- * uniqsketch stops on the first (scanFasta) and warns of the last.
+ *     rows of zeros, similarity 0 to every genome, itself included, and nothing
+ *     was said of it.
+ * uniqsketch stops on the first (scanFasta) and warns of the last; so does the
+ * comparison now (defect, noKmer): the file without a k-mer is the genome of no
+ * k-mer positions it reads as, and its rows are what they were.
  */
 struct ReferenceFile {
     std::string path;
@@ -301,11 +304,10 @@ struct ReferenceFile {
 
     /**
      * Once next() has returned false: an empty string, or why the file cannot be
-     * compared, the file named.
-     *
-     * @param anyKmer  A sequence of the file held a k-mer of length kmerLen.
+     * compared, the file named: it could not be opened or read to its end, or text
+     * stands before its first header line.
      */
-    std::string defect(bool anyKmer, unsigned kmerLen) const {
+    std::string defect() const {
         if (!fp) return path + ": cannot be opened";
         // kseq_read ends on -1 at the end of the file, -2 on a FASTQ record without
         // (all of) its quality line, -3 on a read error; zlib ends a gzip stream cut
@@ -330,6 +332,19 @@ struct ReferenceFile {
             return path + ": text before the first header line: line " + std::to_string(firstLine) + " starts with " +
                    shown + ", not '>' (sequence without its header line, or not a FASTA file?)";
         }
+        return std::string();
+    }
+
+    /**
+     * Once next() has returned false and defect() is empty: an empty string, or that
+     * the file holds no k-mer of length kmerLen, the file named, with what it holds
+     * instead. Such a file is compared, as the genome of no k-mer positions it is
+     * (0 positions and similarity 0 in every row of it), and is warned of, as
+     * uniqsketch warns of the same file; what is not FASTA is told by defect().
+     *
+     * @param anyKmer  A sequence of the file held a k-mer of length kmerLen.
+     */
+    std::string noKmer(bool anyKmer, unsigned kmerLen) const {
         if (anyKmer) return std::string();
         std::string what = path + ": no k-mer of length " + std::to_string(kmerLen);
         if (records == 0) return what + " (no sequence)";
@@ -351,9 +366,13 @@ struct ReferenceFile {
  * @param kmerLen  K-mer length.
  * @param defect  Gets why the file cannot be compared (ReferenceFile::defect), or an
  *                empty string. What is returned of such a file is not its genome.
+ * @param warning  Gets that a file that can be compared holds no k-mer of length
+ *                 kmerLen (ReferenceFile::noKmer), or an empty string. What is
+ *                 returned of such a file is its genome: no position.
  * @return Leading hash values, one per k-mer position.
  */
-std::vector<uint64_t> loadLeadingHashes(const std::string& fPath, unsigned kmerLen, std::string& defect) {
+std::vector<uint64_t> loadLeadingHashes(const std::string& fPath, unsigned kmerLen, std::string& defect,
+                                        std::string& warning) {
     std::vector<uint64_t> hashes;
     // The file's bytes, an upper bound of its k-mer positions. Grown by doubling
     // instead, the vector of a 5 Mb genome took 0.18 s to fill where it takes
@@ -366,7 +385,8 @@ std::vector<uint64_t> loadLeadingHashes(const std::string& fPath, unsigned kmerL
             hashes.push_back((*itr)[0]);
         }
     }
-    defect = ref.defect(!hashes.empty(), kmerLen);
+    defect = ref.defect();
+    warning = defect.empty() ? ref.noKmer(!hashes.empty(), kmerLen) : std::string();
     return hashes;
 }
 
@@ -379,8 +399,11 @@ std::vector<uint64_t> loadLeadingHashes(const std::string& fPath, unsigned kmerL
  * @param dbFilter  Bloom filter to populate; its hash number and k-mer size are used.
  * @param defect  Gets why the file cannot be compared (ReferenceFile::defect), or an
  *                empty string. The filter then holds what was read of such a file.
+ * @param warning  Gets that a file that can be compared holds no k-mer of the
+ *                 filter's length (ReferenceFile::noKmer), or an empty string. The
+ *                 filter is then as empty as the genome.
  */
-void insertReference(const std::string& fPath, BloomFilter& dbFilter, std::string& defect) {
+void insertReference(const std::string& fPath, BloomFilter& dbFilter, std::string& defect, std::string& warning) {
     ReferenceFile ref(fPath);
     bool anyKmer = false;
     while (ref.next()) {
@@ -391,7 +414,8 @@ void insertReference(const std::string& fPath, BloomFilter& dbFilter, std::strin
             dbFilter.insert_exclusive(*itr);
         }
     }
-    defect = ref.defect(anyKmer, dbFilter.getKmerSize());
+    defect = ref.defect();
+    warning = defect.empty() ? ref.noKmer(anyKmer, dbFilter.getKmerSize()) : std::string();
 }
 
 /**
@@ -531,6 +555,20 @@ void identifyDifference(const CompareSketchConfig& cfg, const std::vector<std::s
     std::vector<char> complete(refSet1.size(), 0);
     size_t nextRow = 0;     // the first refSet1 genome whose rows are not written
 
+    // A reference that can be compared and holds no k-mer of length k
+    // (ReferenceFile::noKmer) is the genome of no k-mer positions it reads as, and
+    // its rows are what every such reference got: 0 positions and similarity 0 as a
+    // refSet2 genome, every position of the other genome absent and similarity 0 as
+    // a refSet1 genome. It is named once on stderr, as uniqsketch names such a file,
+    // with the others of its list in list order, once the loop that read it is over:
+    // a refSet2 genome when its batch is loaded, a refSet1 genome, which is read once
+    // a batch, in the first batch.
+    auto warnOf = [](const std::vector<std::string>& warnings) {
+        for (const std::string& warning : warnings) {
+            if (!warning.empty()) std::cerr << "Warning: " << warning << "; its rows have similarity 0\n";
+        }
+    };
+
     // A reference that cannot be compared (ReferenceFile::defect) ends the run with
     // exit status 1 once the loop that read it is over: every such file the loop met
     // is named, in list order. A file is met when it is read: a refSet2 genome when
@@ -564,21 +602,25 @@ void identifyDifference(const CompareSketchConfig& cfg, const std::vector<std::s
 
         std::vector<std::vector<uint64_t>> batchHashes(bCount);
         std::vector<std::string> defects2(bCount);           // per genome of the batch: why it cannot be compared
+        std::vector<std::string> warnings2(bCount);          // per genome of the batch: that it holds no k-mer
         #pragma omp parallel
         {
             std::vector<uint64_t> scratch;                   // the sort's second array, one per thread
             #pragma omp for schedule(dynamic)
             for (size_t b = 0; b < bCount; b++) {
-                batchHashes[b] = loadLeadingHashes(refSet2[bStart + b], cfg.kmerLen, defects2[b]);
+                batchHashes[b] = loadLeadingHashes(refSet2[bStart + b], cfg.kmerLen, defects2[b], warnings2[b]);
                 if (sorted) sortHashes(batchHashes[b], scratch);
             }
         }
+        warnOf(warnings2);
         stopOnDefects(defects2);
         for (size_t b = 0; b < bCount; b++) countAll[bStart + b] = batchHashes[b].size();
 
-        // Per refSet1 genome: why it cannot be compared. Once one cannot, the genomes
-        // not yet started are passed over; the ones being read are finished.
+        // Per refSet1 genome: why it cannot be compared, and that it holds no k-mer.
+        // Once one cannot be compared, the genomes not yet started are passed over;
+        // the ones being read are finished.
         std::vector<std::string> defects1(refSet1.size());
+        std::vector<std::string> warnings1(refSet1.size());
         bool unusable = false;
 
         #pragma omp parallel
@@ -594,7 +636,7 @@ void identifyDifference(const CompareSketchConfig& cfg, const std::vector<std::s
                 stop = unusable;
                 if (stop) continue;
                 std::memset(filterPtr, 0, filterBytes);
-                insertReference(refSet1[i], dbFilter, defects1[i]);
+                insertReference(refSet1[i], dbFilter, defects1[i], warnings1[i]);
                 if (!defects1[i].empty()) {
                     #pragma omp atomic write
                     unusable = true;
@@ -627,6 +669,7 @@ void identifyDifference(const CompareSketchConfig& cfg, const std::vector<std::s
                 }
             }
         }
+        if (bStart == 0) warnOf(warnings1);
         stopOnDefects(defects1);
     }
     simOut.close();
