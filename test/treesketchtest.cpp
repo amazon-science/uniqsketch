@@ -2471,6 +2471,49 @@ void testRecordMinhashSize() {
     std::cerr << "PASSED: Test recordMinhashSize\n";
 }
 
+// A build_params.tsv with CRLF line endings loads to the record of its LF copy:
+// a carriage return before the line end is part of the line ending, for every
+// key. Left in the value, it made `1\r`, `central\r` and `blocked\r` of 1,
+// central and blocked: an index with such a file was read as one built without a
+// strict margin, with the largest member as node representative and with another
+// Bloom filter.
+void testBuildParamsLineEndings() {
+    std::cerr << "START: Test build params line endings... \t";
+    const std::string path = treeBuildParamsPath(".");
+    // Every field at another value than its default, so that a value that was not read shows.
+    TreeBuildParams p;
+    p.kmerLen = 81; p.sketchnum = 500; p.minMargin = 2; p.strictMargin = true; p.maxHomopolymer = 6; p.circular = true;
+    p.nodeCarriers = 12; p.centralRepresentative = true; p.groupSignatures = true; p.thresholds = "10000,1000,100";
+    p.bloomFilter = bloomFilterName(); p.loaded = true;
+    auto same = [](const TreeBuildParams& a, const TreeBuildParams& b) {
+        return a.loaded == b.loaded && a.kmerLen == b.kmerLen && a.sketchnum == b.sketchnum && a.minMargin == b.minMargin &&
+               a.strictMargin == b.strictMargin && a.maxHomopolymer == b.maxHomopolymer && a.circular == b.circular &&
+               a.nodeCarriers == b.nodeCarriers && a.centralRepresentative == b.centralRepresentative &&
+               a.groupSignatures == b.groupSignatures && a.thresholds == b.thresholds && a.bloomFilter == b.bloomFilter;
+    };
+    // The record of a file that holds `text`.
+    auto loaded = [&](const std::string& text) {
+        { std::ofstream out(path, std::ios::binary); out << text; }
+        return loadTreeBuildParams(path);
+    };
+    writeTreeBuildParams(path, p);
+    std::string lf, crlf;
+    { std::ifstream in(path, std::ios::binary); lf.assign((std::istreambuf_iterator<char>(in)), {}); }
+    for (const char c : lf) { if (c == '\n') crlf += '\r'; crlf += c; }
+    assert(same(loaded(lf), p));
+    assert(crlf.size() > lf.size() && same(loaded(crlf), p));
+    // The last line without its line feed, with its carriage return and without.
+    assert(same(loaded(crlf.substr(0, crlf.size() - 1)), p));
+    assert(same(loaded(crlf.substr(0, crlf.size() - 2)), p));
+    // Only the carriage return before the line end is the line ending: one more
+    // before it, or one inside a value, is part of the value, as it was.
+    assert(loaded("bloom_filter\tblocked\r\r\n").bloomFilter == "blocked\r");
+    assert(loaded("tree\t10000,\r1000\r\n").thresholds == "10000,\r1000");
+    assert(loaded("strict_margin\t1\r\n").strictMargin && !loaded("strict_margin\t1\r\r\n").strictMargin);
+    std::remove(path.c_str());
+    std::cerr << "PASSED: Test build params line endings\n";
+}
+
 int main() {
     testLoadTree();
     testTreeDefect();
@@ -2501,6 +2544,7 @@ int main() {
     testParseMinhashSize();
     testMinhashSketchSize();
     testRecordMinhashSize();
+    testBuildParamsLineEndings();
     std::cerr << "TreeSketch: All tests PASSED!\n\n";
     return 0;
 }

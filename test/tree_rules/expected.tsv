@@ -1,7 +1,8 @@
 # Expected verdicts of the tree query's rule-stack test (run_tree_rules.py).
 #
 # One query per line: the index (idx, a variant of it lacking what an older
-# uniqsketch did not write, or tree_file, the index rebuilt from its own tree with
+# uniqsketch did not write, crlf_params, a copy of it with CRLF line endings in
+# build_params.tsv, or tree_file, the index rebuilt from its own tree with
 # uniqsketch --tree-file), the read file(s) under reads/ ('+' joins two files),
 # extra querysketch options, the exit status, and the rows of the result table.
 #
@@ -86,6 +87,8 @@ V_dup_line_S09	dup_line	S09_B2.fq	-	0	cluster_L1_B2:family:B1|B2	KNOWN: the seco
 V_no_level1_S02	no_level1	S02_X3.fq	-	0	cluster_L0_X3:family:SB|SL|X1|X1s|X2|X3	a level sketch missing: the level is skipped
 V_no_level0_S08	no_level0	S08_A2.fq	-	0	cluster_L1_A2:family:A1|A2	the coarsest level sketch missing: nothing is pruned above, no rejoin needed
 V_no_tree_S12	no_tree	S12_W.fq	-	1	*	no tree_index.tsv: a message and exit 1
+V_crlf_params_S19	crlf_params	S19_D_b1read2.fq	-	0	=S19_D_b1read2	build_params.tsv with CRLF line endings: the table of the index as built, the read cutoff taken from the file (compare V_margin1_S19)
+V_crlf_params_S16	crlf_params	S16_PP_locus.fq	-	0	=S16_PP_locus	the same for the node representative the file names: the family row is held to the breadth floor (compare V_largest_rep_S16)
 # A directory an earlier build used. stale_levels: the index with sketches numbered at the leaf level and beyond it, as a
 # build with five thresholds left them. rebuilt_used, rebuilt_clean: the genomes built with two thresholds and
 # --no-group-signatures into a copy of the index's directory and into an empty one (run_tree_rules.py, rebuild_into_used).

@@ -710,7 +710,9 @@ read pairs contributes ~300 reads, of which 0–4 land on its distinguishing loc
 index was built with `--min-margin=2 --strict-margin` (the `--tree` default),
 lowers the read cutoff to 0 so single-read calls are reported. An explicit
 `--rcutoff` always wins, and indexes built without a strict margin or by an earlier
-version keep the cutoff at 2, with a note on stderr saying so. On the 8-genome test
+version keep the cutoff at 2, with a note on stderr saying so. A carriage return
+before a line feed in `build_params.tsv` is part of the line ending: a copy of the
+file saved with CRLF line endings is read as the file. On the 8-genome test
 set this took strain-level detection of close members at 0.01% from 3 of 28
 mixtures to 16 of 28, which is every mixture whose reads carried any evidence at
 all, at the price of 2 single-read false calls in 280 mixtures (both below 0.1%
