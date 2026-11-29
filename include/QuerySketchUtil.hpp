@@ -666,7 +666,7 @@ void queryReads(const QuerySketchConfig& cfg, const std::vector<std::string>& sa
                         // was cut short like a complete one and says so only when
                         // asked. The reads up to there used to be counted as the sample.
                         int zcode = Z_OK;
-                        const char* zmsg = fp ? gzerror(fp, &zcode) : "cannot open";
+                        const char* zmsg = fp ? gzErrorAtEnd(fp, &zcode) : "cannot open";
                         const bool zfailed = !fp || (zcode != Z_OK && zcode != Z_STREAM_END);
                         // A FASTQ file that ends inside a record. kseq gives -2 only once
                         // it has read the '+' line. A record cut before that, in its name
