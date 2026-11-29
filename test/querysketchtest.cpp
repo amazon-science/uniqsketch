@@ -12,6 +12,9 @@
 #include <unordered_map>
 #include <vector>
 #include <cassert>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #include "SequenceUtil.hpp"
 #include "TestUtil.hpp"
@@ -1038,6 +1041,174 @@ void testSignatureLog(QuerySketchConfig cfg) {
     std::cerr << "PASSED: Test signature log and the reads behind its counts\n";
 }
 
+// The read pass with --solid (queryReads with cfg.solid set, and the adjustment
+// querySampleBatch makes after it). What it does is recorded here as it is: every
+// k-mer of a read goes through the read filter first and is looked up in the index
+// only when the filter already holds it, so a k-mer counts from its second
+// sighting on; afterwards a reference with any hit gets one hit more, for the
+// first sighting the filter took. A signature seen once counts nothing and its
+// reference gets nothing back. A signature seen three times counts two, its
+// reference three, and the read of the first sighting is not among the reference's
+// reads. One hit is taken from every signature and one is given back to the
+// reference, however many of its signatures were hit.
+//
+// The sample is one file of five reads, each holding one signature, or none,
+// between sequence of its own; the second sighting of the signature seen three
+// times is on the other strand. One file of five reads is one batch, which one
+// thread of the team takes, so the tallies are the same on any number of threads.
+// Over several batches the threads share the filter, the sighting that comes first
+// follows the schedule, and the reads of a --solid query differ from run to run;
+// nothing here holds that.
+void testSolidReadPass(QuerySketchConfig cfg) {
+    std::cerr << "START: Test read pass with --solid... \t";
+    const unsigned k = 21;
+    const std::string once = get_canonical(randDNA(k, 7001)), thrice = get_canonical(randDNA(k, 7002)),
+                      never = get_canonical(randDNA(k, 7003));
+    const SketchHash sketchHash{{once, 0}, {thrice, 1}, {never, 1}};
+    {
+        std::ofstream out("solidpass.fq");
+        auto put = [&](const char* name, const std::string& sig, uint64_t seed, bool otherStrand) {
+            std::string seq = randDNA(45, seed) + sig + randDNA(45, seed + 50);
+            if (otherStrand) seq = revComp(seq);
+            out << "@" << name << "\n" << seq << "\n+\n" << std::string(seq.size(), 'I') << "\n";
+        };
+        put("thrice_1", thrice, 7101, false);
+        put("once_1", once, 7102, false);
+        put("thrice_2", thrice, 7103, true);
+        put("none_1", "", 7104, false);
+        put("thrice_3", thrice, 7105, false);
+    }
+    cfg.kmerLen = k;
+    cfg.dbfSize = 1 << 16;              // the read filter: 4 M bits for the 434 k-mers of the five reads, no false positive
+    auto pass = [&](int solid, std::vector<unsigned>& count, std::vector<SketchHash>& sigCount,
+                    std::vector<std::unordered_set<std::string>>& reads) {
+        QuerySketchConfig c = cfg;
+        c.solid = solid;
+        count.assign(2, 0);
+        sigCount = {{{once, 0}}, {{thrice, 0}, {never, 0}}};
+        reads.assign(2, {});
+        querySampleBatch(c, {"solidpass.fq"}, sketchHash, count, sigCount, reads);
+    };
+    auto check = [&]() {
+        std::vector<unsigned> count;
+        std::vector<SketchHash> sigCount;
+        std::vector<std::unordered_set<std::string>> reads;
+        pass(0, count, sigCount, reads);                    // without --solid every sighting counts
+        assert(count == std::vector<unsigned>({1, 3}));
+        assert(sigCount[0].at(once) == 1 && sigCount[1].at(thrice) == 3 && sigCount[1].at(never) == 0);
+        assert(reads[0] == std::unordered_set<std::string>({"once_1"}));
+        assert(reads[1] == std::unordered_set<std::string>({"thrice_1", "thrice_2", "thrice_3"}));
+        pass(1, count, sigCount, reads);
+        assert(count == std::vector<unsigned>({0, 3}));     // nothing; two sightings and the one given back
+        assert(sigCount[0].at(once) == 0 && sigCount[1].at(thrice) == 2 && sigCount[1].at(never) == 0);
+        assert(reads[0].empty());
+        assert(reads[1] == std::unordered_set<std::string>({"thrice_2", "thrice_3"}));
+    };
+#ifdef _OPENMP
+    const int savedThreads = omp_get_max_threads();
+    for (int threads : {1, 4}) {
+        omp_set_num_threads(threads);
+        check();
+    }
+    omp_set_num_threads(savedThreads);
+#else
+    check();
+#endif
+    std::remove("solidpass.fq");
+    std::cerr << "PASSED: Test read pass with --solid\n";
+}
+
+// The flat query's breadth floor (generateQueryResult, --breadth): a reference that
+// clears the hit and read thresholds is a call only when its hits are spread over
+// its signatures as they would be were the genome present. Four references of
+// 2 000 signatures each:
+//   locus    2 000 hits on 20 signatures, 300 reads: one locus at depth. Breadth
+//            20 / (2 000 (1 - e^-1)) = 0.016: withheld, named on stderr, and not
+//            counted in the abundances of the rows that are reported.
+//   present  2 000 hits on 1 000 signatures: 1 000 / 1 264 = 0.79, reported.
+//   few      12 hits on 12 signatures, 5 reads: 12 / 11.96, reported. A call
+//            carried by few reads is not held against the floor.
+//   below    9 hits: under the hit threshold, no call and not named as withheld.
+// With --breadth=0 `locus` is reported beside the others. The line on stderr names
+// the floor that was applied. The floor is exclusive: a call exactly at it is
+// reported.
+void testFlatBreadthFloor(QuerySketchConfig cfg) {
+    std::cerr << "START: Test flat breadth floor... \t";
+    const std::vector<std::string> sketchRef = {"locus", "present", "few", "below"};
+    const std::vector<unsigned> sketchCount = {2000, 2000, 12, 9};
+    // hit[r] signatures of reference r with each[r] hits, the rest of its 2 000 without.
+    const std::vector<unsigned> hit = {20, 1000, 12, 9}, each = {100, 2, 1, 1}, readsOf = {300, 400, 5, 9};
+    std::vector<SketchHash> refSigCount(4);
+    std::vector<std::unordered_set<std::string>> refRead(4);
+    for (unsigned r = 0; r < 4; r++) {
+        for (unsigned i = 0; i < 2000; i++)
+            refSigCount[r].emplace("sig_" + std::to_string(r) + "_" + std::to_string(i), i < hit[r] ? each[r] : 0);
+        for (unsigned i = 0; i < readsOf[r]; i++)
+            refRead[r].insert("read_" + std::to_string(r) + "_" + std::to_string(i));
+        assert(hit[r] * each[r] == sketchCount[r]);
+    }
+    cfg.sketchHit = 10;
+    cfg.readCutoff = 2;
+    cfg.abundanceCutoff = 0.0;
+    cfg.out = "out_querysketch_flat_breadth.tsv";
+    // The table as {reference: abundance}, and what the writer said on stderr, which
+    // is given back to std::cerr so that the log of the suite keeps it.
+    auto run = [&](double breadth, std::string& said) {
+        QuerySketchConfig c = cfg;
+        c.breadth = breadth;
+        std::vector<unsigned> count = sketchCount;
+        std::ostringstream captured;
+        std::streambuf* const was = std::cerr.rdbuf(captured.rdbuf());
+        generateQueryResult(c, count, sketchRef, refSigCount, refRead, c.out);
+        std::cerr.rdbuf(was);
+        said = captured.str();
+        std::cerr << said;
+        return readAbundances(c.out);
+    };
+    std::string said;
+    QuerySketchConfig defaults;
+    assert(defaults.breadth == 0.5);                        // the floor of a query that names none
+
+    auto ab = run(defaults.breadth, said);
+    assert(ab.size() == 2 && ab.count("present") && ab.count("few"));
+    // 2 000 and 12 hits on 2 000 signatures each: 1 and 0.006 hits a signature.
+    assert(std::abs(ab["present"] - 1.0 / 1.006) < 1e-5 && std::abs(ab["few"] - 0.006 / 1.006) < 1e-5);
+    assert(said.find("1 call(s) withheld, hits confined to a few signatures "
+                     "(breadth below 0.5; --breadth=0 to report them)") != std::string::npos);
+    assert(said.find("  locus\tcount 2000\treads 300\tsigs_hit 20/2000\tbreadth 0.0158\n") != std::string::npos);
+    for (const char* notWithheld : {"  present\t", "  few\t", "  below\t"})
+        assert(said.find(notWithheld) == std::string::npos);
+
+    // The floor named is the one applied: at 0.25 the same call is withheld, and the
+    // line says 0.25, where the default and the tree query's floor are 0.5.
+    assert(cfg.treeBreadth == 0.5);
+    ab = run(0.25, said);
+    assert(ab.size() == 2 && ab.count("present") && ab.count("few"));
+    assert(said.find("1 call(s) withheld, hits confined to a few signatures "
+                     "(breadth below 0.25; --breadth=0 to report them)") != std::string::npos);
+
+    ab = run(0.0, said);
+    assert(ab.size() == 3 && ab.count("locus") && ab.count("present") && ab.count("few"));
+    assert(std::abs(ab["locus"] - 1.0 / 2.006) < 1e-5 && std::abs(ab["present"] - 1.0 / 2.006) < 1e-5);
+    assert(said.empty());
+
+    // At the floor and just above it: `present` with the floor set to its own ratio,
+    // and to the next number after it.
+    const double ratio = breadthRatio(2000, 1000, 2000);
+    assert(ratio > 0.79 && ratio < 0.80);
+    ab = run(ratio, said);
+    assert(ab.size() == 2 && ab.count("present") && ab.count("few"));
+    ab = run(std::nextafter(ratio, 1.0), said);
+    assert(ab.size() == 1 && ab.count("few") && std::abs(ab["few"] - 1.0) < 1e-9);
+    assert(said.find("2 call(s) withheld") != std::string::npos);
+    assert(said.find("  present\tcount 2000\treads 400\tsigs_hit 1000/2000\tbreadth 0.791\n") != std::string::npos);
+
+    std::remove(cfg.out.c_str());
+    std::remove("log_out_querysketch_flat_breadth.tsv");
+    std::remove("logread_out_querysketch_flat_breadth.tsv");
+    std::cerr << "PASSED: Test flat breadth floor\n";
+}
+
 int main() {
     QuerySketchConfig cfg;
     cfg.ref = "expected_out_uniqsketch.txt";
@@ -1068,6 +1239,8 @@ int main() {
     testSampleWithoutKmers(cfg);
     testIndexDirectory();
     testSignatureLog(cfg);
+    testSolidReadPass(cfg);
+    testFlatBreadthFloor(cfg);
 
     std::cerr << "QuerySketch: All tests PASSED!\n\n";
     return 0;
