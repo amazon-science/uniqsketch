@@ -16,6 +16,7 @@
 #include "GroupSketchUtil.hpp"
 #include "NodeCarrierUtil.hpp"
 #include "FileUtil.hpp"
+#include "OptionUtil.hpp"
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -147,22 +148,27 @@ int main(int argc, char** argv) {
     int longIndex = -1;     // set by getopt_long for a long option only, so reset for every option
     for (int c; (c = getopt_long(argc, argv, shortopts, longopts, &longIndex)) != -1; longIndex = -1) {
         std::istringstream arg(optarg != nullptr ? optarg : "");
+        // What is wrong with the argument of a numeric option, if anything (optionValue,
+        // OptionUtil.hpp). The floors of -k, -b, -d, -s and -c, the clamping of
+        // --min-margin and the meaning of 0 for --cluster, --max-homopolymer
+        // and --node-carriers are applied after the loop, as before.
+        std::string refusal;
         switch (c) {
         case '?':
             die = true;
             break;
-        case 't': arg >> cfg.threads;          break;
-        case 'k': arg >> cfg.kmerLen;          break;
-        case 'b': arg >> cfg.bits;             break;
-        case 'd': arg >> cfg.nhash1;           break;
-        case 's': arg >> cfg.nhash2;           break;
-        case 'c': arg >> explicitCov; covGiven = true; break;
+        case 't': refusal = optionValue(arg, cfg.threads, 0u, MAX_THREADS); break;
+        case 'k': refusal = optionValue(arg, cfg.kmerLen); break;
+        case 'b': refusal = optionValue(arg, cfg.bits); break;
+        case 'd': refusal = optionValue(arg, cfg.nhash1, 0u, MAX_HASHES); break;
+        case 's': refusal = optionValue(arg, cfg.nhash2, 0u, MAX_HASHES); break;
+        case 'c': refusal = optionValue(arg, explicitCov); covGiven = true; break;
         case 'o': arg >> cfg.outfile;          break;
         case 'f': arg >> cfg.outdir;           break;
         case 'r': arg >> cfg.refstat;          break;
-        case 'e': arg >> cfg.entropyThreshold; break;
-        case OPT_CLUSTER: arg >> clusterThreshold; clusterGiven = true; break;
-        case OPT_MINMARGIN: arg >> cfg.minMargin; marginGiven = true; break;
+        case 'e': refusal = optionValue(arg, cfg.entropyThreshold); break;
+        case OPT_CLUSTER: refusal = optionValue(arg, clusterThreshold); clusterGiven = true; break;
+        case OPT_MINMARGIN: refusal = optionValue(arg, cfg.minMargin); marginGiven = true; break;
         case OPT_EXACT: useExactCluster = true; break;
         case OPT_TREE: {
             std::string treeArg;
@@ -194,10 +200,12 @@ int main(int argc, char** argv) {
         }
         case OPT_CIRCULAR: cfg.circular = true; break;
         case OPT_DISCARDCAND: cfg.keepCandidates = false; break;
-        case OPT_MAXHOMOP: arg >> cfg.maxHomopolymer; break;
+        case OPT_MAXHOMOP: refusal = optionValue(arg, cfg.maxHomopolymer); break;
         case OPT_STRICTMARGIN: cfg.strictMargin = true; break;
         case OPT_NOGROUPSIGS: groupSignatures = false; treeOnly.push_back("--no-group-signatures"); break;
-        case OPT_NODECARRIERS: arg >> nodeCarriers; treeOnly.push_back("--node-carriers"); break;
+        // A count of genomes, kept in an int for the -1 that stands for the default: a
+        // negative number given was taken for that default without a word.
+        case OPT_NODECARRIERS: refusal = optionValue(arg, nodeCarriers, 0); treeOnly.push_back("--node-carriers"); break;
         case OPT_NODEREP: {
             treeOnly.push_back("--node-representative");
             std::string which;
@@ -214,12 +222,12 @@ int main(int argc, char** argv) {
             std::cerr << VERSION_MESSAGE;
             exit(EXIT_SUCCESS);
         }
-        if (optarg != nullptr && !arg.eof()) {
+        if (optarg != nullptr && (!refusal.empty() || !arg.eof())) {
             // By name: a long option without a short form has a code below 32, which
             // printed as a control character.
             if (longIndex >= 0) std::cerr << PROGRAM ": invalid value for --" << longopts[longIndex].name;
             else std::cerr << PROGRAM ": invalid value for -" << static_cast<char>(c);
-            std::cerr << ": `" << optarg << "'\n";
+            std::cerr << ": `" << optarg << "'" << (refusal.empty() ? "" : " ") << refusal << "\n";
             exit(EXIT_FAILURE);
         }
     }

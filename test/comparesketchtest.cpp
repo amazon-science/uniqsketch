@@ -473,6 +473,74 @@ void testRowOrder() {
     std::cerr << "PASSED: Test rows are in list order on any thread count and budget\n";
 }
 
+// unusableOptions also names the sizes no filter can have. --fpr sets the bits per
+// element (fprBits): a rate too small for the field gave 0 bits (--fpr 1e-60 printed
+// "0 bits/element"), the table of the -b 0 that is refused, with exit status 0, and
+// so did a rate too close to 1. A filter has that many bits for each of -g
+// elements: a product beyond a size_t wrapped, to no bits at all for -g 2^60 at 16
+// bits, and one within 511 of it wrapped where the filter rounds up to its blocks.
+void testUnusableSizes() {
+    std::cerr << "START: Test filter sizes no comparison can use are named... \t";
+    assert(fprBits(0.001, 3) == 29.0);                      // "target FPR 0.001 -> 29 bits/element", as before
+    assert(fprBits(0.01, 3) == 13.0 && fprBits(0.5, 1) == 2.0);
+    CompareSketchConfig cfg;
+    cfg.targetFpr = 0.001;
+    assert(unusableOptions(cfg).empty());
+    cfg.targetFpr = 3.5e-28;                                 // 4 256 950 496 bits: about the smallest rate the field holds
+    assert(fprBits(cfg.targetFpr, cfg.nhash) == 4256950496.0 && unusableOptions(cfg).empty());
+    for (double rate : {3.4e-28, 1e-30, 1e-48, 1e-60, 1e-300}) {       // 4 298 282 150 bits, and up to an infinite number
+        cfg.targetFpr = rate;
+        const std::string said = unusableOptions(cfg);
+        assert(said.find("--fpr ") == 0 && said.find("asks for more than 4294967295 bits per element with -d 3") != std::string::npos);
+    }
+    cfg.nhash = 1;                                           // one hash function: 1 / rate bits
+    cfg.targetFpr = 1e-9;
+    assert(unusableOptions(cfg).empty());
+    cfg.targetFpr = 1e-10;
+    assert(unusableOptions(cfg).find("--fpr 1e-10 asks for more than 4294967295 bits per element with -d 1") == 0);
+    // The double below 1: its cube root is 1 in a double, so the formula gives no bit.
+    // It is named with the digits that tell it from 1. (A pow that rounded the root
+    // down would give one bit, which can be used.)
+    cfg.nhash = 3;
+    cfg.targetFpr = 0.9999999999999999;
+    if (fprBits(cfg.targetFpr, cfg.nhash) == 0.0) {
+        assert(unusableOptions(cfg) == "--fpr 0.9999999999999999 gives 0 bits per element with -d 3: the rate is too close to 1");
+    } else {
+        assert(fprBits(cfg.targetFpr, cfg.nhash) == 1.0 && unusableOptions(cfg).empty());
+    }
+    cfg.targetFpr = 0.999999;                                // one bit: 1 - 3.3e-7 is told from 1
+    assert(fprBits(cfg.targetFpr, cfg.nhash) == 1.0 && unusableOptions(cfg).empty());
+    // Outside (0, 1) the rate is not read (main() refuses it by name): the bits are -b's.
+    cfg.targetFpr = 0.0;
+    assert(unusableOptions(cfg).empty());
+
+    // The filter rounds its bits up to blocks of 512: the product has to leave room
+    // for that, or the blocks wrap to none (the smallest filter, and its table).
+    const size_t most = std::numeric_limits<size_t>::max() - 511;
+    CompareSketchConfig big;                                 // 16 bits per element
+    big.dbfSize = most / 16;                                 // 2^60 - 32
+    assert(big.dbfSize == 1152921504606846944u && unusableOptions(big).empty());
+    big.dbfSize = most / 16 + 1;                             // 16 times that is 2^64 - 496: 0 blocks of 512
+    assert(unusableOptions(big) == "-g 1152921504606846945 at 16 bits per element is more bits than a filter can have");
+    big.dbfSize = most / 16 + 32;                            // 2^60: 16 times that is 2^64, which wrapped to 0
+    assert(unusableOptions(big) == "-g 1152921504606846976 at 16 bits per element is more bits than a filter can have");
+    big.dbfSize = std::numeric_limits<size_t>::max();
+    assert(unusableOptions(big).find("-g 18446744073709551615 at 16 bits") == 0);
+    big.bits = 1;
+    assert(unusableOptions(big) == "-g 18446744073709551615 at 1 bit per element is more bits than a filter can have");
+    big.dbfSize = most + 1;
+    assert(unusableOptions(big).find("-g 18446744073709551105 at 1 bit per element") == 0);
+    big.dbfSize = most;
+    assert(unusableOptions(big).empty());
+    big.bits = 16;
+    big.targetFpr = 0.001;                                   // the bits --fpr asks for are the ones multiplied
+    big.dbfSize = most / 29;
+    assert(unusableOptions(big).empty());
+    big.dbfSize = most / 29 + 1;
+    assert(unusableOptions(big).find(" at 29 bits per element is more bits than a filter can have") != std::string::npos);
+    std::cerr << "PASSED: Test filter sizes no comparison can use are named\n";
+}
+
 int main() {
 #ifdef _OPENMP
     // One thread, unless a test asks for more: identifyDifference takes the number
@@ -496,6 +564,7 @@ int main() {
     testCountAbsent();
     testComparisonPath();
     testRowOrder();
+    testUnusableSizes();
     removeCmpRefs();
 
     std::cerr << "CompareSketch: All tests PASSED!\n\n";

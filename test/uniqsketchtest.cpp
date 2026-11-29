@@ -21,6 +21,7 @@
 #include "SequenceUtil.hpp"
 #include "TestUtil.hpp"
 #include "UniqSketchUtil.hpp"
+#include "OptionUtil.hpp"
 
 // The candidate fixtures (expected_ref_test_*.tsv) are in the text form the
 // candidate files had before they went binary: one line per unique k-mer,
@@ -1727,6 +1728,98 @@ void testSelectionFilterOrder() {
     std::cerr << "PASSED: Test selection picks the same candidate whatever the filter order\n";
 }
 
+// optionValue (OptionUtil.hpp): what the option loops of the three tools take for a
+// number. Each argument refused here was taken before: a negative number wrapped in
+// an unsigned field (-t -1 was 4294967295), a number beyond the field was stored as
+// the field's limit (-c 4294967296 was 2147483647), an empty argument left the option
+// at its default. What was taken for a number in range still is.
+void testOptionValue() {
+    std::cerr << "START: Test optionValue... \t";
+    // The argument through the helper, as a loop passes it; `left` is whether the
+    // field kept the value it had.
+    const auto take = [](const std::string& text, auto& field, auto... limits) {
+        std::istringstream arg(text);
+        const std::string problem = optionValue(arg, field, limits...);
+        assert(!problem.empty() || arg.eof());      // a number taken leaves nothing for the loop's own test
+        return problem;
+    };
+    const auto has = [](const std::string& problem, const std::string& what) { return problem.find(what) != std::string::npos; };
+
+    // A thread count: 0 to MAX_THREADS.
+    unsigned t = 7;
+    assert(take("8", t, 0u, MAX_THREADS).empty() && t == 8);
+    assert(take("0", t, 0u, MAX_THREADS).empty() && t == 0);
+    assert(take("8192", t, 0u, MAX_THREADS).empty() && t == 8192 && MAX_THREADS == 8192);
+    assert(take("+2", t, 0u, MAX_THREADS).empty() && t == 2);           // as the extraction always took them
+    assert(take(" 3", t, 0u, MAX_THREADS).empty() && t == 3);
+    assert(take("\t4", t, 0u, MAX_THREADS).empty() && t == 4);
+    assert(take("\n \r5", t, 0u, MAX_THREADS).empty() && t == 5);
+    assert(take("007", t, 0u, MAX_THREADS).empty() && t == 7);
+    assert(take("-0", t, 0u, MAX_THREADS).empty() && t == 0);
+    t = 7;
+    assert(has(take("8193", t, 0u, MAX_THREADS), "is too large (at most 8192)") && t == 7);
+    assert(has(take("100000", t, 0u, MAX_THREADS), "is too large (at most 8192)"));
+    assert(has(take("4294967296", t, 0u, MAX_THREADS), "is too large (at most 8192)"));
+    assert(take("-1", t, 0u, MAX_THREADS) == "is negative");
+    assert(take("-4", t, 0u, MAX_THREADS) == "is negative");
+    assert(take("-99999999999999999999", t, 0u, MAX_THREADS) == "is negative");
+    for (const char* bad : {"", " ", "+", "-", "abc", "2x", "3 ", "1e3", "1.5", "0x10", "1,000", "--2"})
+        assert(take(bad, t, 0u, MAX_THREADS) == "is not an integer");
+    assert(t == 7);                                                     // a refused argument leaves the field alone
+
+    // A hash count: at most MAX_HASHES. An unsigned field without a ceiling: its type's.
+    unsigned h = 5;
+    assert(take("512", h, 0u, MAX_HASHES).empty() && h == 512 && MAX_HASHES == 512);
+    assert(has(take("513", h, 0u, MAX_HASHES), "is too large (at most 512)"));
+    assert(has(take("2000000", h, 0u, MAX_HASHES), "is too large (at most 512)"));
+    assert(take("-1", h, 0u, MAX_HASHES) == "is negative" && h == 512);
+    unsigned k = 81;
+    assert(take("4294967295", k).empty() && k == 4294967295u);
+    assert(has(take("4294967296", k), "is too large (at most 4294967295)"));
+    assert(take("-1", k) == "is negative" && k == 4294967295u);
+
+    // A signed field. Without a floor a negative number is taken, for the test that
+    // follows the loop (-c, -h, -s); with a floor of 0 it is refused here (--tree-prune,
+    // --node-carriers).
+    int c = 100;
+    assert(take("-5", c).empty() && c == -5);
+    assert(take("2147483647", c).empty() && c == 2147483647);
+    assert(has(take("2147483648", c), "is too large (at most 2147483647)"));
+    assert(has(take("4294967296", c), "is too large (at most 2147483647)"));
+    assert(has(take("-2147483649", c), "is too small (at least -2147483648)"));
+    assert(take("", c) == "is not an integer" && c == 2147483647);
+    int prune = 1;
+    assert(take("0", prune, 0).empty() && prune == 0);
+    assert(take("5", prune, 0).empty() && prune == 5);
+    assert(take("-5", prune, 0) == "is negative" && prune == 5);
+    assert(take("-2147483649", prune, 0) == "is negative");
+    assert(has(take("2147483648", prune, 0), "is too large (at most 2147483647)"));
+
+    // A size, with a ceiling below its type's (comparesketch -m, in GB).
+    size_t gb = 64;
+    const size_t most = std::numeric_limits<size_t>::max() >> 30;
+    assert(take("0", gb, size_t(0), most).empty() && gb == 0);
+    assert(take(std::to_string(most), gb, size_t(0), most).empty() && gb == most);
+    assert(has(take(std::to_string(most + 1), gb, size_t(0), most), "is too large (at most " + std::to_string(most) + ")"));
+    assert(has(take("99999999999999999999999", gb, size_t(0), most), "is too large"));
+    assert(take("-1", gb, size_t(0), most) == "is negative" && gb == most);
+
+    // A fraction or a rate. A negative one is taken unless the option has a floor.
+    double f = 0.65;
+    assert(take("0.9", f).empty() && f == 0.9);
+    assert(take("1e-3", f).empty() && f == 1e-3);
+    assert(take(".5", f).empty() && f == 0.5);
+    assert(take("5.", f).empty() && f == 5.0);
+    assert(take("0", f).empty() && f == 0.0);
+    assert(take("-0.5", f).empty() && f == -0.5);
+    assert(take("-0.5", f, 0.0) == "is negative" && f == -0.5);
+    assert(take("0.001", f, 0.0).empty() && f == 0.001);
+    for (const char* bad : {"", " ", "nan", "inf", "-inf", "infinity", "1e999", "-1e999", "abc", "0.5x", "0.5 ", "1,5"})
+        assert(take(bad, f) == "is not a number");
+    assert(f == 0.001);
+    std::cerr << "PASSED: Test optionValue\n";
+}
+
 int main() {
     testScanFastaHeaderLine();       // first: it forks (exitStatusOf), and has to while the process has one thread
 
@@ -1767,6 +1860,7 @@ int main() {
     testSubstitutionHash();
     testIsTwoSafe();
     testSelectionFilterOrder();
+    testOptionValue();
 
     std::cerr << "UniqSketch: All tests PASSED!\n\n";
     return 0;

@@ -30,7 +30,10 @@ Three stages, so that a failure says what moved:
   ROWS   each query's exit status and result rows (name, resolution, members)
          are those of expected.tsv;
   RULE   counters on stderr and numbers in the table show that the rule the case
-         is named for is what produced the rows.
+         is named for is what produced the rows;
+  CLI    command lines of the three tools that have to be refused, and beside them
+         ones that have to be taken as before: exit status, message and what was
+         written (the block before main(); main() of a tool is in no suite).
 A failed INDEX check means the build changed and the samples no longer test what
 they claim; the ROWS and RULE failures that follow it are consequences.
 
@@ -1363,9 +1366,206 @@ def rule_checks(R, facts, ix):
     rule("V_no_level0_S08", "nothing rejoined", R["V_no_level0_S08"].rejoined() == 0)
 
 
+# ---------------------------------------------------------------- CLI: what the tools refuse, and what they still take
+CLI = "cli"                # under WORKDIR: inputs and outputs of the command lines below
+PAIR = CLI + "/pair.txt"   # two unrelated genomes of the fixture, as a list for comparesketch
+KMER = int(next(o for o in BUILD if o.startswith("-k"))[2:])      # the fixture's k-mer length
+
+# Option values that are not a number the option can take: the tool, the option and its value, and what stderr
+# says after "<tool>: invalid value for <option>: `<value>' " ('=': the whole message after "<tool>: "). Each was
+# taken before: a negative number wrapped in an unsigned field, a number beyond the field became its limit, an
+# empty value left the option at its default; some then ended in a segmentation fault or an allocation failure.
+#
+# A tool that takes one of them, where it has to refuse it, runs with it: 8 193 threads for -t 8193, and with
+# -c 4294967296 past the 300 s the driver gives a command. These command lines therefore get REFUSAL_SECONDS,
+# a refusal being a matter of milliseconds, and an environment in which OpenMP starts no more than
+# REFUSAL_THREADS threads (OMP_THREAD_LIMIT), so that the stage costs a failed check and not the machine when
+# it is run on tools from before the values were checked or on a change that lost a ceiling.
+REFUSAL_SECONDS = 20
+REFUSAL_THREADS = 8
+REFUSED_VALUES = [
+    ("uniqsketch", ["-t", "-1"], "is negative"),
+    ("uniqsketch", ["--threads=-4"], "is negative"),
+    ("uniqsketch", ["-t", "8193"], "is too large (at most 8192)"),
+    ("uniqsketch", ["-t", ""], "is not an integer"),
+    ("uniqsketch", ["-k", "-1"], "is negative"),
+    ("uniqsketch", ["-k", "4294967296"], "is too large (at most 4294967295)"),
+    ("uniqsketch", ["-k", ""], "is not an integer"),
+    ("uniqsketch", ["-b", "-1"], "is negative"),
+    ("uniqsketch", ["-d", "-1"], "is negative"),
+    ("uniqsketch", ["-d", "513"], "is too large (at most 512)"),
+    ("uniqsketch", ["-s", "-1"], "is negative"),
+    ("uniqsketch", ["-s", "2000000"], "is too large (at most 512)"),
+    ("uniqsketch", ["-c", "4294967296"], "is too large (at most 2147483647)"),
+    ("uniqsketch", ["-c", ""], "is not an integer"),
+    ("uniqsketch", ["-e", "1e999"], "is not a number"),
+    ("uniqsketch", ["-e", ""], "is not a number"),
+    ("uniqsketch", ["--cluster=-5"], "is negative"),
+    ("uniqsketch", ["--min-margin=-1"], "is negative"),
+    ("uniqsketch", ["--max-homopolymer=-1"], "is negative"),
+    ("uniqsketch", ["--node-carriers=-2"], "is negative"),
+    ("uniqsketch", ["--node-carriers=2147483648"], "is too large (at most 2147483647)"),
+    ("uniqsketch", ["--node-carriers="], "is not an integer"),
+    ("querysketch", ["-t", "-1"], "is negative"),
+    ("querysketch", ["-t", "8193"], "is too large (at most 8192)"),
+    ("querysketch", ["-b", "-1"], "is negative"),
+    ("querysketch", ["-b", "0"], "=-b must be at least 1"),
+    ("querysketch", ["-h", "2147483648"], "is too large (at most 2147483647)"),
+    ("querysketch", ["-h", ""], "is not an integer"),
+    ("querysketch", ["-s", "2147483648"], "is too large (at most 2147483647)"),
+    ("querysketch", ["-a", "1e999"], "is not a number"),
+    ("querysketch", ["-a", ""], "is not a number"),
+    ("querysketch", ["--tree-prune=-5"], "is negative"),
+    ("querysketch", ["--tree-prune=2147483648"], "is too large (at most 2147483647)"),
+    ("querysketch", ["--tree-breadth="], "is not a number"),
+    ("querysketch", ["--breadth=1e999"], "is not a number"),
+    ("comparesketch", ["-t", "-1"], "is negative"),
+    ("comparesketch", ["-t", "8193"], "is too large (at most 8192)"),
+    ("comparesketch", ["-k", "-1"], "is negative"),
+    ("comparesketch", ["-b", "-1"], "is negative"),
+    ("comparesketch", ["-d", "-1"], "is negative"),
+    ("comparesketch", ["-d", "513"], "is too large (at most 512)"),
+    ("comparesketch", ["-g", "-1"], "is negative"),
+    ("comparesketch", ["-g", "18446744073709551616"], "is too large (at most 18446744073709551615)"),
+    ("comparesketch", ["-g", "1152921504606846945"],                 # 16 times that is 511 bits short of 2^64
+     "=-g 1152921504606846945 at 16 bits per element is more bits than a filter can have"),
+    ("comparesketch", ["-m", "-1"], "is negative"),
+    ("comparesketch", ["-m", "17179869184"], "is too large (at most 17179869183)"),
+    ("comparesketch", ["--fpr", "-0.1"], "is negative"),
+    ("comparesketch", ["--fpr", "1"], "is not below 1"),
+    ("comparesketch", ["--fpr", "1e-60"], "=--fpr 1e-60 asks for more than 4294967295 bits per element with -d 3"),
+    ("comparesketch", ["--fpr", ""], "is not a number"),
+]
+
+
+def cli_inputs(work, G):
+    """The inputs of the command lines below, written once under WORKDIR/cli (and nothing else of the fixture touched)."""
+    shutil.rmtree(os.path.join(work, CLI), ignore_errors=True)
+    os.makedirs(os.path.join(work, CLI))
+    with open(os.path.join(work, PAIR), "w") as fh:
+        fh.write("genomes/D.fa\ngenomes/U.fa\n")
+
+
+def cli_command(tool, extra):
+    """A command line that works (the driver's own build and queries, and a comparison), `extra` after its options."""
+    if tool == "uniqsketch":
+        return BUILD + ["-t", "2", "-o", "@OUT@/sketch_uniq.tsv", "-f", "@OUT@/outdir", "-r", "@OUT@/db.tsv"] + extra + ["@list.txt"]
+    if tool == "querysketch":
+        return ["-t", "2", "--tree=idx/outdir", "--ref", "idx/sketch_uniq.tsv", "--r1", "reads/S01_X2.fq",
+                "--out", "@OUT@/out.tsv"] + extra
+    return ["-t", "2", "-k%d" % KMER, "-o", "@OUT@/sim.tsv"] + extra + [PAIR, PAIR]
+
+
+def cli_run(bindir, work, name, tool, args, refusal=False):
+    """One command line, run in WORKDIR: its exit status, what it said, and the names it left under cli/<name>/.
+
+    `refusal`: the command line has to be refused, and is run within the limits said at REFUSED_VALUES.
+    """
+    out = os.path.join(CLI, name)
+    shutil.rmtree(os.path.join(work, out), ignore_errors=True)
+    os.makedirs(os.path.join(work, out))
+    log = os.path.join(work, CLI, name + ".log")
+    cmd = [os.path.join(bindir, tool)] + [a.replace("@OUT@", out) for a in args]
+    if refusal:
+        with open(log, "w") as fh:
+            try:
+                rc = subprocess.run(cmd, cwd=work, stdout=fh, stderr=subprocess.STDOUT, timeout=REFUSAL_SECONDS,
+                                    env=dict(os.environ, OMP_THREAD_LIMIT=str(REFUSAL_THREADS))).returncode
+            except subprocess.TimeoutExpired:
+                fh.write("\nrun_tree_rules.py: not refused: still running after %d s\n" % REFUSAL_SECONDS)
+                rc = -1
+    else:
+        rc = run(cmd, work, log)
+    with open(log, errors="replace") as fh:
+        said = fh.read()
+    return rc, said, sorted(os.listdir(os.path.join(work, out)))
+
+
+def cli_file(work, name, path):
+    """The bytes of a file a command of cli_run wrote, or None."""
+    path = os.path.join(work, CLI, name, path)
+    if not os.path.exists(path):
+        return None
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
+def cli_option_values(bindir, work, G):
+    """CLI: numeric option values. What cannot be used is refused by name before anything is written; the rest is taken."""
+    for i, (tool, option, reason) in enumerate(REFUSED_VALUES):
+        name, value = (option[0].split("=", 1) if len(option) == 1 else option)
+        shown = " ".join(option) if value else option[0] + ("" if len(option) == 1 else " ''")
+        want = "%s: %s\n" % (tool, reason[1:]) if reason.startswith("=") else \
+               "%s: invalid value for %s: `%s' %s\n" % (tool, name, value, reason)
+        rc, said, left = cli_run(bindir, work, "refused_%02d" % i, tool, cli_command(tool, option), refusal=True)
+        check("CLI", "-", "%s %s is refused: exit status 1, \"%s\", nothing written" % (tool, shown, want.strip()),
+              rc == 1 and want in said and not left,
+              "exit %d; the message %s; written: %s" % (rc, "given" if want in said else "not given", ", ".join(left) or "nothing"))
+
+    # Values at the edge of what is taken, and values the usage texts name, give what the command without them gives.
+    def same(tool, options, file, why, base=None, says=None):
+        if base is None:
+            base = cli_run(bindir, work, "taken_%s" % tool, tool, cli_command(tool, []))[0]
+        want = cli_file(work, "taken_%s" % tool, file)
+        name = "taken_%s_%s" % (tool, "".join(c for c in "".join(options) if c.isalnum()))
+        rc, said, _ = cli_run(bindir, work, name, tool, cli_command(tool, options))
+        got = cli_file(work, name, file)
+        check("CLI", "-", "%s %s is taken: %s" % (tool, " ".join(options), why),
+              base == 0 and rc == 0 and want is not None and got == want and (says is None or says in said),
+              "exit %d (%d without the option); the output %s%s" %
+              (rc, base, "is the same" if got == want else "differs or is missing",
+               "" if says is None or says in said else "; stderr lacks \"%s\"" % says))
+        return base
+
+    q = same("querysketch", ["-t", "0"], "out.tsv", "the table of the query without it")
+    same("querysketch", ["--tree-prune=0"], "out.tsv",
+         "the table of the query without it (the floor is one hit, a node without a hit has none)", q)
+    same("querysketch", ["-h", "0", "-s", "0", "-a", "0"], "out.tsv",
+         "the table of the query without them (no threshold is below these)", q)
+    c = same("comparesketch", ["-t", "0"], "sim.tsv", "the table of the comparison without it")
+    same("comparesketch", ["-m", "0"], "sim.tsv", "one LIST2 genome at a time, the same table", c)
+    same("comparesketch", ["--fpr", "0.001"], "sim.tsv",
+         "29 bits per element, as before, and the same table on two unrelated genomes",
+         c, "comparesketch: target FPR 0.001 -> 29 bits/element\n")
+    same("comparesketch", ["--fpr", "0"], "sim.tsv", "the bits of -b, the same table", c)
+    # The table itself: every k-mer position of a genome is found in its own filter and none in the other's.
+    rows = ["ref1\tref2\tuniq_ref1\tall_ref1\tsimilarity"]
+    for ref2 in "DU":
+        for ref1 in "DU":
+            n = len(G[ref1]) - KMER + 1
+            rows.append("%s\t%s\t%d\t%d\t%d" % (ref1, ref2, 0 if ref1 == ref2 else n, n, ref1 == ref2))
+    got = cli_file(work, "taken_comparesketch", "sim.tsv")
+    check("CLI", "-", "comparesketch on two unrelated genomes: every k-mer position found in the genome's own filter, "
+          "none in the other's", got == ("\n".join(rows) + "\n").encode(),
+          "the table is not the expected one: %s" % os.path.join(work, CLI, "taken_comparesketch", "sim.tsv"))
+
+
+def cli_flat_build_values(bindir, work):
+    """CLI: a flat build of two genomes with -t 0 and the zeros that mean "off" spelled out is the build without them."""
+    def build(name, options):
+        rc, _, _ = cli_run(bindir, work, name, "uniqsketch", BUILD[2:] + options +
+                           ["-o", "@OUT@/sketch_uniq.tsv", "-f", "@OUT@/outdir", "-r", "@OUT@/db.tsv", "genomes/D.fa", "genomes/U.fa"])
+        return rc, cli_file(work, name, "sketch_uniq.tsv")
+    plain = build("flat_plain", [])
+    zeros = build("flat_zeros", ["-t", "0", "--cluster=0", "--min-margin=0", "--max-homopolymer=0"])
+    check("CLI", "-", "uniqsketch -t 0 --cluster=0 --min-margin=0 --max-homopolymer=0 is taken: the sketch of the flat build "
+          "without them", plain[0] == 0 and zeros[0] == 0 and plain[1] and plain[1] == zeros[1],
+          "exit %d and %d; the sketch %s" % (plain[0], zeros[0], "is the same" if plain[1] == zeros[1] else "differs or is missing"))
+
+
+def cli_checks(bindir, work, G):
+    """The CLI stage: every command line of this block, in WORKDIR/cli."""
+    if not os.path.exists(os.path.join(bindir, "comparesketch")):
+        check("CLI", "-", "comparesketch is in the directory of the binaries", False, "not found in %s" % bindir)
+        return
+    cli_inputs(work, G)
+    cli_option_values(bindir, work, G)
+    cli_flat_build_values(bindir, work)
+
+
 def main():
     ap = argparse.ArgumentParser(description="Rule-stack test of the tree query (see the header of this file).")
-    ap.add_argument("bindir", help="directory holding uniqsketch and querysketch")
+    ap.add_argument("bindir", help="directory holding uniqsketch, querysketch and comparesketch")
     ap.add_argument("workdir", nargs="?", default=os.path.join(HERE, "..", "tree_rules_work"),
                     help="where the genomes, index, reads and outputs go; emptied first [test/tree_rules_work]")
     ap.add_argument("--jobs", type=int, default=2, help="queries run side by side [2]")
@@ -1439,6 +1639,7 @@ def main():
             check("ROWS", c["id"], c["pins"], ok, detail)
         rule_checks(R, facts, ix)
         stale_levels_rule(R)
+        cli_checks(bindir, work, G)
 
     failed = [c for c in checks if not c[3]]
     for stage, case, what, ok, detail in checks:
