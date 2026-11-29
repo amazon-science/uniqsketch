@@ -1,13 +1,64 @@
 #ifndef TESTUTIL_HPP_
 #define TESTUTIL_HPP_
 
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <cassert>
+#include <cstdio>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <string>
 #include <vector>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #include "FileUtil.hpp"
+
+/**
+ * The exit status of `call` run in a child process, what it writes to stderr going
+ * to the file `errPath`: for a check that ends the process, as scanFasta does on a
+ * reference it refuses, queryReads on a read file it refuses, a load of the index on
+ * a sketch it refuses and recordIndexFormat on a line it cannot write. Nothing the
+ * child does reaches this process. It starts on one thread and with OpenMP set to
+ * one: the threads of an OpenMP team of this process would not exist in it. A team
+ * that the child asks for by its number of threads, as a load of the index on four
+ * does, is its own. -1 when the child did not end by itself (a signal).
+ *
+ * A test that asks this has to run before any test that starts an OpenMP team, and
+ * to keep the process on one thread itself, so that the process has one thread when
+ * it forks. The child of a process with a team ends without the team's threads, and
+ * a leak checker that looks at the child then (-fsanitize=address with
+ * detect_leaks=1, the CI's sanitizer job) cannot stop them: the runtimes of GCC 9.3
+ * and 11.2 write "Running thread N was not suspended. False leaks are possible." to
+ * the child's stderr, which is then not the lines it is compared with (that of g++
+ * 7.3.1 writes nothing), and what only those threads held may be counted as leaked,
+ * which changes the exit status. What this process has yet to write is written
+ * first, so that the child does not write it again when it ends.
+ */
+template <typename Call>
+inline int exitStatusOf(Call call, const std::string& errPath) {
+    std::cout.flush();
+    std::fflush(nullptr);
+    const pid_t child = fork();
+    assert(child >= 0);
+    if (child == 0) {
+#ifdef _OPENMP
+        omp_set_num_threads(1);
+#endif
+        if (!std::freopen(errPath.c_str(), "w", stderr)) _exit(99);
+        call();
+        _exit(0);
+    }
+    int status = 0;
+    const pid_t waited = waitpid(child, &status, 0);
+    assert(waited == child);
+    (void)waited;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
 
 /**
  * Compare two files byte-by-byte for equality.
@@ -46,10 +97,6 @@ inline bool zlibReportsCut(gzFile fp, unsigned zbuf, unsigned len) {
     if (code == Z_OK) gzErrorAtEnd(fp, &code);
     gzclose(fp);
     return code != Z_OK;
-}
-
-inline bool zlibReportsCut(const std::string& path, unsigned zbuf, unsigned len) {
-    return zlibReportsCut(gzopen(path.c_str(), "rb"), zbuf, len);
 }
 
 /**
