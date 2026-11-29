@@ -1078,8 +1078,10 @@ thread count: the Bloom filter scans split the k-mers by hash so that every
 thread replays the serial order on its own slice (`GroupScanner` in
 `include/UniqSketchUtil.hpp`), and selection has no cross-thread state. A
 query's floor is the reading of its input: each
-read file is decompressed and parsed by one thread, about 5 s per 900 MB of
-FASTQ when gzipped and 3 s when plain, however many threads hash. Linking against
+read file is decompressed and parsed by one thread, about 3 s per 900 MB of
+FASTQ when gzipped and 0.5 s when plain, however many threads hash; with the
+hashing beside it, the read pass over two such files took 4.1–4.2 s gzipped and
+1.5 s plain at 32 threads on a 120-genome index. Linking against
 [zlib-ng](https://github.com/zlib-ng/zlib-ng) in compat mode (or `LD_PRELOAD`ing
 it) decompresses 1.5× faster and took a 3 M-pair gzipped query from 5.4 s to
 4.0 s at 32 threads; the output is the same. Threads waiting for input sleep, so a
