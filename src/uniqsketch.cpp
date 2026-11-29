@@ -130,6 +130,7 @@ int main(int argc, char** argv) {
     unsigned clusterThreshold = 0;  // 0 = clustering disabled
     bool useExactCluster = false;   // --exact: use exact O(n^2) clustering instead of MinHash
     std::vector<unsigned> treeThresholds;  // empty = tree disabled
+    std::string treeList;                  // --tree's list as it was given, for the message when it is given again
     std::vector<TreeNode> tree;            // the hierarchy, when --tree is used
     std::string treeFileArg;               // --tree-file: the hierarchy is read from this file, not clustered
     bool treeFileGiven = false;
@@ -173,7 +174,12 @@ int main(int argc, char** argv) {
         case OPT_TREE: {
             std::string treeArg;
             arg >> treeArg;
-            const std::string problem = parseTreeThresholds(treeArg, treeThresholds);
+            // One list. parseTreeThresholds appends, so a second --tree added its
+            // thresholds to the first one's and the two were sorted into one tree:
+            // --tree=12000,4000,300 --tree=10000,1000,300 built the six levels of
+            // 12000,10000,4000,1000,300,300, recorded as that, with exit status 0.
+            const std::string problem = treeThresholds.empty() ? parseTreeThresholds(treeArg, treeThresholds) :
+                "the option is given twice (before as --tree=" + treeList + "); the thresholds of all levels go into one list";
             if (!problem.empty()) {
                 std::cerr << PROGRAM ": --tree=" << treeArg << ": " << problem
                           << "\n  --tree takes a list of thresholds (there is no default list): k-mer counts as plain "
@@ -182,6 +188,7 @@ int main(int argc, char** argv) {
             }
             // Sort descending (coarsest first)
             std::sort(treeThresholds.begin(), treeThresholds.end(), std::greater<unsigned>());
+            treeList = treeArg;
             break;
         }
         case OPT_TREEFILE: arg >> treeFileArg; treeFileGiven = true; break;

@@ -1553,6 +1553,16 @@ def cli_flat_build_values(bindir, work):
           "exit %d and %d; the sketch %s" % (plain[0], zeros[0], "is the same" if plain[1] == zeros[1] else "differs or is missing"))
 
 
+def cli_tree_twice(bindir, work):
+    """CLI: --tree given twice is refused. The second list used to be added to the first and one tree built of both."""
+    for i, second in enumerate(["--tree=10000,1000,300", BUILD[0]]):
+        rc, said, left = cli_run(bindir, work, "tree_twice_%d" % i, "uniqsketch", cli_command("uniqsketch", [second]))
+        want = "uniqsketch: %s: the option is given twice (before as %s)" % (second, BUILD[0])
+        check("CLI", "-", "uniqsketch %s ... %s is refused: exit status 1, both lists named, nothing written" % (BUILD[0], second),
+              rc == 1 and want in said and not left,
+              "exit %d; the message %s; written: %s" % (rc, "given" if want in said else "not given", ", ".join(left) or "nothing"))
+
+
 def cli_checks(bindir, work, G):
     """The CLI stage: every command line of this block, in WORKDIR/cli."""
     if not os.path.exists(os.path.join(bindir, "comparesketch")):
@@ -1561,6 +1571,7 @@ def cli_checks(bindir, work, G):
     cli_inputs(work, G)
     cli_option_values(bindir, work, G)
     cli_flat_build_values(bindir, work)
+    cli_tree_twice(bindir, work)
 
 
 def main():
