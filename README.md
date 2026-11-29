@@ -101,7 +101,8 @@ git clone https://github.com/amazon-science/uniqsketch
 cd uniqsketch
 make
 ```
-Binaries are placed in `bin/`.
+Binaries are placed in `bin/`; `make install PREFIX=DIR` copies them to `DIR/bin` (`/usr/local/bin`
+without `PREFIX`; `DESTDIR` is honoured).
 
 ### Verifying installation
 ```bash

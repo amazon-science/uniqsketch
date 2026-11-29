@@ -1,9 +1,37 @@
-CXX=g++ -std=c++17
+# The compiler and its flags are taken from the environment or from the command
+# line, as a packager gives them (conda-build, a distribution's build system):
+#   CXX        the compiler alone [g++]; the standard is in STD, so CXX=clang++
+#              keeps C++17, and CXX="g++ -std=c++17" works as well
+#   CXXFLAGS   flags of the three tools [-O3]; a value given replaces the -O3, so
+#              it has to carry its own -O
+#   CPPFLAGS   preprocessor flags, added after this file's own (-I$PREFIX/include)
+#   LDFLAGS    linker flags, added before -lz (-L$PREFIX/lib)
+#   TESTFLAGS  flags of the test suites, which do not take CXXFLAGS [-O1]; they
+#              follow CXX, so they override an -O given with CXX
+#   PREFIX     `make install` copies the tools to $(DESTDIR)$(PREFIX)/bin [/usr/local]
+CXX ?= g++
+# The last compile flag of every line, so that C++17 holds whatever CXX, CXXFLAGS
+# and CPPFLAGS carry: a toolchain's CXXFLAGS may name a standard (conda's GCC
+# activation does), and with -std=c++14 there and STD before it, uniqsketch and
+# querysketch do not compile. Another standard is given with STD=.
+STD = -std=c++17
+CXXFLAGS ?= -O3
 # -pthread: the query engine parses reads on std::threads (QuerySketchUtil.hpp).
-CPPFLAGS=-Ivendor -pthread
+OWNFLAGS = -Ivendor -pthread
 INCLUDEPATH=-Iinclude
 LIBPATH=-lz
-OPTFLAGS=-O3 -fopenmp
+# For the tools and for the suites that run parallel code. `make OPENMP=` builds
+# all of them without OpenMP; -t is then accepted and changes next to nothing.
+OPENMP = -fopenmp
+# What the three tools are compiled with, in a variable of its own so that it can
+# be replaced whole: the sanitizer job of .github/workflows/ci.yml gives its -O1
+# with CXX and passes OPTFLAGS=-fopenmp, so that no -O3 follows the -O1.
+OPTFLAGS = $(CXXFLAGS) $(OPENMP)
+# At -O1 the seven suites take 13 to 14 s longer to compile than without
+# optimisation and 22 to 25 s less to run; at -O2 they take 28 to 30 s longer to
+# compile and 25 to 27 s less to run (g++ 7.3.1, four CPUs).
+TESTFLAGS ?= -O1
+PREFIX ?= /usr/local
 
 all:bin_dir uniqsketch querysketch comparesketch
 
@@ -16,40 +44,44 @@ comparesketch_SOURCES = src/comparesketch.cpp
 bin_dir:
 	mkdir -p bin
 
-uniqsketch:$(uniqsketch_SOURCES)
-	$(CXX) $(OPTFLAGS) $(CPPFLAGS) $(INCLUDEPATH) -o bin/$@ $^ $(LIBPATH)
+# bin_dir is an order-only prerequisite of each tool, so that one tool target
+# alone (`make querysketch` in a fresh clone) has bin/ to link into.
+uniqsketch:$(uniqsketch_SOURCES) | bin_dir
+	$(CXX) $(OPTFLAGS) $(OWNFLAGS) $(INCLUDEPATH) $(CPPFLAGS) $(STD) -o bin/$@ $^ $(LDFLAGS) $(LIBPATH)
 
-querysketch:$(querysketch_SOURCES)
-	$(CXX) $(OPTFLAGS) $(CPPFLAGS) $(INCLUDEPATH) -o bin/$@ $^ $(LIBPATH)
+querysketch:$(querysketch_SOURCES) | bin_dir
+	$(CXX) $(OPTFLAGS) $(OWNFLAGS) $(INCLUDEPATH) $(CPPFLAGS) $(STD) -o bin/$@ $^ $(LDFLAGS) $(LIBPATH)
 
-comparesketch:$(comparesketch_SOURCES)
-	$(CXX) $(OPTFLAGS) $(CPPFLAGS) $(INCLUDEPATH) -o bin/$@ $^ $(LIBPATH)
+comparesketch:$(comparesketch_SOURCES) | bin_dir
+	$(CXX) $(OPTFLAGS) $(OWNFLAGS) $(INCLUDEPATH) $(CPPFLAGS) $(STD) -o bin/$@ $^ $(LDFLAGS) $(LIBPATH)
 
 # Runs the partitioned group scan against the serial one, so it needs OpenMP.
 uniqsketchtest: test/uniqsketchtest.cpp
-	$(CXX) $(INCLUDEPATH) $(CPPFLAGS) -fopenmp -o test/$@ $^ $(LIBPATH)
+	$(CXX) $(TESTFLAGS) $(INCLUDEPATH) $(OWNFLAGS) $(CPPFLAGS) $(OPENMP) $(STD) -o test/$@ $^ $(LDFLAGS) $(LIBPATH)
 
+# Sorts index keys with parallelSort, whose bucketed path is taken on two or more
+# OpenMP threads only, so it needs OpenMP.
 querysketchtest: test/querysketchtest.cpp
-	$(CXX) $(INCLUDEPATH) $(CPPFLAGS) -o test/$@ $^ $(LIBPATH)
+	$(CXX) $(TESTFLAGS) $(INCLUDEPATH) $(OWNFLAGS) $(CPPFLAGS) $(OPENMP) $(STD) -o test/$@ $^ $(LDFLAGS) $(LIBPATH)
 
 bloomfiltertest: test/bloomfiltertest.cpp
-	$(CXX) $(INCLUDEPATH) $(CPPFLAGS) -pthread -o test/$@ $^
+	$(CXX) $(TESTFLAGS) $(INCLUDEPATH) $(OWNFLAGS) $(CPPFLAGS) $(STD) -o test/$@ $^ $(LDFLAGS)
 
 # Checks the row order of identifyDifference on several threads, so it needs OpenMP.
 comparesketchtest: test/comparesketchtest.cpp
-	$(CXX) $(INCLUDEPATH) $(CPPFLAGS) -fopenmp -o test/$@ $^ $(LIBPATH)
+	$(CXX) $(TESTFLAGS) $(INCLUDEPATH) $(OWNFLAGS) $(CPPFLAGS) $(OPENMP) $(STD) -o test/$@ $^ $(LDFLAGS) $(LIBPATH)
 
 # Builds a within-group sketch in-process (parallel job lists), so it needs OpenMP.
 treesketchtest: test/treesketchtest.cpp
-	$(CXX) $(INCLUDEPATH) $(CPPFLAGS) -fopenmp -o test/$@ $^ $(LIBPATH)
+	$(CXX) $(TESTFLAGS) $(INCLUDEPATH) $(OWNFLAGS) $(CPPFLAGS) $(OPENMP) $(STD) -o test/$@ $^ $(LDFLAGS) $(LIBPATH)
 
 headerstest: test/headerstest.cpp
-	$(CXX) $(INCLUDEPATH) $(CPPFLAGS) -o test/$@ $^ $(LIBPATH)
+	$(CXX) $(TESTFLAGS) $(INCLUDEPATH) $(OWNFLAGS) $(CPPFLAGS) $(STD) -o test/$@ $^ $(LDFLAGS) $(LIBPATH)
 
 # End-to-end: builds an index and queries it in-process, so it needs OpenMP like
 # the real tools (the pipeline functions carry omp pragmas).
 e2etest: test/e2etest.cpp
-	$(CXX) $(INCLUDEPATH) $(CPPFLAGS) -fopenmp -o test/$@ $^ $(LIBPATH)
+	$(CXX) $(TESTFLAGS) $(INCLUDEPATH) $(OWNFLAGS) $(CPPFLAGS) $(OPENMP) $(STD) -o test/$@ $^ $(LDFLAGS) $(LIBPATH)
 
 # Rule-stack test of the tree query, through the binaries: runTreeQuery lives in
 # src/querysketch.cpp, where no in-process suite can call it. Generates 16
@@ -58,8 +90,14 @@ e2etest: test/e2etest.cpp
 # stage runs command lines of all three tools that main() has to refuse.
 # The tools are file targets here, so they are rebuilt only when a source is
 # newer than the binary (the uniqsketch and querysketch targets always compile).
-bin/%: src/%.cpp $(wildcard include/*.hpp) $(wildcard vendor/*)
-	$(MAKE) bin_dir $*
+# The file targets wait for `all` or a tool target named in the same call and
+# leave the tool to it. Under -j they otherwise ran beside it: `make -j4 all
+# test` started this test before bin/uniqsketch was linked, `make -j4 all
+# install` copied what bin/ held before the call, and in a tree without bin/
+# each tool was compiled twice at the same time.
+BUILT_BY_GOALS = $(filter all uniqsketch querysketch comparesketch,$(MAKECMDGOALS))
+bin/%: src/%.cpp $(wildcard include/*.hpp) $(wildcard vendor/*) | $(BUILT_BY_GOALS)
+	$(if $(filter all $*,$(BUILT_BY_GOALS)),,$(MAKE) bin_dir $*)
 
 treerulestest: bin/uniqsketch bin/querysketch bin/comparesketch
 	python3 test/tree_rules/run_tree_rules.py bin test/tree_rules_work
@@ -69,15 +107,35 @@ treerulestest: bin/uniqsketch bin/querysketch bin/comparesketch
 test: uniqsketchtest querysketchtest bloomfiltertest comparesketchtest treesketchtest headerstest e2etest treerulestest
 	cd test && ./uniqsketchtest > /dev/null && ./querysketchtest > /dev/null && ./bloomfiltertest > /dev/null && ./comparesketchtest > /dev/null && ./treesketchtest > /dev/null && ./headerstest > /dev/null && ./e2etest > /dev/null
 
-clean:
-	rm bin/uniqsketch bin/querysketch bin/comparesketch 
+# The tools are file targets here as well: `make install` builds what is missing
+# or older than a source and copies the three, so `make` followed by
+# `make install` (which may run as another user) compiles once.
+# DESTDIR and PREFIX are quoted in the recipe, so that they may hold a space, and
+# inside quotes the shell expands no ~. zsh and a POSIX sh hand PREFIX=~/dir over
+# as it is typed (bash expands it first), which put the tools into a directory
+# named "~" under the source tree: so a leading ~ or ~/ of either is replaced by
+# $(HOME) here. A tilde that is left (~name, or no HOME) stops the install.
+expand_tilde = $(if $(and $(HOME),$(filter ~ ~/%,$(firstword $(1)))),$(patsubst ~%,$(HOME)%,$(1)),$(1))
+INSTALLBIN = $(call expand_tilde,$(DESTDIR))$(call expand_tilde,$(PREFIX))/bin
+TILDE_LEFT = $(filter ~%,$(firstword $(call expand_tilde,$(DESTDIR))) $(firstword $(call expand_tilde,$(PREFIX))))
+install: bin/uniqsketch bin/querysketch bin/comparesketch
+	$(if $(TILDE_LEFT),$(error $(TILDE_LEFT): only a leading ~ or ~/ of DESTDIR and PREFIX is expanded, and only when HOME is set; give the directory in full))
+	install -d "$(INSTALLBIN)"
+	install -m 755 bin/uniqsketch bin/querysketch bin/comparesketch "$(INSTALLBIN)"
 
-test_clean: 
-	cd test && \
-	rm uniqsketchtest \
-	querysketchtest \
-	bloomfiltertest \
-	ref_test_1.cand expected_ref_test_1.cand \
-	ref_test_2.cand expected_ref_test_2.cand \
-	test_out_uniqsketch.txt \
-	out_querysketch.tsv
+clean:
+	rm -f bin/uniqsketch bin/querysketch bin/comparesketch
+
+# What `make test` leaves under test/: the entries of .gitignore.
+test_clean:
+	cd test && rm -f uniqsketchtest querysketchtest bloomfiltertest comparesketchtest \
+		treesketchtest headerstest e2etest db_uniq_count.tsv \
+		ref_test_1.cand expected_ref_test_1.cand ref_test_2.cand expected_ref_test_2.cand \
+		out_querysketch*.tsv log_out_querysketch*.tsv logread_out_querysketch*.tsv \
+		test_out_uniqsketch.txt tree_A.fa tree_B.fa tree_C.fa tree_out.tsv \
+		tree_test_index.tsv cmp_*
+	rm -rf test/e2e_work test/tree_rules_work
+
+.PHONY: all bin_dir uniqsketch querysketch comparesketch install clean test_clean \
+	test treerulestest uniqsketchtest querysketchtest bloomfiltertest \
+	comparesketchtest treesketchtest headerstest e2etest
