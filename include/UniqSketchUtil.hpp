@@ -1222,7 +1222,18 @@ SketchStat getUniqSet(const UniqSketchConfig& cfg, const std::string& fPath, uns
     if (cands.empty()) return {0, 0};
 
     // The contig column of the sketch: the header's first whitespace-delimited
-    // token, which is what parsing the text candidate lines yielded.
+    // token, which is what parsing the text candidate lines yielded. A header
+    // without one gives "-": that of a file whose first line is ">" alone (a
+    // later line of ">" alone leaves the header before it in force, scanFasta),
+    // and a line of ">" and a tab wherever it stands (a blank after the ">" is
+    // "_" by now, scanFasta, and is the contig's name). The column was left
+    // empty, and a line with an empty column is five fields to the readers that
+    // split it at runs of white space, the query's loader and the within-group
+    // selection. One such reference among the 16 genomes of test/tree_rules
+    // built with exit status 0 an index of which every tree query stopped
+    // ("Error in parsing uniqsketch entry"), and the reference's within-group
+    // signatures, read back from these lines, were dropped without a word (599
+    // of 599).
     std::vector<std::string> contigToken(nRuns);
     for (size_t r = 0; r < nRuns; r++) {
         const std::string& n = cand.runs[r].name;
@@ -1230,7 +1241,7 @@ SketchStat getUniqSet(const UniqSketchConfig& cfg, const std::string& fPath, uns
         while (b < n.size() && std::isspace(static_cast<unsigned char>(n[b]))) ++b;
         size_t e = b;
         while (e < n.size() && !std::isspace(static_cast<unsigned char>(n[e]))) ++e;
-        contigToken[r] = n.substr(b, e - b);
+        contigToken[r] = e > b ? n.substr(b, e - b) : "-";
     }
     const std::string baseId = getBaseId(fPath);
 
