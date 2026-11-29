@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "SketchPairsUtil.hpp"   // before TreeSketchUtil.hpp, as in uniqsketch
 #include "TreeSketchUtil.hpp"
 #include "TreeFileUtil.hpp"
 #include "GroupSketchUtil.hpp"
@@ -1302,6 +1303,353 @@ void testSharedSketchHashes() {
     std::cerr << "PASSED: Test shared sketch hash counts\n";
 }
 
+// The order buildHierarchicalTree gives the tree of a set above the dense limit
+// (directPairRefs(), SketchPairsUtil.hpp), as its comment states it: the leaves in
+// list order; the nodes numbered level by level from the finest, within a level by
+// their first reference in the list; a node's children in that order; a node named
+// after the representative of its first child among those with the most k-mers.
+// `kmerCount[i]` is the k-mer count of leaf i.
+static void assertTreeInListOrder(const std::vector<TreeNode>& tree, const std::vector<size_t>& kmerCount) {
+    const size_t n = kmerCount.size();
+    std::vector<unsigned> first(tree.size()), rep(tree.size());      // node -> its first leaf, its representative
+    for (size_t i = 0; i < tree.size(); i++) {
+        const TreeNode& node = tree[i];
+        assert(node.id == i && node.isLeaf == (i < n));
+        if (node.isLeaf) { first[i] = rep[i] = static_cast<unsigned>(i); continue; }
+        assert(node.children.size() >= 2);
+        for (size_t c = 0; c < node.children.size(); c++) {
+            assert(node.children[c] < i && tree[node.children[c]].parentId == static_cast<int>(i));
+            if (c > 0) assert(first[node.children[c - 1]] < first[node.children[c]]);
+        }
+        first[i] = first[node.children[0]];
+        rep[i] = rep[node.children[0]];
+        for (unsigned c : node.children)
+            if (kmerCount[rep[c]] > kmerCount[rep[i]]) rep[i] = rep[c];
+        assert(node.filePath == tree[rep[i]].filePath);
+        assert(node.name == "cluster_L" + std::to_string(node.level) + "_" + tree[rep[i]].name);
+        if (i > n) {
+            assert(tree[i - 1].level >= node.level);
+            if (tree[i - 1].level == node.level) assert(first[i - 1] < first[i]);
+        }
+    }
+}
+
+// The tree step above the dense limit: the merge candidates counted without the
+// pair map (sketchPairsBelow, SketchPairsUtil.hpp), and the tree
+// buildHierarchicalTree makes of them, sent there by lowering directPairRefs().
+//
+// The pairs. On the 40 sketches of testSharedSketchHashes, one without hashes, one
+// cut short and one that shares no hash with any other, against the map of
+// countSharedSketchHashes at the constants of a build (dense counts) and on the
+// loop it runs above the dense limit with hashes over the cap: the same pairs with
+// the same estimates, bit for bit, row i holding the pairs (i, j) with j ascending
+// and allocated at its size, on 1, 2 and 8 threads and with four limits. The sketch
+// that shares no hash is in no row, as it is in no pair of the map, though its 900
+// k-mers, the estimate of a pair without a common hash, lie below three of the
+// limits. More shared hashes than the lists can be numbered for are refused, and
+// no row is returned.
+//
+// The tree, on 56 genomes with no two k-mer counts alike (4 families of the 14
+// members of testMergeCandidates, with its thresholds, the finest 0: two members
+// lie 0 apart and merge at 30, not at 0), sketched at 2 000 and at 300 hashes: the
+// pairs of the real sketches are the map's; with as many references as the limit
+// the tree is the map path's file, with one more it takes the direct path; that
+// tree has the map path's nodes by level, leaves and representative, is in list
+// order (assertTreeInListOrder), is named as a --tree-file build would name it and
+// is one file on 1, 2 and 8 threads.
+//
+// Ties. 12 families of five genomes, a family's members 12 apart in the list, in
+// six orders. X1, X2, Y1, Y2 and Z are the family's sequence with 0, 1, 4, 5 and
+// 23 sites substituted, 21 k-mers apart for every site between two of them, and
+// all of one length, so of one k-mer count; in the sixth order X2 is seven bases
+// shorter. With thresholds of 400, 100 and 30: {X1, X2} and {Y1, Y2} at 30, each
+// standing by its first member in the list, or by X1 where X2 is shorter; the two
+// nodes join at 100 unless they stand by X1 and Y2, 105 apart, and their node
+// stands by the representative of the one whose first reference comes first; Z,
+// 399 and 378 from Y1 and Y2 and 483 and 462 from X1 and X2, joins at 400 where
+// that node stands by a Y, and joins the two nodes there where they stand by X1
+// and Y2. So the list order alone decides the groups, and the sixth order tells
+// the first child's representative (X1, listed fourth) from the tied
+// representative listed first (Y1).
+void testSketchPairsBelow() {
+    std::cerr << "START: Test the tree step above the dense limit... \t";
+#ifdef _OPENMP
+    const int threadsBefore = omp_get_max_threads();
+#else
+    const int threadsBefore = 1;
+#endif
+    auto setThreads = [](int threads) {
+#ifdef _OPENMP
+        omp_set_num_threads(threads);
+#else
+        (void) threads;
+#endif
+    };
+    struct P { unsigned i, j; double est; };
+    // The candidate statements of buildHierarchicalTree on a pair map, sorted by (i, j).
+    auto fromMap = [](const std::unordered_map<uint64_t, uint32_t>& shared, const std::vector<std::vector<uint64_t>>& sketches,
+                      const std::vector<size_t>& kmerCount, double limit) {
+        std::vector<P> out;
+        for (const auto& kv : shared) {
+            const unsigned i = static_cast<unsigned>(kv.first >> 32), j = static_cast<unsigned>(kv.first & 0xffffffffu);
+            const size_t denom = std::min(sketches[i].size(), sketches[j].size());
+            if (denom == 0) continue;
+            const double overlap = static_cast<double>(kv.second) / static_cast<double>(denom);
+            const double est = static_cast<double>(std::min(kmerCount[i], kmerCount[j])) * (1.0 - overlap);
+            if (est < limit) out.push_back({i, j, est});
+        }
+        std::sort(out.begin(), out.end(), [](const P& a, const P& b) { return a.i != b.i ? a.i < b.i : a.j < b.j; });
+        return out;
+    };
+    // The rows of sketchPairsBelow are those pairs: row i the pairs (i, j), j ascending, allocated at its size.
+    auto sameAsRows = [](const std::vector<P>& expected, const std::vector<std::vector<SketchPairEstimate>>& rows, size_t n) {
+        if (rows.size() != n) return false;
+        size_t p = 0;
+        for (size_t i = 0; i < n; i++) {
+            if (rows[i].capacity() != rows[i].size()) return false;
+            for (const SketchPairEstimate& got : rows[i]) {
+                if (p == expected.size() || got.i != i || got.i != expected[p].i || got.j != expected[p].j ||
+                    std::memcmp(&got.est, &expected[p].est, sizeof(double)) != 0) return false;
+                ++p;
+            }
+        }
+        return p == expected.size();
+    };
+    size_t compared = 0;
+    {
+        std::vector<std::vector<uint64_t>> sketches(43);
+        std::vector<size_t> kmerCount(43);
+        uint64_t x = 0x9E3779B97F4A7C15ull;
+        auto next = [&] { x ^= x << 13; x ^= x >> 7; x ^= x << 17; return x; };
+        std::vector<uint64_t> common(50), pairs(400);
+        for (auto& h : common) h = next();
+        for (auto& h : pairs) h = next();
+        for (unsigned i = 0; i < 40; i++) {
+            std::unordered_set<uint64_t> s;
+            for (unsigned c = 0; c < 50; c++) if ((i + c) % 3) s.insert(common[c]);
+            for (unsigned p = 0; p < 400; p++) if (p % 40 == i || (p * 7) % 40 == i) s.insert(pairs[p]);
+            while (s.size() < 300) s.insert(next());
+            sketches[i].assign(s.begin(), s.end());
+            std::sort(sketches[i].begin(), sketches[i].end());
+            kmerCount[i] = 5000 + 37 * i;
+        }
+        sketches[40].clear(); kmerCount[40] = 10;                                                    // no hashes: in no pair
+        sketches[41].assign(sketches[3].begin(), sketches[3].begin() + 120); kmerCount[41] = 2100;   // a short sketch
+        for (unsigned h = 0; h < 150; h++) sketches[42].push_back(next());                           // hashes of its own: in no pair,
+        std::sort(sketches[42].begin(), sketches[42].end()); kmerCount[42] = 900;                    // whatever the limit
+        const std::unordered_map<uint64_t, uint32_t> dense = countSharedSketchHashes(sketches, 20000);
+        const std::unordered_map<uint64_t, uint32_t> loop = countSharedSketchHashes(sketches, 20, 10);   // above the limit, hashes over the cap
+        std::vector<std::vector<SketchPairEstimate>> rows;
+        for (double limit : {1e300, 4000.0, 1500.0, 0.0}) {
+            const std::vector<P> expected = fromMap(dense, sketches, kmerCount, limit);
+            const std::vector<P> expectedLoop = fromMap(loop, sketches, kmerCount, limit);
+            assert(expected.size() == expectedLoop.size());
+            for (size_t p = 0; p < expected.size(); p++)
+                assert(expectedLoop[p].i == expected[p].i && expectedLoop[p].j == expected[p].j && expectedLoop[p].est == expected[p].est);
+            for (int threads : {1, 2, 8}) {
+                setThreads(threads);
+                assert(sketchPairsBelow(sketches, kmerCount, limit, rows).empty());
+                assert(sameAsRows(expected, rows, sketches.size()));
+                compared += expected.size();
+            }
+        }
+        const std::vector<P> all = fromMap(dense, sketches, kmerCount, 1e300);
+        assert(all.size() > 780 && fromMap(dense, sketches, kmerCount, 0.0).empty());   // the 780 pairs of the 40, and the short sketch's
+        bool cutFrom = false;                                          // the short sketch and the one it is cut from: 0 apart
+        for (const P& p : all) cutFrom = cutFrom || (p.i == 3 && p.j == 41 && p.est == 0.0);
+        assert(cutFrom);
+        for (const P& p : all) assert(p.i != 40 && p.j != 40);         // the sketch without hashes is in no pair
+        for (const P& p : all) assert(p.i != 42 && p.j != 42);         // nor is the one that shares no hash
+        // The hashes held by two sketches or more are the lists the function numbers:
+        // one fewer than there are is refused, as many are counted.
+        std::unordered_map<uint64_t, unsigned> held;
+        for (const std::vector<uint64_t>& sketch : sketches) for (uint64_t h : sketch) ++held[h];
+        size_t lists = 0;
+        for (const auto& kv : held) lists += kv.second >= 2;
+        assert(lists > 400);
+        const std::string refused = sketchPairsBelow(sketches, kmerCount, 1e300, rows, lists - 1);
+        assert(refused.find("more than " + std::to_string(lists - 1) + " sketch hashes") == 0 && rows.empty());
+        assert(sketchPairsBelow(sketches, kmerCount, 1e300, rows, lists).empty() && sameAsRows(all, rows, sketches.size()));
+    }
+
+    auto contents = [](const std::string& f) { std::ifstream in(f); return std::string((std::istreambuf_iterator<char>(in)), {}); };
+    // The internal nodes of a tree by level, representative and leaves.
+    auto nodes = [](const std::vector<TreeNode>& tree) {
+        std::set<std::string> out;
+        std::function<void(unsigned, std::set<unsigned>&)> leaves = [&](unsigned id, std::set<unsigned>& acc) {
+            if (tree[id].isLeaf) { acc.insert(id); return; }
+            for (unsigned c : tree[id].children) leaves(c, acc);
+        };
+        for (const TreeNode& node : tree) {
+            if (node.isLeaf) continue;
+            std::set<unsigned> acc; leaves(node.id, acc);
+            std::string key = std::to_string(node.level) + " " + node.name + " " + node.filePath + ":";
+            for (unsigned l : acc) key += " " + std::to_string(l);
+            out.insert(key);
+        }
+        return out;
+    };
+    // The tree as a --tree-file build names it: the same nodes, named again by treeFileRepresentatives.
+    auto namedFromFile = [](std::vector<TreeNode> tree, const std::vector<size_t>& kmerCount) {
+        for (TreeNode& node : tree) if (!node.isLeaf) { node.name.clear(); node.filePath.clear(); }
+        treeFileRepresentatives(tree, kmerCount);
+        return tree;
+    };
+    const unsigned k = 21;
+    const size_t limitBefore = directPairRefs();
+    assert(limitBefore == 20000);                    // the size up to which the trees are the validated ones
+
+    // No two k-mer counts alike: the fixture of testMergeCandidates, 4 families.
+    size_t nodesCompared = 0;
+    {
+        const unsigned families = 4;
+        const std::vector<unsigned> steps = {0, 1, 2, 3, 6, 7, 11, 12, 30, 31, 34, 34, 61, 62};
+        const std::vector<unsigned> cut   = {2, 9, 5, 12, 8, 4, 1, 10, 0, 6, 3, 7, 11, 13};
+        std::vector<std::string> refs;
+        const std::string shared = randDNA(150, 900);
+        for (unsigned f = 0; f < families; f++) {
+            const std::string base = shared + randDNA(1450, 901 + f);
+            for (unsigned m = 0; m < steps.size(); m++) {
+                std::string s = base;
+                for (unsigned t = 0; t < steps[m]; t++) { char& c = s[180 + 22 * t]; c = (c == 'A') ? 'C' : 'A'; }
+                const std::string path = "dp_" + std::to_string(f) + "_" + std::to_string(m) + ".fa";
+                writeFasta(path, s.substr(0, s.size() - cut[m] - 20 * f));        // no two genomes of one length
+                refs.push_back(path);
+            }
+        }
+        const size_t n = refs.size();
+        const std::vector<unsigned> thresholds = {700, 400, 100, 30, 0};
+        for (unsigned sketchSize : {MINHASH_SKETCH_SIZE, 300u}) {
+            std::vector<std::vector<uint64_t>> sketches(n);
+            std::vector<size_t> kmerCount(n, 0);
+            for (size_t i = 0; i < n; i++) sketches[i] = clusterMinhashSketch(refs[i], k, sketchSize, kmerCount[i]);
+            for (size_t i = 0; i < n; i++)
+                for (size_t j = i + 1; j < n; j++) assert(kmerCount[i] != kmerCount[j]);
+            const std::vector<P> expected = fromMap(countSharedSketchHashes(sketches, 20000), sketches, kmerCount, 700.0);
+            assert(expected.size() > 100);
+            std::vector<std::vector<SketchPairEstimate>> rows;
+            assert(sketchPairsBelow(sketches, kmerCount, 700.0, rows).empty() && sameAsRows(expected, rows, n));
+            compared += expected.size();
+
+            setThreads(threadsBefore);
+            const std::vector<TreeNode> byMap = buildHierarchicalTree(refs, thresholds, k, 1, 16, 100000, "dp_map.tsv", sketchSize);
+            assert(byMap.size() > n + 10);                                // the fixture merges at every level
+            directPairRefs() = n;                                         // as many references as the limit: the map path
+            buildHierarchicalTree(refs, thresholds, k, 1, 16, 100000, "dp_at_limit.tsv", sketchSize);
+            assert(contents("dp_at_limit.tsv") == contents("dp_map.tsv"));
+            directPairRefs() = n - 1;                                     // one more than the limit: the direct path
+            std::string file;
+            for (int threads : {1, 2, 8}) {
+                setThreads(threads);
+                const std::vector<TreeNode> direct = buildHierarchicalTree(refs, thresholds, k, 1, 16, 100000, "dp_direct.tsv", sketchSize);
+                assert(nodes(direct) == nodes(byMap));
+                assertTreeInListOrder(direct, kmerCount);
+                assert(nodes(namedFromFile(direct, kmerCount)) == nodes(direct));
+                if (threads == 1) file = contents("dp_direct.tsv");
+                assert(!file.empty() && contents("dp_direct.tsv") == file);   // one tree file whatever the thread count
+                nodesCompared += direct.size() - n;
+            }
+            directPairRefs() = limitBefore;
+        }
+        for (const std::string& f : refs) std::remove(f.c_str());
+        std::remove("dp_map.tsv"); std::remove("dp_at_limit.tsv"); std::remove("dp_direct.tsv");
+    }
+
+    // Ties in the k-mer count.
+    {
+        enum Member { X1, X2, Y1, Y2, Z };
+        const unsigned sites[5] = {0, 1, 4, 5, 23};
+        // What a family builds: the members X and Y stand by, the member the node of X
+        // and Y at 100 stands by (-1: they do not join there) and the member the node
+        // at 400 stands by (-1: none).
+        struct Order { Member slot[5]; bool shortX2; Member repX, repY; int rep100, rep400; };
+        const std::vector<Order> orders = {
+            {{X1, X2, Y1, Y2, Z}, false, X1, Y1, X1, -1},      // X first: the node stands by X1, and Z stays out
+            {{Y1, Y2, X1, X2, Z}, false, X1, Y1, Y1, Y1},      // Y first: it stands by Y1, and Z joins
+            {{X1, X2, Y2, Y1, Z}, false, X1, Y2, -1, X1},      // X1 and Y2: no node at 100, one of the three at 400
+            {{Z, X2, X1, Y1, Y2}, false, X2, Y1, X2, -1},      // X2 and Y1, X first
+            {{Y2, X2, X1, Y1, Z}, false, X2, Y2, Y2, Y2},      // X2 and Y2, Y first
+            {{X2, Y1, Y2, X1, Z}, true, X1, Y1, X1, -1},       // X stands by its larger member, and comes first
+        };
+        const unsigned families = 12;
+        std::vector<std::string> refs(families * 5);
+        auto leafOf = [&](unsigned family, Member member) {
+            const Order& order = orders[family % orders.size()];
+            for (unsigned s = 0; s < 5; s++) if (order.slot[s] == member) return s * families + family;
+            return 0u;
+        };
+        const std::string shared = randDNA(150, 950);
+        for (unsigned f = 0; f < families; f++) {
+            const std::string base = shared + randDNA(1450, 951 + f);
+            for (Member member : {X1, X2, Y1, Y2, Z}) {
+                std::string s = base;
+                for (unsigned t = 0; t < sites[member]; t++) { char& c = s[180 + 22 * t]; c = (c == 'A') ? 'C' : 'A'; }
+                if (member == X2 && orders[f % orders.size()].shortX2) s.resize(s.size() - 7);
+                const std::string path = "dt_" + std::to_string(f) + "_" + std::to_string(member) + ".fa";
+                writeFasta(path, s);
+                refs[leafOf(f, member)] = path;
+            }
+        }
+        const size_t n = refs.size();
+        std::vector<size_t> kmerCount(n, 0);
+        for (size_t i = 0; i < n; i++) clusterMinhashSketch(refs[i], k, MINHASH_SKETCH_SIZE, kmerCount[i]);
+        for (unsigned f = 0; f < families; f++)
+            for (Member member : {X1, X2, Y1, Y2, Z})
+                assert(kmerCount[leafOf(f, member)] == (member == X2 && orders[f % orders.size()].shortX2 ? 1573u : 1580u));
+        const std::vector<unsigned> thresholds = {400, 100, 30};
+        directPairRefs() = 0;
+        std::string file;
+        size_t internal = 0;
+        for (int threads : {1, 2, 8}) {
+            setThreads(threads);
+            const std::vector<TreeNode> tree = buildHierarchicalTree(refs, thresholds, k, 1, 16, 100000, "dt_tree.tsv");
+            assertTreeInListOrder(tree, kmerCount);
+            assert(nodes(namedFromFile(tree, kmerCount)) == nodes(tree));
+            if (threads == 1) file = contents("dt_tree.tsv");
+            assert(!file.empty() && contents("dt_tree.tsv") == file);
+            internal = tree.size() - n;
+            size_t expectedNodes = 0;
+            for (unsigned f = 0; f < families; f++) {
+                const Order& order = orders[f % orders.size()];
+                auto named = [&](unsigned level, int member) {
+                    return "cluster_L" + std::to_string(level) + "_dt_" + std::to_string(f) + "_" + std::to_string(member);
+                };
+                assert(tree[leafOf(f, X1)].parentId != -1 && tree[leafOf(f, Y1)].parentId != -1);
+                const TreeNode& x = tree[tree[leafOf(f, X1)].parentId];
+                const TreeNode& y = tree[tree[leafOf(f, Y1)].parentId];
+                assert(x.level == 2 && x.children.size() == 2 && tree[leafOf(f, X2)].parentId == static_cast<int>(x.id));
+                assert(y.level == 2 && y.children.size() == 2 && tree[leafOf(f, Y2)].parentId == static_cast<int>(y.id));
+                assert(x.name == named(2, order.repX) && y.name == named(2, order.repY));
+                const int z = tree[leafOf(f, Z)].parentId;
+                expectedNodes += 2 + (order.rep100 >= 0) + (order.rep400 >= 0);
+                if (order.rep100 >= 0) {
+                    assert(x.parentId != -1 && x.parentId == y.parentId);
+                    const TreeNode& xy = tree[x.parentId];
+                    assert(xy.level == 1 && xy.children.size() == 2 && xy.name == named(1, order.rep100));
+                    if (order.rep400 >= 0) {
+                        assert(xy.parentId != -1 && z == xy.parentId);
+                        const TreeNode& top = tree[xy.parentId];
+                        assert(top.level == 0 && top.children.size() == 2 && top.parentId == -1 && top.name == named(0, order.rep400));
+                    } else {
+                        assert(xy.parentId == -1 && z == -1);
+                    }
+                } else {
+                    assert(x.parentId != -1 && x.parentId == y.parentId && z == x.parentId);
+                    const TreeNode& top = tree[x.parentId];
+                    assert(top.level == 0 && top.children.size() == 3 && top.parentId == -1 && top.name == named(0, order.rep400));
+                }
+            }
+            assert(internal == expectedNodes);
+        }
+        directPairRefs() = limitBefore;
+        for (const std::string& f : refs) std::remove(f.c_str());
+        std::remove("dt_tree.tsv");
+        nodesCompared += internal;
+    }
+    setThreads(threadsBefore);
+    std::cerr << "PASSED: Test the tree step above the dense limit (" << compared << " pairs, " << nodesCompared << " nodes compared)\n";
+}
+
 // ntCard's estimate from samples is the counter table's. getCardinality samples
 // every file (ntSample) and estimates from the merged samples
 // (estimateCardinality); getCardinalityDense counts into the table, as
@@ -1990,6 +2338,7 @@ int main() {
     testBuildHierarchicalTree();
     testMergeCandidates();
     testSharedSketchHashes();
+    testSketchPairsBelow();
     testCardinalitySamples();
     testCountKmerPositions();
     testTreeFileDefect();

@@ -418,6 +418,32 @@ single linkage over all genomes makes of the same estimates. The estimate of a p
 follows the k-mers its larger genome has and the smaller lacks (see the MinHash sketch
 size, below).
 
+**More than 20 000 references.** Up to 20 000 references a level takes its groups in the
+order of a hash table of the C++ runtime, and the tree of a set is the one it always
+was. Above 20 000 the pairs of references are counted directly, each reference against
+every later one, and a level takes its groups in the order of their first member: the
+nodes are numbered level by level from the finest and, within a level, by their first
+reference in the list; a node's children are listed in that order; and where
+representatives tie for the most k-mers, the one of the first child stands for the node
+in the merges, as in a tree read with `--tree-file` (below). `tree_index.tsv` is then
+decided by the references, their order in the list and the thresholds alone. The index
+of such a set is not, file for file, the one that a build before this rule (up to
+commit `b7a7892`) made of it. The leaves and the leaf sketch are the same. Where no two
+k-mer counts tie, the nodes are the same by level, leaf set and representative, under
+other numbers and with their children in another order, and what is numbered after the
+tree differs with them: on 21 000 generated genomes of 5 kb in 420 unrelated families
+(`--tree=2000,700,200 -c100 -k81`), `tree_index.tsv`, `node_representatives.tsv`,
+`sketch_group.tsv` and the three level sketches are other files, and the 3 328
+directories `groups/g<i>/` hold the same candidate files under other numbers, while the
+leaf sketch, `leaves.tsv`, `build_params.tsv`, `reachability.tsv` and
+`ancestor_signatures.tsv` are the same files, the 3 748 nodes have the same names, the
+level sketches hold the same signatures under other numbers, and a query returns the
+same table. Where counts tie, another member can stand for a node, and the groups can
+differ. A list that grows past 20 000 references changes rule: 20 001 generated genomes
+of 2.3 kb whose k-mer counts tie within a family keep 4 650 of the 4 652 nodes of the
+tree of their first 20 000, 885 of them under another representative. No set of real
+genomes of that size has been built; the largest validated index has 5 493 references.
+
 At every level, each reference is represented by the cluster that spans that level
 on its path to the root, or by itself if it never clustered, so a level's sketch
 covers every reference in the index. A cluster's signatures are k-mers that occur

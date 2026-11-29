@@ -101,7 +101,16 @@ inline std::vector<TreeNode> buildHierarchicalTree(
     // (countSharedSketchHashes; 458 s of the 5 493-genome build as map increments,
     // the same map in the same order from dense counts now).
     const size_t POPULAR_CAP = 20000;  // hashes in more references are counted by bit sets, not pair by pair
+#ifdef SKETCHPAIRSUTIL_HPP_
+    // In uniqsketch, which includes SketchPairsUtil.hpp: above directPairRefs()
+    // references, 20 000, the map is not built and the pairs are counted directly
+    // (sketchPairsBelow, below). querysketch compiles the line after #else, as before.
+    const bool direct = n > directPairRefs();
+    std::unordered_map<uint64_t, uint32_t> sharedCnt;
+    if (!direct) sharedCnt = countSharedSketchHashes(sketches, POPULAR_CAP);
+#else
     std::unordered_map<uint64_t, uint32_t> sharedCnt = countSharedSketchHashes(sketches, POPULAR_CAP);
+#endif
 
     // The merge candidates: the pairs whose estimate is below the largest threshold,
     // each with its estimate, in the map's iteration order. No other pair can merge
@@ -139,6 +148,20 @@ inline std::vector<TreeNode> buildHierarchicalTree(
         const double uniqueEst = static_cast<double>(std::min(kmerCount[i], kmerCount[j])) * (1.0 - overlap);
         if (uniqueEst < maxThreshold) candidates.push_back({i, j, uniqueEst});
     }
+#ifdef SKETCHPAIRSUTIL_HPP_
+    // Above the limit, where no map was built: the same pairs with the same
+    // estimates, row i holding the pairs (i, j), each pair once. The levels walk
+    // the list and then the rows: above the limit the list is empty, up to it the
+    // rows are.
+    std::vector<std::vector<SketchPairEstimate>> directRows;
+    if (direct) {
+        const std::string problem = sketchPairsBelow(sketches, kmerCount, maxThreshold, directRows);
+        if (!problem.empty()) {
+            std::cerr << "Error: " << problem << "\n";
+            exit(EXIT_FAILURE);
+        }
+    }
+#endif
 
     // Build tree nodes: start with leaf nodes for each reference
     std::vector<TreeNode> tree;
@@ -203,14 +226,63 @@ inline std::vector<TreeNode> buildHierarchicalTree(
             unsigned a = find(ii->second), b = find(jj->second);
             if (a != b) parent[a] = b;
         }
+#ifdef SKETCHPAIRSUTIL_HPP_
+        // The rows of the direct pass, by the statements of the loop above.
+        for (const std::vector<SketchPairEstimate>& row : directRows)
+            for (const SketchPairEstimate& c : row) {
+                if (!(c.est < threshold)) continue;
+                auto ii = repToIdx.find(c.i);
+                auto jj = repToIdx.find(c.j);
+                if (ii == repToIdx.end() || jj == repToIdx.end()) continue;
+                unsigned a = find(ii->second), b = find(jj->second);
+                if (a != b) parent[a] = b;
+            }
+#endif
 
         std::unordered_map<unsigned, std::vector<unsigned>> groups;
         for (unsigned c = 0; c < m; c++) groups[find(c)].push_back(c);
 
         std::vector<ActiveCluster> next;
         next.reserve(groups.size());
+#ifdef SKETCHPAIRSUTIL_HPP_
+        // The order in which a level takes its groups reaches the file. It numbers
+        // the level's nodes, and it is the order of the clusters at the next level:
+        // that of the children of every node above, and the one in which the first
+        // of several representatives with the same k-mer count comes to stand for a
+        // node, which decides what that node merges with from there on. The map
+        // hands the groups out in the order of its hash table, which belongs to the
+        // C++ runtime. With the groups of 21 000 synthetic references taken in that
+        // order, 7 938 of 7 940 nodes have another id under the libstdc++ of GCC
+        // 10.5 than under that of g++ 7.3.1, and where k-mer counts tie the two
+        // trees have 7 903 and 7 825 nodes, 7 598 of them in common. Up to
+        // directPairRefs() references that order is kept, because the validated
+        // trees are written in it. Above, the groups are taken in the order of
+        // their first member. The clusters start in list order, so at every level
+        // they stand in the order of their first reference in the list: the nodes
+        // are numbered level by level from the finest, within a level by their
+        // first reference; a node's children are listed in that order; and where
+        // representatives tie for the most k-mers, the one of the first child
+        // stands for the node, as for a tree read from a file
+        // (treeFileRepresentatives). The tree file of such a set is then a function
+        // of the references, their order in the list and the thresholds: the thread
+        // count, the order of the candidate pairs, the root a union ends on and the
+        // hash table have no part in it.
+        std::vector<std::vector<unsigned>*> walk;
+        walk.reserve(groups.size());
+        if (direct) {
+            for (unsigned c = 0; c < m; c++) {
+                std::vector<unsigned>& group = groups.find(find(c))->second;
+                if (group.front() == c) walk.push_back(&group);
+            }
+        } else {
+            for (auto& kv : groups) walk.push_back(&kv.second);
+        }
+        for (std::vector<unsigned>* group : walk) {
+            auto& members = *group;
+#else
         for (auto& kv : groups) {
             auto& members = kv.second;
+#endif
             if (members.size() == 1) {
                 next.push_back(active[members[0]]);   // no merge at this level; carry up
                 continue;
