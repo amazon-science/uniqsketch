@@ -2159,9 +2159,10 @@ def cli_inputs(work, G):
         fh.write("genomes/D.fa\ngenomes/U.fa\n")
     # References comparesketch cannot use, each in a list of its own with genome U (cli/<name>.txt): genome D as a
     # gzip stream cut to half its bytes, three files that begin as bzip2, xz and zip files do, D without its header
-    # line and with four lines of sequence before it, a sequence one base short of k, and an empty file. And two
-    # it can: D as a whole gzip file, and D behind comment lines and a blank one (in a directory of its own, the
-    # file's name being the genome's in the table).
+    # line and with four lines of sequence before it. Two it compares as genomes of no k-mer positions, with a
+    # warning: a sequence one base short of k, and an empty file. And two it compares as genome D: D as a whole gzip
+    # file, and D behind comment lines and a blank one (in a directory of its own, the file's name being the genome's
+    # in the table).
     with open(os.path.join(work, "genomes", "D.fa"), "rb") as fh:
         fasta = fh.read()
     lines = fasta.split(b"\n")
@@ -2334,13 +2335,20 @@ UNUSABLE_REFERENCES = [
     ("zip", "zip.fa.zip", " is zip-compressed; references must be plain or gzip-compressed"),
     ("nohdr", "nohdr.fa", ": text before the first header line: line 1 starts with '{base}', not '>'"),
     ("late", "late.fa", ": text before the first header line: line 1 starts with '{base}', not '>'"),
+]
+
+# A reference that holds no k-mer of length k, which comparesketch compares as the genome of no k-mer positions it
+# is, as it always did, and now names after "Warning: " with the reason, as uniqsketch names such a file: the list
+# (cli_inputs), the file, and the reason.
+WARNED_REFERENCES = [
     ("short", "short.fa", ": no k-mer of length %d (1 sequence(s), the longest of %d bases)" % (KMER, KMER - 1)),
     ("empty", "empty.fa", ": no k-mer of length %d (no sequence)" % KMER),
 ]
 
 
 def cli_compare_inputs(bindir, work, G):
-    """CLI: comparesketch names a reference it cannot use and writes no row; before, each of them got rows, exit status 0."""
+    """CLI: comparesketch names a reference it cannot use and writes no row, and warns of one without a k-mer, whose
+    rows are zeros; before, each of them got rows, exit status 0, and nothing was said."""
     def compare(name, list1, list2, options=()):
         rc, said, _ = cli_run(bindir, work, name, "comparesketch", ["-t", "2", "-k%d" % KMER, "-o", "@OUT@/sim.tsv"] +
                               list(options) + ["%s/%s.txt" % (CLI, list1), "%s/%s.txt" % (CLI, list2)])
@@ -2354,6 +2362,22 @@ def cli_compare_inputs(bindir, work, G):
         return len(errors) == len(lists) and all(l.startswith("Error: %s/%s" % (CLI, reasons[lst][0])) and reasons[lst][1] in l
                                                  for l, lst in zip(errors, lists))
 
+    def warned(said, *lists):
+        """The "Warning: " lines are those of these files and no other, in this order, each with its reason and what follows."""
+        warnings = [l for l in said.splitlines() if l.startswith("Warning: ")]
+        line = {lst: "Warning: %s/%s%s; its rows have similarity 0" % (CLI, file, reason) for lst, file, reason in WARNED_REFERENCES}
+        return warnings == [line[lst] for lst in lists]
+
+    def rows(list1, list2):
+        """The table of two lists of genome names: a name without a k-mer (short, empty) has no position."""
+        table = ["ref1\tref2\tuniq_ref1\tall_ref1\tsimilarity"]
+        for ref1 in list1:
+            for ref2 in list2:
+                n = len(G[ref2]) - KMER + 1 if ref2 in G else 0
+                found = ref1 == ref2 and n > 0
+                table.append("%s\t%s\t%d\t%d\t%d" % (ref2, ref1, 0 if found else n, n, found))
+        return ("\n".join(table) + "\n").encode()
+
     def left(table):
         return "none or empty" if not table else "%d bytes" % len(table)
 
@@ -2364,6 +2388,14 @@ def cli_compare_inputs(bindir, work, G):
             check("CLI", "-", "comparesketch with %s in %s: the table of the plain file" % (what, side),
                   rc == 0 and plain and table == plain,
                   "exit %d; the table %s" % (rc, "is the same" if table == plain else "differs or is missing"))
+    for lst, file, reason in WARNED_REFERENCES:
+        for side, lists, names in (("LIST2", ("pair", lst), (("D", "U"), (lst, "U"))), ("LIST1", (lst, "pair"), ((lst, "U"), ("D", "U")))):
+            rc, said, table = compare("%s_%s" % (lst, side), *lists)
+            check("CLI", "-", "comparesketch with %s in %s: exit status 0, \"Warning: %s/%s%s; its rows have similarity 0\" once "
+                  "and no error, and the table with its rows of zeros" % (file, side, CLI, file, reason),
+                  rc == 0 and warned(said, lst) and named(said) and table == rows(*names),
+                  "exit %d; the file %s; table: %s" % (rc, "warned of once" if warned(said, lst) else "not warned of alone and with "
+                                                         "the reason", "the expected one" if table == rows(*names) else left(table)))
     for lst, (file, reason) in ((u[0], reasons[u[0]]) for u in UNUSABLE_REFERENCES):
         early = "compressed" in reason                  # refused before the table is opened: no file at all
         for side, lists in (("LIST2", ("pair", lst)), ("LIST1", (lst, "pair"))):
@@ -2374,18 +2406,19 @@ def cli_compare_inputs(bindir, work, G):
                   "exit %d; the file %s; table: %s" % (rc, "named" if named(said, lst) else "not named alone and with the reason",
                                                       "none" if table is None else "%d bytes" % len(table)))
     rc, said, table = compare("two_LIST2", "pair", "two")
-    both = named(said, "cut", "short")
-    check("CLI", "-", "comparesketch with two unusable references in LIST2 names both, in list order: exit status 1, "
+    both = named(said, "cut") and warned(said, "short")
+    check("CLI", "-", "comparesketch with cut.fa.gz and short.fa in LIST2: exit status 1, cut.fa.gz named and short.fa warned of, "
           "no row written", rc == 1 and both and not table,
-          "exit %d; %s; table: %s" % (rc, "both named" if both else "not both named", left(table)))
+          "exit %d; %s; table: %s" % (rc, "both said" if both else "not both said", left(table)))
     rc, said, table = compare("cut_last_LIST1", "last", "pair", ["-t", "1"])
     check("CLI", "-", "comparesketch -t 1 with cut.fa.gz as the last of three LIST1 genomes: exit status 1, the file named, "
           "and the rows of the two genomes before it are not left behind", rc == 1 and named(said, "cut") and not table,
           "exit %d; table: %s" % (rc, left(table)))
     rc, said, table = compare("first_LIST1", "first", "pair", ["-t", "1"])
+    said_of = named(said, "nohdr") and warned(said, "short")
     check("CLI", "-", "comparesketch -t 1 with short.fa and nohdr.fa as the first two of three LIST1 genomes: exit status 1, "
-          "short.fa named and nohdr.fa, whose turn does not come, not read", rc == 1 and named(said, "short") and not table,
-          "exit %d; %s; table: %s" % (rc, "; ".join(l for l in said.splitlines() if l.startswith("Error: ")), left(table)))
+          "short.fa warned of and compared, nohdr.fa named, and the rows of short.fa not left behind", rc == 1 and said_of and not table,
+          "exit %d; %s; table: %s" % (rc, "; ".join(l for l in said.splitlines() if l.startswith(("Error: ", "Warning: "))), left(table)))
     rc, said, table = compare("cut_LIST1_m0", "cut", "pair", ["-m", "0"])
     check("CLI", "-", "comparesketch -m 0 (one LIST2 genome a batch) with cut.fa.gz in LIST1: exit status 1, the file named, "
           "no row written", rc == 1 and named(said, "cut") and not table, "exit %d; table: %s" % (rc, left(table)))

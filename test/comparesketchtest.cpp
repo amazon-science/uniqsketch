@@ -236,8 +236,9 @@ static size_t checkCountAbsent(unsigned bits, size_t elements, unsigned nhash, u
     std::vector<std::vector<uint64_t>> all(cmpRefs.size()), leading(cmpRefs.size());
     for (size_t r = 0; r < cmpRefs.size(); r++) {
         all[r] = loadKmerHashes(cmpRefs[r], nhash, k);
-        std::string defect;         // `e` holds no k-mer: no reference for a comparison, an empty set of hashes here
-        leading[r] = loadLeadingHashes(cmpRefs[r], k, defect);
+        std::string defect, warning;        // `e` holds no k-mer: a warning and an empty set of hashes
+        leading[r] = loadLeadingHashes(cmpRefs[r], k, defect, warning);
+        assert(defect.empty() && warning.empty() == (r != 4));
         // The leading hashes are hVal[0] of every position, in file order.
         std::vector<uint64_t> first;
         for (size_t x = 0; x < all[r].size(); x += nhash) first.push_back(all[r][x]);
@@ -361,8 +362,8 @@ static std::vector<std::string> runIdentifyDifference(const CompareSketchConfig&
 // file. refSet2 names two references twice. With one refSet1 genome
 // identifyDifference leaves the leading hashes in file order, with four and with
 // nine it sorts them (the blocked filter); the settings take the three in turn.
-// The reference that holds no k-mer was in both sets and gave rows of zeros: it
-// ends a comparison now (testReferenceDefects).
+// The reference that holds no k-mer is compared in testNoKmerReference, with the
+// warning it gets.
 void testComparisonPath() {
     std::cerr << "START: Test the comparison gives the numbers of loadBloomFilter and checkBloomFilter... \t";
     const std::vector<std::string> four = {cmpRefs[0], cmpRefs[1], cmpRefs[2], cmpRefs[3]};
@@ -387,17 +388,17 @@ void testComparisonPath() {
             BloomFilter before(cfg.bits * cfg.dbfSize, cfg.nhash, cfg.kmerLen);
             BloomFilter now(cfg.bits * cfg.dbfSize, cfg.nhash, cfg.kmerLen);
             loadBloomFilter(cfg, ref1, before);
-            std::string defect = "unset";           // what a reader has to say of a reference it can compare: nothing
-            insertReference(ref1, now, defect);
-            assert(defect.empty());
+            std::string defect = "unset", warning = "unset";    // what a reader has to say of a genome with k-mers: nothing
+            insertReference(ref1, now, defect, warning);
+            assert(defect.empty() && warning.empty());
             assert(before.sizeBytes() == now.sizeBytes());
             assert(std::equal(before.getFilter(), before.getFilter() + before.sizeBytes(), now.getFilter()));
             for (const std::string& ref2 : refSet2) {
                 size_t allBefore = 0, uniqueBefore = 0, allNow = 0, uniqueNow = 0;
                 const double scoreBefore = checkBloomFilter(cfg, ref2, before, allBefore, uniqueBefore);
-                defect = "unset";
-                std::vector<uint64_t> leading = loadLeadingHashes(ref2, cfg.kmerLen, defect);
-                assert(defect.empty());
+                defect = warning = "unset";
+                std::vector<uint64_t> leading = loadLeadingHashes(ref2, cfg.kmerLen, defect, warning);
+                assert(defect.empty() && warning.empty());
                 const double scoreNow = checkBloomFilterFromLeading(leading, now, allNow, uniqueNow);
                 assert(allNow == allBefore && uniqueNow == uniqueBefore && scoreNow == scoreBefore);
                 sortHashes(leading, scratch);
@@ -427,6 +428,50 @@ void testComparisonPath() {
     assert(lowRows > 20);
     std::remove("cmp_out.tsv");
     std::cerr << "PASSED: Test the comparison gives the numbers of loadBloomFilter and checkBloomFilter\n";
+}
+
+// A reference that holds no k-mer of length k is compared as the genome of no
+// k-mer positions it is, as every such reference was, and is named once on stderr
+// with the reason, where nothing was said: as a refSet2 genome it has 0 positions
+// and similarity 0 in its rows, as a refSet1 genome every position of the other
+// genome is absent from its filter and the similarity is 0. The rows are those of
+// the functions the comparison used before (expectedRows). With one refSet2 genome
+// a batch a refSet1 genome is read once a batch and is still named once; no error
+// is raised and the run goes on to its table.
+void testNoKmerReference() {
+    std::cerr << "START: Test a reference without a k-mer is compared and warned of... \t";
+    CompareSketchConfig cfg;
+    cfg.kmerLen = 31;
+    cfg.bits = 16;
+    cfg.nhash = 3;
+    cfg.dbfSize = 50000;
+    cfg.outfile = "cmp_out.tsv";
+    const std::vector<std::string> refSet1 = {cmpRefs[0], cmpRefs[4]};
+    const std::vector<std::string> refSet2 = {cmpRefs[4], cmpRefs[3]};
+    const std::vector<std::string> expect = expectedRows(cfg, refSet1, refSet2);
+    const size_t dPositions = 9000 - cfg.kmerLen + 1;                   // `d`: 9000 bases of `a`, every one a k-mer position
+    assert(expect.size() == 4);
+    assert(expect[0] == similarityRow("cmp_e", "cmp_a", 0, 0, 0.0));
+    assert(expect[1] == similarityRow("cmp_d", "cmp_a", 0, dPositions, 1.0));      // `d` is a part of `a`
+    assert(expect[2] == similarityRow("cmp_e", "cmp_e", 0, 0, 0.0));
+    assert(expect[3] == similarityRow("cmp_d", "cmp_e", dPositions, dPositions, 0.0));
+    const std::string warning = "Warning: " + cmpRefs[4] + ": no k-mer of length 31 (1 sequence(s), the longest of 6 bases); "
+                                "its rows have similarity 0\n";
+    for (size_t budget : {64u, 0u}) {
+        cfg.memBudgetGB = budget;
+        std::string log;
+        const std::vector<std::string> lines = runIdentifyDifference(cfg, refSet1, refSet2, log);
+        assert(lines.size() == 1 + expect.size());
+        assert(lines[0] == "ref1\tref2\tuniq_ref1\tall_ref1\tsimilarity");
+        assert(std::equal(expect.begin(), expect.end(), lines.begin() + 1));
+        size_t named = 0;
+        for (size_t at = log.find(warning); at != std::string::npos; at = log.find(warning, at + 1)) ++named;
+        assert(named == 2);                                              // once in each list, whatever the batches
+        assert(log.find("Error: ") == std::string::npos);
+        assert(log.find(budget ? "refSet2 batch=2/2" : "refSet2 batch=1/2") != std::string::npos);
+    }
+    std::remove("cmp_out.tsv");
+    std::cerr << "PASSED: Test a reference without a k-mer is compared and warned of\n";
 }
 
 // The table is in list order, refSet1 outer and refSet2 inner, whatever the number
@@ -562,9 +607,10 @@ void testUnusableSizes() {
 // (ReferenceFile::defect, through loadLeadingHashes for a refSet2 genome and
 // insertReference for a refSet1 genome), and a reference it can use is read as
 // before. Each defective file here was compared, with exit status 0: a gzip
-// stream cut short as a shorter genome, a file without a header line or without a
-// k-mer as a genome of no k-mer positions, sequence before the first header line
-// as if it were not there.
+// stream cut short as a shorter genome, a file without a header line as a genome
+// of no k-mer positions, sequence before the first header line as if it were not
+// there. A reference without a k-mer of length k is compared as such a genome, as
+// it was, and is warned of (ReferenceFile::noKmer), where nothing was said.
 void testReferenceDefects() {
     std::cerr << "START: Test a reference that cannot be compared is named... \t";
     const unsigned k = 31;
@@ -583,15 +629,19 @@ void testReferenceDefects() {
     for (size_t i = 0; i < body.size(); i += 70) folded += body.substr(i, 70) + "\n";
     const std::string fasta = ">whole a comment\n" + folded;
 
-    // Read both ways; `defect` is what either reader says, which has to be the same.
+    // Read both ways; `defect` is what either reader says, which has to be the same,
+    // and `warned` what either says of a file without a k-mer, never beside a defect.
     BloomFilter filter(16 * 50000, 3, k);
+    std::string warned;
     auto read = [&](const std::string& path, std::vector<uint64_t>* hashes = nullptr) {
-        std::string defect2 = "unset", defect1 = "unset";
-        const std::vector<uint64_t> leading = loadLeadingHashes(path, k, defect2);
+        std::string defect2 = "unset", defect1 = "unset", warning2 = "unset", warning1 = "unset";
+        const std::vector<uint64_t> leading = loadLeadingHashes(path, k, defect2, warning2);
         std::memset(filter.getFilter(), 0, filter.sizeBytes());
-        insertReference(path, filter, defect1);
-        assert(defect1 == defect2);
+        insertReference(path, filter, defect1, warning1);
+        assert(defect1 == defect2 && warning1 == warning2);
+        assert(defect2.empty() || warning2.empty());
         if (hashes) *hashes = leading;
+        warned = warning2;
         return defect2;
     };
 
@@ -613,11 +663,11 @@ void testReferenceDefects() {
     write("cmp_ok_hash.fa", "# written by a pipeline\n#\n" + fasta);
     write("cmp_ok_mixed.fa", "\n\xEF\xBB\xBF\r\n  ; a comment behind blanks\n\t#another\n\n  " + fasta);
     std::vector<uint64_t> plain;
-    assert(read("cmp_ok.fa", &plain).empty() && plain.size() == body.size() - k + 1);
+    assert(read("cmp_ok.fa", &plain).empty() && warned.empty() && plain.size() == body.size() - k + 1);
     for (const char* ok : {"cmp_ok.fa.gz", "cmp_ok_crlf.fa", "cmp_ok_blank.fa", "cmp_ok_bom.fa", "cmp_ok_nonl.fa", "cmp_ok.fq",
                            "cmp_ok_semi.fa", "cmp_ok_hash.fa", "cmp_ok_mixed.fa"}) {
         std::vector<uint64_t> same;
-        assert(read(ok, &same).empty() && same == plain);
+        assert(read(ok, &same).empty() && warned.empty() && same == plain);
         assert(loadKmerHashes(ok, 1, k) == plain);
     }
 
@@ -647,9 +697,10 @@ void testReferenceDefects() {
     assert((cut.find("cmp_cut.fa.gz: ") == 0 && cut.find(" (truncated or corrupt file?)") != std::string::npos) ||
            !zlibTellsCutAtFullBuffer("cmp_ok.fa.gz"));
     assert(cut.find("cmp_cut.fa.gz", 1) == std::string::npos);                  // named once
+    assert(warned.empty());                                                     // it holds k-mers, cut or not
     {
-        std::string defect;
-        const std::vector<uint64_t> held = loadLeadingHashes("cmp_cut.fa.gz", k, defect);
+        std::string defect, warning;
+        const std::vector<uint64_t> held = loadLeadingHashes("cmp_cut.fa.gz", k, defect, warning);
         assert(held == part && held.capacity() <= 16 * cutAt);
     }
 
@@ -658,7 +709,7 @@ void testReferenceDefects() {
     // back to it (gzErrorAtEnd). A genome of 61 kb, cut where the buffer is full for
     // the first, the second and the third time, at the 12 bytes on either side of
     // each, and at each of the file's last 12 bytes. No k-mer is hashed: a k beyond
-    // the genome, which a file that is read to its end is then named for.
+    // the genome, which a file that is read to its end is then warned of, not named.
     {
         const unsigned beyond = 100000;
         std::string longer = ">longer\n";
@@ -667,10 +718,12 @@ void testReferenceDefects() {
         gzip("cmp_long.fa.gz", longer);
         BloomFilter none(16 * 1000, 3, beyond);
         const auto readAsCut = [&](const std::string& path) {
-            std::string defect2, defect1;
-            loadLeadingHashes(path, beyond, defect2);
-            insertReference(path, none, defect1);
-            assert(defect1 == defect2 && defect2.find(path + ": ") == 0);
+            std::string defect2, defect1, warning2, warning1;
+            loadLeadingHashes(path, beyond, defect2, warning2);
+            insertReference(path, none, defect1, warning1);
+            assert(defect1 == defect2 && warning1 == warning2);
+            if (defect2.empty()) assert(warning2.find(path + ": no k-mer of length 100000 (1 sequence(s), the longest of ") == 0);
+            else assert(defect2.find(path + ": ") == 0 && warning2.empty());
             return defect2.find(" (truncated or corrupt file?)") != std::string::npos;
         };
         assert(!readAsCut("cmp_long.fa.gz"));
@@ -721,28 +774,31 @@ void testReferenceDefects() {
     write("cmp_del.fa", "\x7F" + fasta);
     assert(read("cmp_del.fa") == before("cmp_del.fa", 1, "0x7F"));
 
-    // No k-mer of length k: a sequence too short (the suite's fixture e), none, a
-    // comment alone, only N, an N every 30 bases, k bases with an N among them.
-    assert(read(cmpRefs[4]) == cmpRefs[4] + ": no k-mer of length 31 (1 sequence(s), the longest of 6 bases)");
+    // No k-mer of length k, which can be compared and is warned of: a sequence too
+    // short (the suite's fixture e), none, a comment alone, only N, an N every 30
+    // bases, k bases with an N among them. No position is read of any.
+    const auto warnedOf = [&](const std::string& path, const std::string& reason) {
+        std::vector<uint64_t> none;
+        return read(path, &none).empty() && none.empty() && warned == path + ": no k-mer of length 31 " + reason;
+    };
+    assert(warnedOf(cmpRefs[4], "(1 sequence(s), the longest of 6 bases)"));
     write("cmp_empty.fa", "");
-    assert(read("cmp_empty.fa") == "cmp_empty.fa: no k-mer of length 31 (no sequence)");
+    assert(warnedOf("cmp_empty.fa", "(no sequence)"));
     write("cmp_semi_only.fa", ";a comment and nothing else");
-    assert(read("cmp_semi_only.fa") == "cmp_semi_only.fa: no k-mer of length 31 (no sequence)");
+    assert(warnedOf("cmp_semi_only.fa", "(no sequence)"));
     write("cmp_hdr.fa", ">only\n");
-    assert(read("cmp_hdr.fa") == "cmp_hdr.fa: no k-mer of length 31 (1 sequence(s), the longest of 0 bases)");
+    assert(warnedOf("cmp_hdr.fa", "(1 sequence(s), the longest of 0 bases)"));
     std::string gapped = body.substr(0, 300);
     for (size_t i = 15; i < gapped.size(); i += 30) gapped[i] = 'N';
     write("cmp_n.fa", ">n1\n" + std::string(200, 'N') + "\n>n2\n" + gapped + "\n");
-    assert(read("cmp_n.fa") == "cmp_n.fa: no k-mer of length 31 (2 sequence(s), the longest of 300 bases, "
-                               "none with 31 bases A, C, G or T in a row)");
+    assert(warnedOf("cmp_n.fa", "(2 sequence(s), the longest of 300 bases, none with 31 bases A, C, G or T in a row)"));
     write("cmp_kn.fa", ">exact\n" + body.substr(0, k - 1) + "N\n");
-    assert(read("cmp_kn.fa") == "cmp_kn.fa: no k-mer of length 31 (1 sequence(s), the longest of 31 bases, "
-                                "none with 31 bases A, C, G or T in a row)");
+    assert(warnedOf("cmp_kn.fa", "(1 sequence(s), the longest of 31 bases, none with 31 bases A, C, G or T in a row)"));
     write("cmp_k.fa", ">exact\n" + body.substr(0, k) + "\n>short\n" + body.substr(100, k - 1) + "\n");
-    assert(read("cmp_k.fa", &part).empty() && part.size() == 1);              // one k-mer is a genome
+    assert(read("cmp_k.fa", &part).empty() && warned.empty() && part.size() == 1);     // one k-mer is a genome
 
-    // A file that cannot be opened.
-    assert(read("cmp_missing.fa") == "cmp_missing.fa: cannot be opened");
+    // A file that cannot be opened: named, and not warned of beside it.
+    assert(read("cmp_missing.fa") == "cmp_missing.fa: cannot be opened" && warned.empty());
 
     for (const char* f : {"cmp_ok.fa", "cmp_ok.fa.gz", "cmp_ok_crlf.fa", "cmp_ok_blank.fa", "cmp_ok_bom.fa", "cmp_ok_nonl.fa",
                           "cmp_ok.fq", "cmp_ok_semi.fa", "cmp_ok_hash.fa", "cmp_ok_mixed.fa", "cmp_cut.fa.gz", "cmp_cut.fq",
@@ -775,6 +831,7 @@ int main() {
     writeCmpRefs();
     testCountAbsent();
     testComparisonPath();
+    testNoKmerReference();
     testRowOrder();
     testUnusableSizes();
     testReferenceDefects();
