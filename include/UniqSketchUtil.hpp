@@ -124,9 +124,16 @@ inline void scanFasta(const std::string& fPath, Fn fn, unsigned padK = 0) {
         // Soft-masked (lower-case) sequence is sequence. get_canonical folds the
         // case only of a k-mer it reverse-complements, so a signature spanning a
         // case boundary was written with lower-case letters, which no read k-mer
-        // equalled; upper-case here and every scanner sees one alphabet.
+        // equalled; upper-case here and every scanner sees one alphabet. A letter
+        // a to z loses 32, any other byte value stays as it is. Written without a
+        // branch so that the loop is vectorised as make and CMake build it: with
+        // the store under `if (c >= 'a' && c <= 'z')` it went a byte at a time
+        // (GCC 7.3 and 10.5 at -O3 report "control flow in loop" unless the
+        // target has masked byte stores, AVX-512BW; 16 bytes a step now), and
+        // every pass of the build reads every genome through here. Measured on
+        // the 120-genome build at 8 and at 32 threads: 0.9 to 1.8 % of its CPU.
         for (char& c : faSeq)
-            if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+            c = static_cast<char>(c - (static_cast<unsigned char>(c - 'a') < 26 ? 32 : 0));
         // A circular molecule rendered linearly loses the k-1 k-mers that span
         // its end-to-start join: they are in the genome but not in the file.
         // Appending the first k-1 bases restores exactly those k-mers and no
