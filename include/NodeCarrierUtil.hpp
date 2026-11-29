@@ -317,7 +317,7 @@ public:
      * which). The reference holds until the next insertion.
      */
     uint32_t& findOrInsert(uint64_t key, uint32_t value, bool& inserted) {
-        if ((size_ + 1) * 5 > slots_.size() * 3) reserve(slots_.size());   // past load 0.6: double
+        if ((size_ + 1) * 5 > slots_.size() * 3) reserve(slots_.size());   // past load 0.6: grow by 5/3
         for (size_t i = slotOf(key);; i = (i + 1 == slots_.size()) ? 0 : i + 1) {
             Slot& t = slots_[i];
             if (t.val == EMPTY) { t.key = key; t.val = value; ++size_; inserted = true; return t.val; }
@@ -481,21 +481,38 @@ inline RepresentativeChoice chooseNodeRepresentative(const UniqSketchConfig& cfg
     const unsigned n = static_cast<unsigned>(group.size());
     if (n < 2) return best;
     std::vector<const std::vector<uint64_t>*> sv(n, nullptr);
-    size_t total = 0;
+    size_t largest = 0;
     for (unsigned m = 0; m < n; m++) {
         auto it = samples.byPath.find(group[m]);
         if (it == samples.byPath.end()) return best;          // no sample: keep the tree's genome
         sv[m] = &it->second;
-        total += it->second.size();
+        largest = std::max(largest, it->second.size());
     }
     // The node's sampled k-mers, each with its key and the number of members
     // containing it; per member, the positions in its sample of the k-mers that
-    // occur once in it.
-    KmerTable table(total);
+    // occur once in it. The table and the two arrays start with room for one and
+    // a half times the largest member's sample and grow from there. They were
+    // sized for the sum of the members' samples, and the table is written in full
+    // when created: 27 bytes for every sampled k-mer of every member. Where the
+    // members share most of their k-mers, as the genomes of one species do, the
+    // node's distinct sampled k-mers are near one member's sample, and that room
+    // was a transient of about 6 GiB on 5 493 E. coli genomes with 32 nodes in
+    // flight, the largest resident-set sample of that build; on 1 000 genomes at
+    // 32 threads the choices of the four levels took 1.9 to 2.0 s and take 1.0 s.
+    // The saving is for such nodes. Counted through operator new on nodes of 2 to
+    // 200 members, the choice holds 19 to 87 % less than before when the members
+    // share 98.8 % of their sampled k-mers and 19 to 66 % less at four fifths; at
+    // a half it is between 36 % less and 15 % more, and when they share nothing
+    // it is 1 to 72 % more, by where the last growth falls (the table grows by
+    // 5/3 and holds its old slots while it fills the new ones; the arrays
+    // double). A key's index is its rank of first appearance and the table is
+    // never walked, so its capacity reaches no result.
+    const size_t room = largest + largest / 2;
+    KmerTable table(room);
     std::vector<uint64_t> keys;
     std::vector<uint16_t> inNode;
-    keys.reserve(total);
-    inNode.reserve(total);
+    keys.reserve(room);
+    inNode.reserve(room);
     std::vector<std::vector<uint32_t>> own(n);
     for (unsigned m = 0; m < n; m++) {
         const std::vector<uint64_t>& v = *sv[m];
