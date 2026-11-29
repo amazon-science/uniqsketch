@@ -797,6 +797,157 @@ void testReadFileCutAtFullBuffer(QuerySketchConfig cfg) {
     std::cerr << "PASSED: Test a gzip read file cut where a read buffer fills is refused\n";
 }
 
+void testIndexDirectory() {
+    std::cerr << "START: Test index directory against a search of all entries... \t";
+
+    /*
+    QueryIndex::find against a search of every signature entered: for any hash, the
+    entries entered with it, in add() order, or nothing. The index answers from a
+    directory over the hashes' top bits, so the cases put what that could get wrong
+    beside random sets: no entry, one, two and three; sizes on either side of a power
+    of two, where the number of buckets doubles; one k-mer entered three times and
+    its reverse complement, another sequence with the same hash, which is all the
+    index holds; 600 k-mers of which some are entered two to four times and some
+    beside their reverse complement, shuffled; and 256 entries of which 60 have the
+    top eight bits 0x00, 60 the bits 0xFF and 60 the bits 0x80, so that the first, the
+    last and a middle bucket of the 256 are crowded where a bucket holds one entry on
+    average, with the smallest and the largest hash entered twice. Asked for in each
+    case: every hash entered; beside each, the hashes that differ from it in bit 0 or
+    in bit 20, which pass the prefilter with it and fall into its bucket, the two
+    hashes next to it, and the one that differs in the top bit; 0 and 2^64 - 1, the
+    ends of the first and of the last bucket; and random hashes.
+    */
+    const unsigned k = 21;
+    uint64_t x = 0x2545F4914F6CDD1Dull;
+    auto next = [&] { x ^= x << 13; x ^= x >> 7; x ^= x << 17; return x; };
+    auto kmer = [&] {
+        std::string s(k, 'A');
+        const uint64_t r = next();
+        for (unsigned i = 0; i < k; i++) s[i] = "ACGT"[(r >> (2 * i)) & 3];
+        return s;
+    };
+    auto hashOf = [&](const std::string& s) { return NTC64(s.c_str(), k); };
+    auto kmerIn = [&](unsigned bits, uint64_t top) {        // a k-mer whose hash has `top` in its `bits` highest bits
+        for (;;) {
+            std::string s = kmer();
+            if (hashOf(s) >> (64 - bits) == top) return s;
+        }
+    };
+    auto shuffle = [&](std::vector<std::string>& s) {
+        for (size_t i = s.size(); i > 1; i--) std::swap(s[i - 1], s[next() % i]);
+    };
+
+    std::vector<std::vector<std::string>> cases;
+    cases.push_back({});
+    for (size_t n : {1, 2, 3, 255, 256, 257, 1000}) {
+        std::vector<std::string> s;
+        for (size_t i = 0; i < n; i++) s.push_back(kmer());
+        cases.push_back(s);
+    }
+    {
+        const std::string a = kmer();
+        cases.push_back({a, revComp(a), a, a});
+    }
+    {
+        std::vector<std::string> s;
+        for (unsigned i = 0; i < 600; i++) {
+            const std::string a = kmer();
+            s.push_back(a);
+            if (i % 8 == 0) for (unsigned c = 0; c < 1 + i % 3; c++) s.push_back(a);
+            if (i % 5 == 0) s.push_back(revComp(a));
+        }
+        shuffle(s);
+        cases.push_back(s);
+    }
+    {
+        std::vector<std::string> s;
+        for (uint64_t top : {0x00, 0xFF, 0x80})
+            for (unsigned i = 0; i < 60; i++) s.push_back(kmerIn(8, top));
+        s.push_back(kmerIn(12, 0x000));                     // sets the prefilter bit of hash 0
+        s.push_back(kmerIn(12, 0xFFF));                     // and that of 2^64 - 1
+        while (s.size() < 254) s.push_back(kmer());
+        auto byHash = [&](const std::string& a, const std::string& b) { return hashOf(a) < hashOf(b); };
+        s.push_back(*std::min_element(s.begin(), s.end(), byHash));
+        s.push_back(*std::max_element(s.begin(), s.end(), byHash));
+        shuffle(s);
+        cases.push_back(s);
+    }
+    const size_t crowded = cases.size() - 1;
+
+    size_t found = 0, turnedAway = 0;       // lookups answered with entries; absent hashes the prefilter let through
+    for (size_t c = 0; c < cases.size(); c++) {
+        const std::vector<std::string>& seqs = cases[c];
+        const size_t n = seqs.size();
+        QueryIndex index;
+        std::vector<uint64_t> entered(n);
+        auto slotOf = [](unsigned i) { return i % 3 ? i + 1000 : NO_SLOT; };
+        for (unsigned i = 0; i < n; i++) {
+            index.add(seqs[i], i, slotOf(i));
+            entered[i] = hashOf(seqs[i]);
+        }
+        index.finalize();
+
+        // The layout: the entries by hash and, within a hash, in add() order; a
+        // bucket per entry, rounded up to a power of two; every entry in the
+        // bucket of its hash.
+        size_t buckets = 2;
+        while (buckets < n) buckets <<= 1;
+        assert(index.entries.size() == n && index.hashes.size() == n);
+        assert(index.dir.size() == buckets + 1 && index.dir.front() == 0 && index.dir.back() == n);
+        assert(uint64_t(1) << (64 - index.dirShift) == buckets);
+        for (size_t b = 0; b < buckets; b++) assert(index.dir[b] <= index.dir[b + 1]);
+        for (size_t i = 0; i < n; i++) {
+            const QueryEntry& e = index.entries[i];
+            assert(index.hashes[i] == entered[e.target]);
+            if (i > 0) {
+                const QueryEntry& before = index.entries[i - 1];
+                assert(index.hashes[i - 1] < index.hashes[i] ||
+                       (index.hashes[i - 1] == index.hashes[i] && before.target < e.target));
+            }
+            const size_t b = index.hashes[i] >> index.dirShift;
+            assert(index.dir[b] <= i && i < index.dir[b + 1]);
+        }
+        if (c == crowded) {
+            assert(n == 256 && buckets == 256);
+            assert(index.dir[0x01] - index.dir[0x00] >= 62 && index.dir[0x81] - index.dir[0x80] >= 60 &&
+                   index.dir[0x100] - index.dir[0xFF] >= 62);
+            assert(index.hashes[0] == index.hashes[1] && index.hashes[n - 2] == index.hashes[n - 1]);
+        }
+
+        auto ask = [&](uint64_t h) {
+            std::vector<unsigned> wanted;                   // the entries entered with this hash, in add() order
+            for (unsigned i = 0; i < n; i++) if (entered[i] == h) wanted.push_back(i);
+            uint32_t count = 0;
+            const QueryEntry* e = index.find(h, count);
+            if (wanted.empty()) {
+                assert(e == nullptr);
+                const uint64_t b = h >> index.prefilterShift;
+                if (index.prefilter[b >> 6] & (uint64_t(1) << (b & 63))) ++turnedAway;
+                return;
+            }
+            assert(e != nullptr && count == wanted.size());
+            assert(e >= index.entries.data() && e + count <= index.entries.data() + n);
+            for (uint32_t j = 0; j < count; j++)
+                assert(e[j].target == wanted[j] && e[j].slot == slotOf(wanted[j]) && e[j].seq == &seqs[wanted[j]]);
+            ++found;
+        };
+        for (size_t i = 0; i < n; i++) {
+            const uint64_t h = entered[i];
+            for (uint64_t q : {h, h ^ 1, h ^ (uint64_t(1) << 20), h + 1, h - 1, h ^ (uint64_t(1) << 63)}) ask(q);
+        }
+        ask(0);
+        ask(~uint64_t(0));
+        for (unsigned i = 0; i < 5000; i++) ask(next());
+    }
+    // Every hash entered was found, and the directory turned away at least the two
+    // hashes that share the prefilter bit of each.
+    size_t entries = 0;
+    for (const auto& seqs : cases) entries += seqs.size();
+    assert(found >= entries && turnedAway >= 2 * entries);
+
+    std::cerr << "PASSED: Test index directory against a search of all entries\n";
+}
+
 int main() {
     QuerySketchConfig cfg;
     cfg.ref = "expected_out_uniqsketch.txt";
@@ -825,6 +976,7 @@ int main() {
     testReadPass(cfg);
     testCarrierStatus();
     testSampleWithoutKmers(cfg);
+    testIndexDirectory();
 
     std::cerr << "QuerySketch: All tests PASSED!\n\n";
     return 0;
