@@ -854,6 +854,58 @@ def flat_build_check(bindir, work, threads):
           (rc, len(changed), len(kept), ", ".join(changed), "no removal named" if quiet else "a removal is named"))
 
 
+# ---------------------------------------------------------------- a reference whose header line holds no name
+NO_NAME = "no_name"            # the index with W's header line cut to ">", under variants/
+
+
+def build_without_name(bindir, work, threads):
+    """The index once more, from the same genomes under the same paths, with ">" alone as the header line of W.
+
+    W stands for a node at levels 0 and 1 and has within-group signatures only, so
+    its contig is in the lines of two level sketches and of the within-group sketch.
+    The genomes are copied so that the list reads as the first build's did: the leaf
+    numbering follows the paths.
+    """
+    top = os.path.join(work, "variants", NO_NAME)
+    shutil.rmtree(top, ignore_errors=True)
+    shutil.copytree(os.path.join(work, "genomes"), os.path.join(top, "genomes"))
+    shutil.copy(os.path.join(work, "list.txt"), top)
+    path = os.path.join(top, "genomes", "W.fa")
+    with open(path) as fh:
+        lines = fh.readlines()
+    assert lines[0].startswith(">W"), lines[0]
+    with open(path, "w") as fh:
+        fh.writelines([">\n"] + lines[1:])
+    return run([os.path.join(bindir, "uniqsketch")] + BUILD + ["-t", str(threads), "-o", "sketch_uniq.tsv", "-f", "outdir",
+                "-r", "db.tsv", "@list.txt"], top, os.path.join(top, "build.log"))
+
+
+def no_name_check(work, rc):
+    """INDEX: a contig without a name is "-" in the sketches, which are otherwise those of the index as built."""
+    what = "built with \">\" alone as the header line of W, the five sketches are those of the index with \"-\" as the " \
+           "contig of W's lines, and reachability.tsv is the same file (W keeps its within-group signatures)"
+    idx, top = os.path.join(work, "idx"), os.path.join(work, "variants", NO_NAME)
+    if rc != 0 or not os.path.exists(os.path.join(top, "sketch_uniq.tsv")):
+        check("INDEX", "-", what, False, "uniqsketch: exit %d, or no index (--reuse of a run without one); see %s" %
+              (rc, os.path.join(top, "build.log")))
+        return
+    sketches = ["sketch_uniq.tsv"] + [os.path.join("outdir", f) for f in QUERY_FILES if f.startswith("sketch_")]
+    differ, renamed = [], 0
+    for name in sketches:
+        want = tsv(os.path.join(idx, name))
+        for r in want:
+            if r[2] == "W":
+                r[4] = "-"
+                renamed += 1
+        if tsv(os.path.join(top, name)) != want:
+            differ.append(name)
+    with open(os.path.join(idx, "outdir", "reachability.tsv")) as a, open(os.path.join(top, "outdir", "reachability.tsv")) as b:
+        if a.read() != b.read():
+            differ.append("outdir/reachability.tsv")
+    check("INDEX", "-", what, not differ and renamed >= 2000, "%d of %d files differ: %s; %d lines of W" %
+          (len(differ), len(sketches) + 1, ", ".join(differ), renamed))
+
+
 # ---------------------------------------------------------------- INDEX: what the samples rely on
 def loci(positions):
     """Number of loci: runs of signature positions less than LOCUS_GAP apart."""
@@ -1120,6 +1172,7 @@ def main():
     rebuilt = 0                 # exit status of the rebuild from the index's own tree
     sized = {}                  # exit statuses of the builds with --minhash-size
     used = {}                   # exit statuses of the builds into a used and into an empty directory
+    unnamed = 0                 # exit status of the build with a header line that holds no name
     if reuse:
         B, G = gen_fixture.build()
         G = dict(G, NEG=B["NEG"])
@@ -1131,6 +1184,7 @@ def main():
         rebuilt = rebuild_from_tree(bindir, work, args.build_threads)
         sized = rebuild_with_sizes(bindir, work, args.build_threads)
         used = rebuild_into_used(bindir, work, args.build_threads)
+        unnamed = build_without_name(bindir, work, args.build_threads)
     tree_file_check(work, rebuilt)
     tree_file_refusal(bindir, work)
     direct_pass_compiled(bindir)
@@ -1141,6 +1195,7 @@ def main():
     used_directory_check(work, used)
     in_the_way_checks(bindir, work)
     flat_build_check(bindir, work, args.build_threads)
+    no_name_check(work, unnamed)
     if args.index_digest:
         index_digest(work, os.path.abspath(args.index_digest))
     ix = index_checks(work)

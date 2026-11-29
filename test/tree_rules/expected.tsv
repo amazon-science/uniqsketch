@@ -97,5 +97,8 @@ U_clean_S23	rebuilt_clean	S23_V_grouprescue.fq	-	0	-	no within-group signatures:
 U_used_S23	rebuilt_used	S23_V_grouprescue.fq	-	0	=U_clean_S23	the same in the used directory
 U_clean_S11	rebuilt_clean	S11_X1.fq	-	0	cluster_L1_X1:family:X1|X1s	two nested family calls of the two-level tree: the finer is kept
 U_used_S11	rebuilt_used	S11_X1.fq	-	0	=U_clean_S11	the same in the used directory, which held a level-2 sketch at what is now the leaf level
+# no_name: the index built with ">" alone as the header line of W, whose contig is then "-" in the sketches (build_without_name).
+H_no_name_S12	no_name	S12_W.fq	-	0	=S12_W	a reference whose header line holds no name: the index is read, and its within-group signatures give the strain row of the index as built
+H_no_name_S13	no_name	S13_W_U.fq	-	0	=S13_W_U	the same for the family row of the node it stands for, beside a strain row
 T_tree_file_S02	tree_file	S02_X3.fq	-	0	=S02_X3	the index rebuilt from its own tree_index.tsv (uniqsketch --tree-file) gives the table of the index as built: a family row on carried signatures
 T_tree_file_S22	tree_file	S22_mix.fq	-	0	=S22_mix	the same for four strain rows and their abundances

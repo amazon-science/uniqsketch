@@ -940,6 +940,72 @@ void testLoadCandidates() {
     std::cerr << "PASSED: Test candidates held against their reference\n";
 }
 
+// A contig whose header holds no name is "-" in the contig column of the sketch:
+// the first contig of a file whose first line is ">" alone, and the contig of a
+// line of ">" and a tab wherever it stands. (A later line of ">" alone leaves the
+// header before it in force, scanFasta: its contig has that name.) The column
+// cannot be empty: the query's loader and the within-group selection split a
+// sketch line at runs of white space, and a line with an empty column is five
+// fields to them. A blank after the ">" was never such a line: scanFasta makes
+// the blanks of a header "_", which is then the contig's name, as it was.
+void testHeaderWithoutName() {
+    std::cerr << "START: Test a header line without a name... \t";
+    uint64_t x = 5150;
+    auto next = [&x]() { x = x * 6364136223846793005ULL + 1442695040888963407ULL; return x >> 33; };
+    auto dna = [&](size_t n) { std::string d(n, 'A'); for (char& c : d) c = "ACGT"[next() % 4]; return d; };
+    // Four records: no name, a name, a tab for a name, a blank for a name. A second
+    // reference with a header of the usual kind.
+    const std::vector<std::string> contigs = {dna(600), dna(600), dna(600), dna(600)};
+    {
+        std::ofstream o("noname_A.fa");
+        o << ">\n" << contigs[0] << "\n>c2 second\n" << contigs[1] << "\n>\t\n" << contigs[2] << "\n> \n" << contigs[3] << "\n";
+    }
+    { std::ofstream o("noname_B.fa"); o << ">b\n" << dna(900) << "\n"; }
+    UniqSketchConfig cfg;
+    cfg.kmerLen = 21;
+    cfg.dbfSize = 20000;
+    cfg.sbfSize = 2000;
+    cfg.sketchnum = 60;
+    cfg.numRef = 2;
+    cfg.outdir = ".";
+    cfg.refstat = "noname_db_uniq_count.tsv";
+    cfg.outfile = "noname_sketch.tsv";
+    const std::vector<std::string> refs = {"noname_A.fa", "noname_B.fa"};
+    BloomFilter dbFilter(cfg.m1(), cfg.nhash1, cfg.kmerLen);
+    identifyUniqKmers(cfg, refs, dbFilter);
+    buildSketch(cfg, cfg.refstat, dbFilter);
+    size_t unnamed = 0, named = 0, blank = 0, other = 0;
+    for (const std::string& line : fileLines(cfg.outfile)) {
+        // Six fields between tabs, none empty, and the same six at runs of white space.
+        std::vector<std::string> f;
+        for (size_t b = 0, e; b <= line.size(); b = e + 1) {
+            e = std::min(line.find('\t', b), line.size());
+            f.push_back(line.substr(b, e - b));
+        }
+        assert(f.size() == 6);
+        for (const std::string& field : f) assert(!field.empty());
+        std::istringstream ls(line);
+        std::string seq, name, contig;
+        unsigned refId = 0, numRef = 0, pos = 0;
+        ls >> seq >> refId >> name >> numRef >> contig >> pos;
+        assert(!ls.fail() && seq == f[0] && name == f[2] && contig == f[4] && std::to_string(pos) == f[5]);
+        if (name != "noname_A") { assert(contig == "b"); ++other; continue; }
+        // The signature is the k-mer at its position of a contig of that name.
+        auto at = [&](size_t c) { return get_canonical(contigs[c].substr(pos, cfg.kmerLen)) == seq; };
+        if (contig == "-") { assert(at(0) || at(2)); ++unnamed; }
+        else if (contig == "_") { assert(at(3)); ++blank; }
+        else { assert(contig == "c2_second" && at(1)); ++named; }
+    }
+    assert(unnamed + named + blank == 60 && unnamed > 20 && named > 8 && blank > 8 && other == 60);
+    for (const std::string& ref : refs) {
+        std::remove(ref.c_str());
+        std::remove(candidatePath(cfg.outdir, ref).c_str());
+    }
+    std::remove(cfg.refstat.c_str());
+    std::remove(cfg.outfile.c_str());
+    std::cerr << "PASSED: Test a header line without a name\n";
+}
+
 void testBuildSketch(const UniqSketchConfig& cfg) {
     std::cerr << "START: Test buildSketch... \t";
 
@@ -1568,6 +1634,7 @@ int main() {
     testCandidateFile();
     testCandidateFileCut();
     testLoadCandidates();
+    testHeaderWithoutName();
     testBuildSketch(cfg);
     testLowComplexity();
     testHasLongHomopolymer();
