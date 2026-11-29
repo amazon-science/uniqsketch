@@ -388,7 +388,7 @@ def cardinality_memory_check(bindir, work, threads):
     built with the sanitizers of the CI. Without it this driver reads 11 to 13 MB
     for them, which is what the forked process takes over from the driver before it
     becomes uniqsketch (the builds' own peak is 5 to 6 MB), and 23 to 54 MB with the
-    sanitizers.
+    sanitizers. Returns the two exit statuses, by directory under variants/.
     """
     flat = [o for o in BUILD if not o.startswith(("--tree", "--node-carriers"))]
     built = [(TINY_TREE, tiny_build(bindir, work, threads, TINY_TREE, BUILD)),
@@ -398,6 +398,93 @@ def cardinality_memory_check(bindir, work, threads):
           "cardinality estimate: exit status 0 and a largest resident set under %d kB, half the table's size" % (TINY, bound),
           all(rc == 0 and kb < bound for _, (rc, kb) in built),
           "; ".join("%s: exit %d, %d kB" % (name, rc, kb) for name, (rc, kb) in built))
+    return {name: rc for name, (rc, _) in built}
+
+
+LEAF_FLAT = "leaf_sizes_flat"            # a flat build of the fixture's list (leaf_size_checks), under variants/
+LEAF_TWO_TREE = "leaf_sizes_two_tree"    # a tree build of two unrelated genomes: no node level
+LEAF_TWO_FLAT = "leaf_sizes_two_flat"    # the flat build of those two
+
+
+def leaf_sizes(log):
+    """The distinct and the repeat k-mers a build printed for its leaf level: a pair for each time it did."""
+    if not os.path.exists(log):
+        return None
+    with open(log) as fh:
+        found = re.findall(r"^Number of distinct k-mers: (\d+)\nNumber of repeat k-mers: (\d+)$", fh.read(), re.M)
+    return [(int(distinct), int(repeat)) for distinct, repeat in found]
+
+
+def leaf_size_checks(bindir, work, threads, reuse, tiny):
+    """INDEX: the leaf level of a tree build is sized as a flat build of the same references is.
+
+    uniqsketch sizes the two Bloom filters of the leaf level from three numbers of
+    its references: ntCard's estimate of their distinct and of their repeated k-mers,
+    and their k-mer total, which stands in for an estimate that is 0 or above it. It
+    prints the two sizes. A flat build measures the three numbers there. A tree build
+    with a node level has measured them for the node levels, over the same
+    references, and hands the leaf level those numbers instead of reading every genome
+    again; a tree without a node level measures at the leaf level, as a flat build
+    does. Both ways are in uniqsketch's main(), which no suite calls, and a leaf level
+    sized from other numbers still gives every row the queries here expect. So three
+    more builds: the fixture's list flat, and two unrelated genomes as a tree and
+    flat. Their estimate of the distinct k-mers is in range, so the k-mer total
+    decides nothing in them: it is held by the two builds of three genomes of 300
+    bases (tiny_build; `tiny` is their exit statuses), whose estimate is 0, so that
+    the total is both sizes, and whose tree has a node level. What holds an index to
+    the bytes of an earlier build's is the comparison of whole indexes, which is made
+    on the validation sets, outside the repository; this is the part of it a test run
+    can check.
+    """
+    def build(name, options, listing):
+        out = os.path.join("variants", name)
+        os.makedirs(os.path.join(work, out))
+        return run([os.path.join(bindir, "uniqsketch")] + options + ["-t", str(threads), "-o", out + "/sketch_uniq.tsv",
+                    "-f", out + "/outdir", "-r", out + "/db.tsv", "@" + listing], work, os.path.join(work, out, "build.log"))
+
+    rcs = dict(tiny)
+    if not reuse:
+        with open(os.path.join(work, "list_two.txt"), "w") as fh:
+            fh.write("genomes/D.fa\ngenomes/U.fa\n")
+        flat = [o for o in BUILD if not o.startswith(("--tree", "--node-carriers"))]
+        rcs.update({LEAF_FLAT: build(LEAF_FLAT, flat, "list.txt"),
+                    LEAF_TWO_TREE: build(LEAF_TWO_TREE, BUILD, "list_two.txt"),
+                    LEAF_TWO_FLAT: build(LEAF_TWO_FLAT, flat, "list_two.txt")})
+
+    def compare(what, tree_log, flat_name, tree_name=None, node_level=False, total=None):
+        """One check: the tree build and the flat build each print one pair of sizes, the same pair.
+
+        With `tree_name` the tree build's exit status counts as well, and it has to have
+        written a level sketch or none, as `node_level` says; with `total` both sizes
+        have to be that number.
+        """
+        tree = leaf_sizes(tree_log)
+        flat = leaf_sizes(os.path.join(work, "variants", flat_name, "build.log"))
+        if tree is None or flat is None:
+            check("INDEX", "-", what, False, "no build log (--reuse of a run without these builds)")
+            return
+        names = [n for n in (tree_name, flat_name) if n]
+        levels = None
+        if tree_name:
+            out = os.path.join(work, "variants", tree_name, "outdir")
+            levels = sorted(f for f in os.listdir(out) if f.startswith("sketch_level_")) if os.path.isdir(out) else []
+        ok = all(rcs.get(n, 0) == 0 for n in names) and len(tree) == 1 and min(tree[0]) > 0 and tree == flat and \
+            (levels is None or bool(levels) == node_level) and (total is None or tree == [(total, total)])
+        check("INDEX", "-", what, ok, "(distinct, repeat) printed by the tree build: %s, by the flat build: %s; %s%s" %
+              (tree, flat, ", ".join("%s: exit %d" % (n, rcs.get(n, 0)) for n in names),
+               "" if levels is None else "; level sketches: %s" % (", ".join(levels) or "none")))
+
+    compare("the leaf level of the tree build is sized as the flat build of the same list is: each prints the "
+            "distinct and the repeat k-mers of its leaf level once, and they are the same numbers",
+            os.path.join(work, "idx", "build.log"), LEAF_FLAT)
+    compare("a tree build of two unrelated genomes has no node level and sizes its leaf level itself: exit status 0, "
+            "no level sketch, and the numbers the flat build of the two prints",
+            os.path.join(work, "variants", LEAF_TWO_TREE, "build.log"), LEAF_TWO_FLAT, LEAF_TWO_TREE)
+    kmers = 3 * (TINY - 80)
+    compare("a tree build of three genomes of %d bases has a node level and no k-mer in ntCard's sample: exit status 0, "
+            "a level sketch, and a leaf level sized from the k-mer total its node levels were measured with (%d), as "
+            "the flat build's is from the total it measures" % (TINY, kmers),
+            os.path.join(work, "variants", TINY_TREE, "build.log"), TINY_FLAT, TINY_TREE, node_level=True, total=kmers)
 
 
 def index_digest(work, path):
@@ -696,7 +783,8 @@ def main():
     tree_file_check(work, rebuilt)
     tree_file_refusal(bindir, work)
     minhash_size_checks(work, sized)
-    cardinality_memory_check(bindir, work, args.build_threads)
+    tiny = cardinality_memory_check(bindir, work, args.build_threads)
+    leaf_size_checks(bindir, work, args.build_threads, reuse, tiny)
     if args.index_digest:
         index_digest(work, os.path.abspath(args.index_digest))
     ix = index_checks(work)

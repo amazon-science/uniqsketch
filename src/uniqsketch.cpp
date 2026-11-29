@@ -453,6 +453,14 @@ int main(int argc, char** argv) {
         if (bad) exit(EXIT_FAILURE);
     }
 
+    // The k-mer cardinality a tree build measures for its node levels, and the list
+    // it was measured on (empty until then). The leaf level below is built over
+    // that same list (a tree keeps every reference, and --cluster, which would
+    // shorten the list, is refused with --tree), so it takes these three numbers
+    // and the genomes are not read a second time for them.
+    std::vector<std::string> universeFiles;
+    size_t universeKmers = 0, universeDistinct = 0, universeSolid = 0;
+
     // Optional: build hierarchical tree index with per-level sketches
     if (!treeThresholds.empty()) {
         std::string treeFile = cfg.outdir + "/tree_index.tsv";
@@ -576,10 +584,10 @@ int main(int argc, char** argv) {
         // own copy of the configuration, so nothing here can leak into the
         // leaf-level build below. The universe at every level is the full set of
         // leaves (grouped differently), so its k-mer cardinality is measured once.
-        size_t universeKmers = 0, universeDistinct = 0, universeSolid = 0;
         if (!levelsToBuild.empty()) {
             getCardinality(universeKmers, universeDistinct, universeSolid,
                            cfg.kmerLen, cfg.threads, refFiles);
+            universeFiles = refFiles;
         }
         cfg.treeBuild = true;   // messages: a leaf without leaf signatures is not lost
         // Per-genome carriage of every k-mer, for the nodes' carried pools
@@ -730,9 +738,24 @@ int main(int argc, char** argv) {
 
     cfg.numRef = refFiles.size();
 
-    // Get cardinality of input reference universe data to set Bloom filter parameter
+    // Get cardinality of input reference universe data to set Bloom filter parameter.
+    // A tree build with a node level has measured it on this list: the call would
+    // return the same three numbers after one more pass over every genome (7.0 s on
+    // 5 493 genomes at 32 threads). A flat build, a --cluster build and a tree
+    // without a node level have measured nothing (universeFiles is empty, which
+    // refFiles never is) and measure it here. The lists are compared where a flag
+    // would do today: once a node level has been measured they cannot differ, and
+    // no input takes the comparison the other way. It is a safeguard for a later
+    // change that alters the list between the two points, which then gets a second
+    // measurement instead of the first one's numbers.
     size_t totalKmers = 0;
-    getCardinality(totalKmers, cfg.dbfSize, cfg.sbfSize, cfg.kmerLen, cfg.threads, refFiles);
+    if (universeFiles == refFiles) {
+        totalKmers = universeKmers;
+        cfg.dbfSize = universeDistinct;
+        cfg.sbfSize = universeSolid;
+    } else {
+        getCardinality(totalKmers, cfg.dbfSize, cfg.sbfSize, cfg.kmerLen, cfg.threads, refFiles);
+    }
 
     if (!resolveBloomSizes(totalKmers, cfg.dbfSize, cfg.sbfSize)) {
         std::cerr << "Error: insufficient k-mer content for Bloom filter construction.\n"
