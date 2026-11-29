@@ -31,6 +31,7 @@
 #include "TreeFileUtil.hpp"
 #include "GroupSketchUtil.hpp"
 #include "NodeCarrierUtil.hpp"
+#include "SketchLineUtil.hpp"
 
 // Deterministic pseudo-random DNA (varied, so its k-mers are mostly distinct).
 static std::string randDNA(size_t n, uint64_t seed) {
@@ -43,6 +44,31 @@ static std::string randDNA(size_t n, uint64_t seed) {
         s.push_back(B[(x >> 33) & 3]);
     }
     return s;
+}
+
+// The within-group sketch as the build wrote it, a line a signature; empty when the
+// file is not there. Every line must be one writeGroupSketch writes.
+static std::vector<GroupSignature> readGroupSketch(const std::string& path) {
+    std::vector<GroupSignature> out;
+    std::ifstream in(path);
+    std::string line;
+    SketchField f[SKETCH_COLUMNS];
+    while (std::getline(in, line)) {
+        const size_t fields = splitSketchLine(line.data(), line.data() + line.size(), SKETCH_COLUMNS, f);
+        assert(fields == SKETCH_COLUMNS && f[SKETCH_NODE].end == line.data() + line.size());
+        GroupSignature g;
+        uint32_t numRef = 0;
+        g.seq.assign(f[SKETCH_SEQ].begin, f[SKETCH_SEQ].end);
+        g.refName.assign(f[SKETCH_REF_NAME].begin, f[SKETCH_REF_NAME].end);
+        g.contig.assign(f[SKETCH_CONTIG].begin, f[SKETCH_CONTIG].end);
+        g.node.assign(f[SKETCH_NODE].begin, f[SKETCH_NODE].end);
+        const bool numbers = sketchNumber(f[SKETCH_REF_ID], g.refId) && sketchNumber(f[SKETCH_NUM_REF], numRef) &&
+                             sketchNumber(f[SKETCH_POS], g.pos);
+        const bool carriers = forEachSketchCarrier(f[SKETCH_CARRIERS], [&](uint32_t id) { g.carriers.push_back(id); });
+        assert(numbers && carriers && g.refId < numRef);
+        out.push_back(std::move(g));
+    }
+    return out;
 }
 
 static void writeFasta(const std::string& path, const std::string& seq) {
@@ -354,12 +380,12 @@ void testGroupSignatures() {
 
     // Round trip through the index file.
     writeGroupSketch("grp_sketch.tsv", sigs, 4);
-    auto back = loadGroupSketch("grp_sketch.tsv");
+    auto back = readGroupSketch("grp_sketch.tsv");
     assert(back.size() == 3);
     assert(back[0].carriers == std::vector<unsigned>({3}) && back[0].refId == 0 && back[0].node == "N");
     assert(back[1].carriers.empty() && back[1].seq == sigs[1].seq);
     assert(back[2].carriers == std::vector<unsigned>({1}) && back[2].pos == 100);
-    assert(loadGroupSketch("grp_sketch_missing.tsv").empty());
+    assert(readGroupSketch("grp_sketch_missing.tsv").empty());
 
     for (const char* f : {"grp_A.fa", "grp_B.fa", "grp_C.fa", "grp_D.fa", "grp_sketch.tsv"}) std::remove(f);
     std::cerr << "PASSED: Test within-group signature groups and carriers\n";
@@ -470,7 +496,7 @@ void testBuildGroupSketch() {
     size_t n2 = build("gb_idx2");
     assert(n1 == n2 && n1 > 0);
 
-    std::vector<GroupSignature> sigs = loadGroupSketch(groupSketchPath("gb_idx1"));
+    std::vector<GroupSignature> sigs = readGroupSketch(groupSketchPath("gb_idx1"));
     assert(sigs.size() == n1);
     std::set<std::string> leafSigs;
     {
@@ -1222,23 +1248,34 @@ void testNodeCarriers() {
         }
     }
     assert(rows > 0 && carried == 78 && carried == inWindow);
-    auto back = loadLevelCarriers(cap1.outfile);
-    assert(back.size() == carried);
-    for (const auto& kv : back) assert(kv.second == std::vector<unsigned>({5}));
-    assert(loadLevelCarriers(plain.outfile).empty());             // no seventh column
 
-    // Signature loci, as the query counts them for the exclusion test: the level
-    // sketch of the cap-1 build has A's signatures in position order, node-unique
-    // ones over the genome and the filled ones in [250, 330), so with a gap of 500
-    // all of A's signatures on the one contig are one locus; with a gap of 0 each
-    // signature is its own locus. Within-group positions are merged in: one on
-    // another contig adds a locus, one next to an existing signature does not. A
-    // reference with no signatures has none.
+    // Signature loci, as the query counts them for the exclusion test, from the
+    // positions of a sketch's lines per reference (the query's index hands them
+    // over; here they are read from the level sketch of the cap-1 build). That
+    // sketch has A's signatures in position order, node-unique ones over the genome
+    // and the filled ones in [250, 330), so with a gap of 500 all of A's signatures
+    // on the one contig are one locus; with a gap of 0 each signature is its own
+    // locus. Within-group positions are merged in: one on another contig adds a
+    // locus, one next to an existing signature does not. A reference beyond the
+    // leaves asked for is passed over, and one with no signatures has no locus.
     {
+        std::vector<std::vector<std::pair<uint64_t, uint32_t>>> where;      // per reference id: (contig hash, position)
+        std::ifstream in(cap1.outfile);
+        std::string line;
+        while (std::getline(in, line)) {
+            std::vector<std::string> f;
+            size_t p = 0, q;
+            while ((q = line.find('\t', p)) != std::string::npos) { f.push_back(line.substr(p, q - p)); p = q + 1; }
+            f.push_back(line.substr(p));
+            const size_t ref = std::stoul(f[1]);
+            if (ref >= where.size()) where.resize(ref + 1);
+            where[ref].push_back({std::hash<std::string>()(f[4]), static_cast<uint32_t>(std::stoul(f[5]))});
+        }
+        assert(where.size() >= 3);
         std::vector<std::tuple<unsigned, std::string, unsigned>> none;
-        std::vector<unsigned> l = countSignatureLoci(cap1.outfile, 3, none, 500);
+        std::vector<unsigned> l = countSignatureLoci(where, 3, none, 500);
         assert(l.size() == 3 && l[0] == 1 && l[1] == 1 && l[2] == 1);
-        l = countSignatureLoci(cap1.outfile, 3, none, 0);
+        l = countSignatureLoci(where, 3, none, 0);
         std::set<unsigned> pA = positions(cap1.outfile, A, false);
         assert(l[0] == pA.size());
         std::vector<std::tuple<unsigned, std::string, unsigned>> extra = {
@@ -1246,9 +1283,11 @@ void testNodeCarriers() {
             {0, "plasmid", 10},                   // another contig: a locus of its own
             {1, "seq", 5}, {1, "seq", 2000},      // B: 2 000 bases apart with a 500 gap
             {7, "seq", 1}};                       // out of range: ignored
-        l = countSignatureLoci(cap1.outfile, 3, extra, 500);
+        l = countSignatureLoci(where, 3, extra, 500);
         assert(l[0] == 2 && l[1] == 2 && l[2] == 1);
-        l = countSignatureLoci("nc_cap1/no_such_sketch.tsv", 2, none, 500);
+        l = countSignatureLoci(where, 2, none, 500);               // fewer leaves than the sketch has references
+        assert(l.size() == 2 && l[0] == 1 && l[1] == 1);
+        l = countSignatureLoci({}, 2, none, 500);                  // no signature at all
         assert(l.size() == 2 && l[0] == 0 && l[1] == 0);
     }
 

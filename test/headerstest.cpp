@@ -33,7 +33,7 @@ int main() {
     CompareSketchConfig cmp;
 
     const bool ok = uniq.kmerLen == 81 && uniq.m1() == 0        // dbfSize defaults to 0
-                 && query.sketchHit == 10 && query.kmerLen == 0  // set by loadSketch, not a default
+                 && query.sketchHit == 10 && query.kmerLen == 0  // set from the index, not a default
                  && cmp.nhash == 3 && cmp.memBudgetGB == 64;
 
     if (!ok) {
