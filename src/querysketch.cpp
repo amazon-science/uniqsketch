@@ -649,19 +649,24 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
             if (!groupDropped[g] && groupSigs[g].refId < nLeaves) ownSigs[groupSigs[g].refId]++;
         for (unsigned c = 0; c < nLeaves; c++)
             mayBe[c] = leafSeen[c] || (ownSigs[c] == 0 && lineageTrace.count(leafName[c]) > 0);
-        std::vector<std::tuple<unsigned, std::string, unsigned>> groupPos;
-        groupPos.reserve(groupSigs.size());
+        // A within-group signature's (contig hash, position) goes straight to its
+        // leaf's positions, where countSignatureLoci would put it. Handed over as
+        // (leaf, contig name, position) they were 5.6 M copies of a contig name on
+        // 5 493 genomes, made in the report on top of all that the load and the
+        // read pass hold: the query's peak memory is 0.65 to 0.68 GiB lower
+        // without them.
+        const std::hash<std::string> contigHash;
+        if (leafPositions.size() < nLeaves) leafPositions.resize(nLeaves);
         for (unsigned g = 0; g < groupSigs.size(); g++) {
             const GroupSignature& s = groupSigs[g];
             if (groupDropped[g] || s.refId >= nLeaves) continue;
-            groupPos.emplace_back(s.refId, s.contig, s.pos);
+            leafPositions[s.refId].push_back({contigHash(s.contig), s.pos});
             if (seen[s.refId] || tally.count[groupBase + g] == 0) continue;
             bool ambiguous = false;
             for (unsigned c : s.carriers) if (c < nLeaves && mayBe[c]) { ambiguous = true; break; }
             if (!ambiguous) seen[s.refId] = 1;
         }
-        const std::vector<unsigned> loci = countSignatureLoci(std::move(leafPositions), nLeaves, groupPos, cfg.locusGap);
-        groupPos = {};
+        const std::vector<unsigned> loci = countSignatureLoci(std::move(leafPositions), nLeaves, {}, cfg.locusGap);
         size_t leavesLeafSeen = 0, leavesSeen = 0;
         for (unsigned c = 0; c < nLeaves; c++) { leavesLeafSeen += leafSeen[c]; leavesSeen += seen[c]; }
         // What a carrier's own lineage says about it, apart from the ancestors it

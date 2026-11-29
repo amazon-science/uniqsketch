@@ -128,3 +128,7 @@ K_short_r2	idx	K_short.fq+S01_X2.fq	-	0	=S01_X2	reads without a k-mer in one fil
 # Copies of idx with one line added to its within-group sketch (group_line_variants in run_tree_rules.py): what
 # the load does with a within-group signature before a read is seen.
 G_dup_S01	group_dup	S01_X2.fq	-	0	=S01_X2	a within-group signature that repeats a leaf signature is dropped at the load: its k-mer is one entry of the query index, counted once, and the table is that of the index as built
+G_far_S29	group_locus_far	S29_X2_12x.fq	-	0	=S29_X2_12x	the position of a within-group signature counts in its leaf's loci: one 501 bases after Y1's last leaf signature is a second locus, and the carrier that is possible at 12x in S29 is excluded; the table is the same
+G_contig_S29	group_locus_contig	S29_X2_12x.fq	-	0	=S29_X2_12x	the contig of a within-group signature counts in its leaf's loci: at the position of Y1's last leaf signature, on another contig, it is a second locus, and Y1 is excluded
+G_near_S29	group_locus_near	S29_X2_12x.fq	-	0	=S29_X2_12x	a within-group signature 500 bases after Y1's last leaf signature, on its contig, is the same locus: Y1 stays possible, as in S29
+G_dropped_S29	group_locus_dropped	S29_X2_12x.fq	-	0	=S29_X2_12x	a within-group signature that the load drops (it repeats a leaf signature of Y1) is no locus, 501 bases after Y1's last leaf signature or not: Y1 stays possible
