@@ -571,7 +571,9 @@ void loadBFfaGroup(const UniqSketchConfig& cfg, const std::vector<std::string>& 
  *
  * The scratch (one 8-byte h0 per k-mer of a flush, 256 MB at the default flush
  * size) belongs to the object so that repeated loads, as in the within-group
- * build, reuse it.
+ * build, reuse it. So does the pair of group-private filters, which every group
+ * of two or more genomes empties and uses again (loadGroup); it is released with
+ * the object, at the end of a level's load when the object is loadBFfaGroups's.
  */
 class GroupScanner {
 public:
@@ -605,6 +607,15 @@ public:
         }
     }
 
+    /**
+     * Bytes of memory the group-private pair holds between groups: none until a
+     * group of two or more genomes is loaded, and none ever with the standard
+     * filter, whose groups have pairs of their own (loadUnordered).
+     */
+    size_t pairBytesHeld() const {
+        return (seen_ ? seen_->heldBytes() : 0) + (repSeen_ ? repSeen_->heldBytes() : 0);
+    }
+
 private:
     static constexpr unsigned P = BloomFilter::PARTITIONS;
     static constexpr size_t PIECE_KMERS = size_t(1) << 18;     // hashing work unit
@@ -628,23 +639,41 @@ private:
         if (files.empty()) return;
         const unsigned k = cfg_.kmerLen;
         // Group-private filters, sized as loadBFfaGroup sizes them; none for a
-        // group of one, which loadBFfa scans without them.
-        std::unique_ptr<BloomFilter> seen, repSeen;
+        // group of one, which loadBFfa scans without them. The pair is the
+        // scanner's, emptied for each group at that group's sizes
+        // (BloomFilter::reset: the block count of a filter constructed with the
+        // size and those blocks cleared, so the bits a new pair would have). A
+        // pair constructed and destroyed per group was, for each group, a munmap
+        // of up to gigabytes on the calling thread with the others waiting, and a
+        // page fault for every page of the next pair: on 1 000 E. coli genomes at
+        // 32 threads the filter loads of the four levels took 68.8 to 70.1 s that
+        // way and 56.5 to 58.6 s this way. The memory of the largest pair so far
+        // stays with the scanner until it is destroyed.
+        BloomFilter* seen = nullptr;
+        BloomFilter* repSeen = nullptr;
         if (files.size() > 1) {
             size_t bases = 0;
             for (const auto& f : files) bases += uncompressedSize(f);
-            seen.reset(new BloomFilter(seenFilterBits(cfg_, bases), cfg_.nhash1, k));
-            repSeen.reset(new BloomFilter(std::max<size_t>(uncompressedSize(files[0]), 1) * 64,
-                                          cfg_.nhash1, k));
+            // reset() leaves a filter the hash count and k-mer size it was
+            // constructed with, so a pair made under others is replaced, not
+            // emptied: the scanner refers to its configuration, and a pair per
+            // group had the configuration's values at each group.
+            const auto emptied = [&](std::unique_ptr<BloomFilter>& filter, size_t bits) {
+                if (filter && filter->getHashNum() == cfg_.nhash1 && filter->getKmerSize() == k) filter->reset(bits);
+                else filter.reset(new BloomFilter(bits, cfg_.nhash1, k));
+                return filter.get();
+            };
+            seen = emptied(seen_, seenFilterBits(cfg_, bases));
+            repSeen = emptied(repSeen_, std::max<size_t>(uncompressedSize(files[0]), 1) * 64);
         }
         // The representative, flushed on its own (repSeen applies to exactly its
         // k-mers), then the other members.
-        feed({files[0]}, true, seen.get(), repSeen.get(), dbFilter, sbFilter);
-        flush(true, seen.get(), repSeen.get(), dbFilter, sbFilter);
+        feed({files[0]}, true, seen, repSeen, dbFilter, sbFilter);
+        flush(true, seen, repSeen, dbFilter, sbFilter);
         if (files.size() > 1) {
             feed(std::vector<std::string>(files.begin() + 1, files.end()), false,
-                 seen.get(), repSeen.get(), dbFilter, sbFilter);
-            flush(false, seen.get(), repSeen.get(), dbFilter, sbFilter);
+                 seen, repSeen, dbFilter, sbFilter);
+            flush(false, seen, repSeen, dbFilter, sbFilter);
         }
     }
 
@@ -799,6 +828,7 @@ private:
     size_t pendingBases_ = 0;
     std::vector<uint64_t> h0_;              // a flush's leading hashes, by piece then partition
     std::vector<uint32_t> off_;             // partition offsets within each piece's region
+    std::unique_ptr<BloomFilter> seen_, repSeen_;   // the group-private pair, kept from group to group (loadGroup)
 };
 
 /** GroupScanner::load for a single call site. */
