@@ -1820,6 +1820,99 @@ void testOptionValue() {
     std::cerr << "PASSED: Test optionValue\n";
 }
 
+// uncompressedSize takes the size a gzip file states in its last four bytes when it
+// is at most 16 times the file's bytes, and counts by decompressing when it is more.
+// The last four bytes of a file cut short are bytes of its data: what they state,
+// gigabytes for a file of kilobytes, sized a tree build's filter and a comparison's
+// vector for the genome before the file was read and found cut short.
+void testStatedGzipSize() {
+    std::cerr << "START: Test uncompressedSize takes a stated size of up to 16 times the file's bytes... \t";
+    const auto sequence = [](size_t lines, unsigned seed) {     // lines of 70 bases, which compress about 3.5 to 1
+        std::string text;
+        unsigned x = seed;
+        for (size_t i = 0; i < lines; i++) {
+            for (int j = 0; j < 70; j++) { x = x * 1103515245u + 12345u; text += "ACGT"[(x >> 16) & 3]; }
+            text += '\n';
+        }
+        return text;
+    };
+    const std::string body = sequence(600, 2026);
+    writeGzip("gzsize.gz", body);
+    const std::string bytes = slurp("gzsize.gz");
+    assert(bytes.size() > 5000 && bytes.size() < body.size());
+    assert(uncompressedSize("gzsize.gz") == body.size());           // the trailer of a whole file, as before
+
+    const auto write = [](const std::string& path, const std::string& content) {
+        std::ofstream o(path, std::ios::binary);
+        o << content;
+    };
+    // The whole stream with another size in its trailer. Up to 16 times the bytes it
+    // is taken as it is stated; more than that, or less than the bytes, is not.
+    const auto stating = [&](size_t size) {
+        std::string other = bytes;
+        for (size_t i = 0; i < 4; i++) other[other.size() - 4 + i] = static_cast<char>((size >> (8 * i)) & 255);
+        write("gzsize_stated.gz", other);
+        return uncompressedSize("gzsize_stated.gz");
+    };
+    const size_t most = 16 * bytes.size();
+    assert(stating(body.size()) == body.size());
+    assert(stating(most) == most);
+    for (size_t beyond : {most + 1, 1032 * bytes.size(), size_t(0xFFFFFFFFu), bytes.size() - 1}) {
+        const size_t counted = stating(beyond);                     // zlib's count, or the file's bytes
+        assert(counted != beyond && counted >= bytes.size() && counted <= body.size());
+    }
+
+    // The size the last four bytes of the first n bytes state.
+    const auto stated = [](const std::string& stream, size_t n) {
+        size_t size = 0;
+        for (size_t i = 0; i < 4; i++) size |= static_cast<size_t>(static_cast<unsigned char>(stream[n - 4 + i])) << (8 * i);
+        return size;
+    };
+    // Cut short, at the first byte from half the stream on where the last four bytes
+    // state more than 16 times the bytes, as nearly any four of this stream do.
+    size_t cut = bytes.size() / 2;
+    while (stated(bytes, cut) <= 16 * cut) ++cut;
+    assert(cut < bytes.size() - 8);
+    write("gzsize_cut.gz", bytes.substr(0, cut));
+    size_t counted = uncompressedSize("gzsize_cut.gz");
+    assert(counted >= cut && counted < body.size());                // not what the four bytes state
+
+    // A genome of 2 MB cut short. A bound of 1032 to 1, the most a deflate stream
+    // expands, takes a fifth of the cuts of a file of megabytes at their word: the
+    // file is cut at the first byte from half the stream on that states between 16
+    // and 1032 times the bytes, more than the whole genome.
+    const std::string genome = sequence(28200, 7);
+    writeGzip("gzsize_genome.gz", genome);
+    const std::string genomeBytes = slurp("gzsize_genome.gz");
+    for (cut = genomeBytes.size() / 2; stated(genomeBytes, cut) <= 16 * cut || stated(genomeBytes, cut) > 1032 * cut;) ++cut;
+    assert(cut < genomeBytes.size() - 8 && stated(genomeBytes, cut) > genome.size());
+    write("gzsize_cut.gz", genomeBytes.substr(0, cut));
+    counted = uncompressedSize("gzsize_cut.gz");
+    assert(counted >= cut && counted < genome.size());
+
+    // A whole file that compresses better than 16 to 1 gives its size, by the count.
+    const std::string gap = std::string(300000, 'N') + "\n";
+    writeGzip("gzsize_gap.gz", gap);
+    assert(16 * slurp("gzsize_gap.gz").size() < gap.size());
+    assert(uncompressedSize("gzsize_gap.gz") == gap.size());
+
+    // Two members: the trailer is the last member's size. From the file's bytes to
+    // 16 times as many it is taken, as before, and the file is sized by its last
+    // member. Beyond that the file is counted like any other, and the count is its
+    // whole text: a whole file to which the bound gives another size than it had.
+    const std::string gapBytes = slurp("gzsize_gap.gz");
+    const size_t twoBytes = bytes.size() + gapBytes.size();
+    assert(body.size() >= twoBytes && body.size() <= 16 * twoBytes && gap.size() > 16 * twoBytes);
+    write("gzsize_two.gz", gapBytes + bytes);
+    assert(uncompressedSize("gzsize_two.gz") == body.size());
+    write("gzsize_two.gz", bytes + gapBytes);
+    assert(uncompressedSize("gzsize_two.gz") == body.size() + gap.size());
+    std::remove("gzsize_two.gz");
+
+    for (const char* f : {"gzsize.gz", "gzsize_stated.gz", "gzsize_cut.gz", "gzsize_genome.gz", "gzsize_gap.gz"}) std::remove(f);
+    std::cerr << "PASSED: Test uncompressedSize takes a stated size of up to 16 times the file's bytes\n";
+}
+
 int main() {
     testScanFastaHeaderLine();       // first: it forks (exitStatusOf), and has to while the process has one thread
 
@@ -1861,6 +1954,7 @@ int main() {
     testIsTwoSafe();
     testSelectionFilterOrder();
     testOptionValue();
+    testStatedGzipSize();
 
     std::cerr << "UniqSketch: All tests PASSED!\n\n";
     return 0;
