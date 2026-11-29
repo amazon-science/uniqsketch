@@ -13,7 +13,8 @@ builds a 16-genome synthetic index in which each of those rules has a structure
 of its own (gen_fixture.py), queries it with samples that each make one rule
 decide the result (gen_reads.py), and compares the rows with expected.tsv. It
 also runs the index variants an older uniqsketch would have written, so the
-fallbacks stay exercised, builds the index a second time from its own
+fallbacks stay exercised, a copy with CRLF line endings in build_params.tsv, which
+has to give the index's tables, builds the index a second time from its own
 tree_index.tsv (uniqsketch --tree-file), which has to give the same index and the
 same tables, and gives that tree once more with a threshold too few, which has to
 be refused with nothing written. Three more builds hold --minhash-size, which
@@ -119,7 +120,11 @@ def build_index(bindir, work, threads):
 
 
 def make_variants(work):
-    """Copies of the index with one piece removed or altered, as an index from an older uniqsketch would be."""
+    """Copies of the index with one piece removed or altered, as an index from an older uniqsketch would be.
+
+    The copy crlf_params is not of that kind: its build_params.tsv is that of the index with CRLF
+    line endings.
+    """
     idx = os.path.join(work, "idx")
     vdir = os.path.join(work, "variants")
     shutil.rmtree(vdir, ignore_errors=True)
@@ -160,6 +165,16 @@ def make_variants(work):
     with open(p) as fh:
         built = "blocked" if "bloom_filter\tblocked" in fh.read() else "standard"
     edit(p, "bloom_filter\t" + built, "bloom_filter\t" + ("standard" if built == "blocked" else "blocked"))
+    # build_params.tsv with CRLF line endings, as an editor or a transfer in text mode leaves it:
+    # the same lines, a carriage return before every line feed.
+    def crlf(path):
+        with open(path, "rb") as fh:
+            text = fh.read()
+        assert b"\r" not in text, path
+        with open(path, "wb") as fh:
+            fh.write(text.replace(b"\n", b"\r\n"))
+
+    crlf(os.path.join(mk("crlf_params"), "build_params.tsv"))
     # A k-mer with two lines in a level sketch, as a carried k-mer that filled two sibling
     # nodes' quotas has: node QA's first signature again, on a line of node QB's.
     p = os.path.join(mk("dup_line"), "sketch_level_1.tsv")
@@ -1363,6 +1378,21 @@ def rule_checks(R, facts, ix):
                        ("V_largest_rep_S16", "largest member as node representative"), ("V_other_bf_S12", "Bloom filter"),
                        ("V_no_tree_S12", "tree index file not found"), ("O_solid_empty", "insufficient k-mer content")):
         rule(case, "stderr says: %s" % text, text in R[case].err)
+    # build_params.tsv with CRLF line endings is read as the file the build wrote: the notes on the
+    # index that come from it are those of the index as built, the strict margin among them and
+    # nothing on the node representative or the Bloom filter. With the carriage return left in the
+    # values there were three notes, on a margin that is not strict, the largest member as
+    # representative and another Bloom filter.
+    def notes(r):
+        return [line for line in r.err.splitlines() if line.startswith("Tree query: index")]
+
+    for case, plain in (("V_crlf_params_S19", "S19_D_b1read2"), ("V_crlf_params_S16", "S16_PP_locus")):
+        said = notes(R[case])
+        rule(case, "stderr has the notes on the index that the index as built has: the strict margin, nothing on the node "
+             "representative or the Bloom filter", said == notes(R[plain]) and
+             any("single-read calls are reported" in line for line in said) and
+             not any("largest member" in line or "Bloom filter" in line for line in R[case].err.splitlines()),
+             "; ".join(said)[:400])
     rule("V_no_carriers_S02", "no settlement without the carriers column", "carried node signatures" not in R["V_no_carriers_S02"].err)
     rule("V_no_level0_S08", "nothing rejoined", R["V_no_level0_S08"].rejoined() == 0)
 

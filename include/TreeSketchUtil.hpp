@@ -687,6 +687,14 @@ inline TreeBuildParams loadTreeBuildParams(const std::string& path) {
     if (!in) return p;
     std::string line;
     while (std::getline(in, line)) {
+        // A carriage return before the line feed is part of the line ending, as in
+        // a list file, for every key. Left in the value, the `1\r`, `central\r` and
+        // `blocked\r` of a file saved with CRLF line endings were not 1, central or
+        // blocked: the index was read as one built without a strict margin, with
+        // the largest member as node representative and with another Bloom filter,
+        // and the query returned 0 (on the index of test/tree_rules, another table
+        // for four of seven samples).
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         size_t tab = line.find('\t');
         if (tab == std::string::npos) continue;
         std::string key = line.substr(0, tab), val = line.substr(tab + 1);
