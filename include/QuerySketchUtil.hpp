@@ -628,6 +628,8 @@ void queryReads(const QuerySketchConfig& cfg, const std::vector<std::string>& sa
             gzFile fp = gzopen(path.c_str(), "r");
             if (fp) gzbuffer(fp, 1 << 20);
             kseq_t* ks = kseq_init(fp);
+            bool fastq = false;         // a record with a quality line has been read: the file is FASTQ
+            bool withQuality = true;    // the last record read had one
             bool eof = false;
             while (!eof) {
                 std::unique_ptr<Batch> b;
@@ -649,10 +651,21 @@ void queryReads(const QuerySketchConfig& cfg, const std::vector<std::string>& sa
                         int zcode = Z_OK;
                         const char* zmsg = fp ? gzerror(fp, &zcode) : "cannot open";
                         const bool zfailed = !fp || (zcode != Z_OK && zcode != Z_STREAM_END);
-                        if (rc != -1 || zfailed) {
+                        // A FASTQ file that ends inside a record. kseq gives -2 only once
+                        // it has read the '+' line. A record cut before that, in its name
+                        // or its sequence, comes back as one without a quality line, which
+                        // is what a FASTA record is, and a file that ends on the '@' of a
+                        // record as the end of the file, with that character taken
+                        // (last_char, which is 0 after a record with its quality line).
+                        // A plain file of 10 000 reads cut at any of six such places was
+                        // read as a complete sample: a table and exit status 0. The file
+                        // is FASTQ once a record with a quality line has been read: a
+                        // FASTA file, cut or not, is read as before.
+                        const bool cut = rc == -1 && fastq && (!withQuality || ks->last_char != 0);
+                        if (rc != -1 || zfailed || cut) {
                             // zlib's message names the file itself.
                             std::string what = zfailed && zmsg && *zmsg ? std::string(zmsg) :
-                                               rc == -2 ? std::string("incomplete or malformed FASTQ record") : std::string("read error");
+                                               (rc == -2 || cut) ? std::string("incomplete or malformed FASTQ record") : std::string("read error");
                             if (what.find(path) != 0) what = path + ": " + what;
                             std::lock_guard<std::mutex> lk(mu);
                             readErrors.push_back(what);
@@ -660,6 +673,8 @@ void queryReads(const QuerySketchConfig& cfg, const std::vector<std::string>& sa
                         eof = true;
                         break;
                     }
+                    fastq = fastq || ks->is_fastq;
+                    withQuality = ks->is_fastq != 0;
                     b->seq.emplace_back(ks->seq.s, ks->seq.l);
                     b->name.emplace_back(ks->name.s, ks->name.l);
                 }
