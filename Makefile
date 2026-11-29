@@ -3,7 +3,8 @@
 #   CXX        the compiler alone [g++]; the standard is in STD, so CXX=clang++
 #              keeps C++17, and CXX="g++ -std=c++17" works as well
 #   CXXFLAGS   flags of the three tools [-O3]; a value given replaces the -O3, so
-#              it has to carry its own -O
+#              it has to carry its own -O; a value of nothing but blanks (a
+#              shell's `export CXXFLAGS=`) is the default, not a build at -O0
 #   CPPFLAGS   preprocessor flags, added after this file's own (-I$PREFIX/include)
 #   LDFLAGS    linker flags, added before -lz (-L$PREFIX/lib)
 #   TESTFLAGS  flags of the test suites, which do not take CXXFLAGS [-O1]; they
@@ -15,7 +16,11 @@ CXX ?= g++
 # activation does), and with -std=c++14 there and STD before it, uniqsketch and
 # querysketch do not compile. Another standard is given with STD=.
 STD = -std=c++17
-CXXFLAGS ?= -O3
+# `?=` alone kept an empty CXXFLAGS from the environment, and the tools were built
+# without an -O (five times slower on a query of a large index) and nothing said.
+ifeq ($(strip $(CXXFLAGS)),)
+override CXXFLAGS = -O3
+endif
 # -pthread: the query engine parses reads on std::threads (QuerySketchUtil.hpp).
 OWNFLAGS = -Ivendor -pthread
 INCLUDEPATH=-Iinclude
