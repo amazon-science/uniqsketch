@@ -60,9 +60,11 @@ uniqsketchtest: test/uniqsketchtest.cpp
 	$(CXX) $(TESTFLAGS) $(INCLUDEPATH) $(OWNFLAGS) $(CPPFLAGS) $(OPENMP) $(STD) -o test/$@ $^ $(LDFLAGS) $(LIBPATH)
 
 # Sorts index keys with parallelSort, whose bucketed path is taken on two or more
-# OpenMP threads only, so it needs OpenMP.
+# OpenMP threads only, so it needs OpenMP. The suite does not compile without it
+# unless it is told that OpenMP is left out on purpose (`make OPENMP=`): a rule
+# that lost the flag would pass on std::sort alone, as this one did without it.
 querysketchtest: test/querysketchtest.cpp
-	$(CXX) $(TESTFLAGS) $(INCLUDEPATH) $(OWNFLAGS) $(CPPFLAGS) $(OPENMP) $(STD) -o test/$@ $^ $(LDFLAGS) $(LIBPATH)
+	$(CXX) $(TESTFLAGS) $(INCLUDEPATH) $(OWNFLAGS) $(CPPFLAGS) $(OPENMP) $(if $(strip $(OPENMP)),,-DUNIQSKETCH_TEST_WITHOUT_OPENMP) $(STD) -o test/$@ $^ $(LDFLAGS) $(LIBPATH)
 
 bloomfiltertest: test/bloomfiltertest.cpp
 	$(CXX) $(TESTFLAGS) $(INCLUDEPATH) $(OWNFLAGS) $(CPPFLAGS) $(STD) -o test/$@ $^ $(LDFLAGS)

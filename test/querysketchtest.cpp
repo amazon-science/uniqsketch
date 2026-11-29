@@ -320,6 +320,74 @@ void testChunkedLoad(QuerySketchConfig cfg) {
     std::cerr << "PASSED: Test chunked sketch load\n";
 }
 
+// This suite is to be compiled with OpenMP: without it parallelSort's bucketed path
+// is not run, and the suite passed on std::sort alone for as long as its two build
+// rules lacked the flag. A build that leaves OpenMP out on purpose (make OPENMP=,
+// CMake when it finds none) says so with UNIQSKETCH_TEST_WITHOUT_OPENMP.
+#if !defined(_OPENMP) && !defined(UNIQSKETCH_TEST_WITHOUT_OPENMP)
+#error "querysketchtest.cpp is compiled without OpenMP, so the buckets of parallelSort would not be run: give the OpenMP flag, or define UNIQSKETCH_TEST_WITHOUT_OPENMP (make OPENMP= does) to leave OpenMP out on purpose"
+#endif
+
+// parallelSort scatters the keys into buckets when OpenMP has two or more threads
+// and there are 262 144 keys or more, and is std::sort otherwise. The check at the
+// end of testChunkedLoad takes whichever of the two the machine gives: std::sort
+// on one CPU, with OMP_NUM_THREADS=1 and in a build without OpenMP. Here the
+// thread count is set, and the test fails unless the path it asked for is the one
+// that ran: the bucketed path sorts into a second vector and swaps, so the keys
+// come back in other storage, and std::sort leaves them where they were.
+void testParallelSortBuckets() {
+    std::cerr << "START: Test parallelSort in buckets... \t";
+    using Keys = std::vector<std::pair<uint64_t, uint32_t>>;
+    struct Case { Keys keys, sorted; };
+    const size_t scatterFrom = size_t(1) << 18;
+    uint64_t x = 0x9E3779B97F4A7C15ull;
+    auto next = [&x] { x ^= x << 13; x ^= x >> 7; x ^= x << 17; return x; };
+    auto makeCase = [](const Keys& keys) {
+        Case c{keys, keys};
+        std::sort(c.sorted.begin(), c.sorted.end());
+        return c;
+    };
+    // Three layouts of hashes, a bucket being a hash's top ten bits. Uniform, but for one
+    // key in five below 2^20: those share the first bucket and some of them repeat, the
+    // position breaking the tie. Every key in one bucket, at the smallest size that is
+    // scattered. Every other key in the last bucket.
+    Keys uniform(300001), oneBucket(scatterFrom), lastBucket(300000);
+    for (uint32_t i = 0; i < uniform.size(); i++) uniform[i] = {next() >> (i % 5 == 0 ? 44 : 0), i};
+    for (uint32_t i = 0; i < oneBucket.size(); i++) oneBucket[i] = {(uint64_t(517) << 54) | (next() >> 10), i};
+    for (uint32_t i = 0; i < lastBucket.size(); i++)
+        lastBucket[i] = {i % 2 ? next() | (uint64_t(1023) << 54) : next(), i};
+    const std::vector<Case> scattered = {makeCase(uniform), makeCase(oneBucket), makeCase(lastBucket)};
+    const Keys& u = scattered[0].sorted;
+    assert(std::adjacent_find(u.begin(), u.end(), [](const auto& a, const auto& b) { return a.first == b.first; }) != u.end());
+    // One key short of the buckets: std::sort on any thread count.
+    const Case tooFew = makeCase(Keys(uniform.begin(), uniform.begin() + (scatterFrom - 1)));
+    // Sorts a copy, checks the order, and says whether the keys came back in other storage.
+    auto movedBySort = [](const Case& c) {
+        Keys v = c.keys;
+        const std::pair<uint64_t, uint32_t>* before = v.data();
+        parallelSort(v);
+        assert(v == c.sorted);
+        return v.data() != before;
+    };
+#ifdef _OPENMP
+    const int savedThreads = omp_get_max_threads();
+    for (int threads : {2, 3, 8}) {
+        omp_set_num_threads(threads);
+        assert(omp_get_max_threads() == threads);
+        for (const Case& c : scattered) assert(movedBySort(c));
+        assert(!movedBySort(tooFew));
+    }
+    omp_set_num_threads(1);
+    for (const Case& c : scattered) assert(!movedBySort(c));
+    omp_set_num_threads(savedThreads);
+    std::cerr << "PASSED: Test parallelSort in buckets\n";
+#else
+    for (const Case& c : scattered) assert(!movedBySort(c));
+    assert(!movedBySort(tooFew));
+    std::cerr << "PASSED: Test parallelSort (built without OpenMP: std::sort only, the buckets were not run)\n";
+#endif
+}
+
 static std::string revComp(const std::string& s) {
     std::string r(s.rbegin(), s.rend());
     for (char& c : r) c = c == 'A' ? 'T' : c == 'C' ? 'G' : c == 'G' ? 'C' : c == 'T' ? 'A' : c;
@@ -1299,6 +1367,7 @@ int main() {
     testAbundanceIsHitsPerSignature(cfg);
     testFamilyBreadth(cfg);
     testChunkedLoad(cfg);
+    testParallelSortBuckets();
     testReadPass(cfg);
     testCarrierStatus();
     testSampleWithoutKmers(cfg);
