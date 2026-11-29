@@ -2,18 +2,18 @@
 #include <sys/stat.h>
 
 #include <algorithm>
-#include <atomic>
-#include <deque>
 #include <map>
 #include <mutex>
+#include <new>
 #include <numeric>
 #include <set>
-#include <thread>
+#include <stdexcept>
 #include <unordered_map>
 
 #include "ntHashIterator.hpp"
 #include "ntcard.hpp"
 #include "QuerySketchUtil.hpp"
+#include "SketchIndexUtil.hpp"
 #include "TreeSketchUtil.hpp"
 #include "GroupSketchUtil.hpp"
 #include "NodeCarrierUtil.hpp"
@@ -100,6 +100,39 @@ static const struct option longopts[] = {
 };
 
 /**
+ * `made`, kept where it is not destroyed when the query ends: the index of a query
+ * and its tally. On thousands of genomes the index is gigabytes in a few dozen
+ * arrays and the tally a set of reads for every target (5 493 E. coli: 4 GB, and
+ * 7.8 M sets), and handing them back piece by piece took 0.5 to 0.7 s on that
+ * index after the results were written, where the end of the process takes 0.3 s
+ * longer with them kept (four runs each, at 4 and at 32 threads). The objects
+ * stay reachable from a list that is itself never destroyed, so a leak checker
+ * has nothing to report, and the process ends as it did (static destructors,
+ * atexit). Every call leaves its objects on the list, so a query function can be
+ * called again; the list, which is all that two calls share, is locked.
+ */
+template <class T>
+static T& kept(T* made) {
+    static std::mutex mu;
+    static auto* const list = new std::vector<T*>;
+    std::lock_guard<std::mutex> lock(mu);
+    list->push_back(made);
+    return *made;
+}
+
+/**
+ * Is the sketch given with --ref there? What has its name and is not a file, a
+ * pipe or a directory, counts as there and is not opened here: the loader refuses
+ * it (SketchIndex::open), and the look that opens a path (fileExists) does not
+ * come back from a pipe that nothing writes to, which held the query without end.
+ */
+static bool sketchThere(const std::string& path, const std::string& context) {
+    struct stat st;
+    if (stat(path.c_str(), &st) == 0 && !S_ISREG(st.st_mode)) return true;
+    return validateFile(path, context);
+}
+
+/**
  * Hierarchical (tree) query: narrow candidate references from coarse to fine.
  *
  * The coarsest level sketch is queried first; cluster representatives that clear the
@@ -127,7 +160,7 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
     }
     std::string treeFile = treeDir + "/tree_index.tsv";
     if (!validateFile(treeFile, "tree index file")) exit(EXIT_FAILURE);
-    if (!validateFile(cfg.ref, "leaf sketch (--ref)")) exit(EXIT_FAILURE);
+    if (!sketchThere(cfg.ref, "leaf sketch (--ref)")) exit(EXIT_FAILURE);
 
     // The read cutoff exists to keep single-read noise out of the report. Whether a
     // single read is noise depends on how the index was built: margin-2 strict
@@ -222,70 +255,30 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
     unsigned leafLevel = 0;
     for (const TreeNode& node : tree)
         if (node.isLeaf) leafLevel = std::max(leafLevel, node.level);
+    // A level sketch is the index's when anything has its name (pathExists): one
+    // that could not be opened, for want of read permission, was a level the index
+    // did not have, and the query went on without it to another table.
     std::vector<std::pair<unsigned, std::string>> levelSketches;
     for (unsigned lvl = 0; lvl < std::min(leafLevel, 100u); lvl++) {
         std::string p = treeDir + "/sketch_level_" + std::to_string(lvl) + ".tsv";
-        if (fileExists(p)) levelSketches.emplace_back(lvl, p);
+        if (pathExists(p)) levelSketches.emplace_back(lvl, p);
     }
     levelSketches.emplace_back(leafLevel, cfg.ref);
 
-    // Every level's sketch, coarsest first, into one index. Targets are (level,
-    // reference) pairs; slots point at the per-signature counters in each level's
-    // maps, so the pass writes straight into what the logs print. The sequence
-    // maps are dropped once the index holds the sequences.
-    struct Level {
-        unsigned level;
-        std::vector<std::string> ref;                   // refId -> name
-        std::vector<SketchHash> sig;                    // per ref: signature -> hits; owns the index's sequences
-        std::deque<std::string> extra;                  // sequences the maps do not hold (stable addresses)
-        unsigned targetBase = 0;
-        unsigned slotBegin = 0, slotEnd = 0;            // this level's slot range
-    };
-    std::vector<unsigned> slotRef;                      // per slot: the reference it belongs to
+    // Every level's sketch, coarsest first, and the within-group signatures, into one
+    // index held as arrays (SketchIndexUtil.hpp). Targets are (level, reference)
+    // pairs, then one per within-group signature, then one per coarse-level signature
+    // with carriers; a slot is the counter of a signature of a reference.
+    typedef SketchLevel Level;
     auto now = [] { return std::chrono::steady_clock::now(); };
     auto secs = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
         return std::chrono::duration<double>(b - a).count();
     };
     auto t0 = now();
-    std::vector<Level> levels(levelSketches.size());
-    QueryIndex index;
-    std::vector<unsigned*> slotCounter;
-
-    // The level files are independent; parse them side by side (each on a copy
-    // of the config, since loadSketch records k in it).
-    std::vector<SketchHash> levelHash(levelSketches.size());
-    // Carriers of the coarse-level signatures (NodeCarrierUtil.hpp): the seventh
-    // column of a level sketch, absent from an index built without node carriers,
-    // read in the same pass as the signatures.
-    std::vector<std::unordered_map<std::string, std::vector<unsigned>>> levelCarriers(levelSketches.size());
-    // The leaf signatures' positions, for the carrier exclusion test's loci
-    // (countSignatureLoci), taken as the leaf sketch is parsed.
-    SignaturePositions leafPositions;
+    SketchIndex& ix = kept(new SketchIndex);        // not destroyed when the query ends
+    ix.open(levelSketches, cfg.noGroupSignatures ? std::string() : groupSketchPath(treeDir));
+    std::vector<Level>& levels = ix.levels;
     {
-        // One thread per file, each parsing its file in as many byte ranges as the
-        // remaining threads allow (loadSketch). The files are on std::threads
-        // rather than an OpenMP loop so that the ranges' OpenMP loop inside each
-        // is a region of its own, not a nested one, which OpenMP serialises
-        // unless told otherwise.
-        const unsigned outer = static_cast<unsigned>(std::min<size_t>(levelSketches.size(), std::max(1u, cfg.threads)));
-        const unsigned inner = std::max(1u, cfg.threads / outer);
-        std::vector<std::thread> loaders;
-        std::atomic<size_t> next{0};
-        std::vector<unsigned> levelK(levelSketches.size(), 0);     // k of each sketch (0: no line)
-        for (unsigned t = 0; t < outer; t++) {
-            loaders.emplace_back([&] {
-                for (size_t li = next++; li < levelSketches.size(); li = next++) {
-                    QuerySketchConfig local = cfg;
-                    const bool leaf = li + 1 == levelSketches.size();
-                    levels[li].level = levelSketches[li].first;
-                    loadSketch(local, levelSketches[li].second, levelHash[li], levels[li].ref, levels[li].sig,
-                               leaf ? nullptr : &levelCarriers[li], inner, leaf ? &leafPositions : nullptr);
-                    levelK[li] = local.kmerLen;
-                }
-            });
-        }
-        for (std::thread& t : loaders) t.join();
-
         // --ref must be the leaf sketch the build wrote with this tree. Only the
         // existence of the two was checked: a level sketch or the within-group
         // sketch of the same index, a sketch of another k, a flat sketch of the
@@ -307,191 +300,93 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
             if (sameFile(levelSketches[li].second))
                 notTheLeafSketch("it is the index's level " + std::to_string(levelSketches[li].first) + " sketch");
         if (sameFile(groupSketchPath(treeDir))) notTheLeafSketch("it is the index's within-group sketch");
+        // What the first line of each sketch says, before anything is sized by it
+        // (the lines after it are held to it by the load). The signatures' length:
+        // the index's k, which build_params.tsv records; in an index older than that
+        // file it is the first sketch's, and the message says which sketch that is.
         unsigned k = bp.loaded ? bp.kmerLen : 0;
-        for (size_t li = 0; li < levelSketches.size(); li++) {
-            if (!levelK[li]) continue;
-            if (!k) k = levelK[li];
-            if (levelK[li] == k) continue;
-            const std::string what = "its signatures are " + std::to_string(levelK[li]) + "-mers, the index's " +
-                                     std::to_string(k) + "-mers";
-            if (li + 1 == levelSketches.size()) notTheLeafSketch(what);
-            std::cerr << "Error: " << levelSketches[li].second << ": " << what << " (damaged or mixed index?)\n";
+        std::string kOf;
+        for (size_t li = 0; li < levels.size(); li++) {
+            const unsigned levelK = levels[li].kmerLen;     // k of the sketch (0: no byte)
+            if (!levelK) continue;
+            if (!k) {
+                k = levelK;
+                kOf = " (build_params.tsv records no k: that of " + levels[li].path + ")";
+            }
+            if (levelK == k) continue;
+            if (li + 1 == levels.size())
+                notTheLeafSketch("its signatures are " + std::to_string(levelK) + "-mers, the index's " + std::to_string(k) + "-mers" + kOf);
+            std::cerr << "Error: " << levels[li].path << ": line 1: its signature has " << levelK << " bases, the index's signatures "
+                      << k << kOf << " (damaged or mixed index?)\n";
             exit(EXIT_FAILURE);
         }
-        const std::string mismatch = leafSketchMismatch(levels.back().ref, loadTreeLeaves(treeLeavesPath(treeDir)), tree);
-        if (!mismatch.empty()) notTheLeafSketch(mismatch);
-    }
-    {
-        // k, as loadSketch would have recorded it: the length of the first signature,
-        // of the coarsest sketch that has one. An empty coarsest sketch used to make
-        // k the 4294967295 of a failed search, every read shorter than k and the
-        // table empty, with exit status 0.
-        cfg.kmerLen = 0;
-        for (const auto& ls : levelSketches) {
-            std::ifstream in(ls.second);
-            std::string first;
-            std::getline(in, first);
-            const size_t k = first.find_first_of(" \t");
-            if (k != std::string::npos && k > 0) { cfg.kmerLen = static_cast<unsigned>(k); break; }
-            std::cerr << "Tree query: " << ls.second << " holds no signatures (damaged index?); skipped\n";
+        // The number of references: the leaf sketch and the within-group sketch number
+        // the leaves of the tree, a level sketch its nodes at that level and the leaves
+        // that stand for themselves there, which are fewer. The per-reference arrays
+        // and the tally are sized by it: with 100000000 on every line of a level sketch
+        // of 16 genomes a query takes 15.6 GB and writes the table of the index as
+        // built (measured in review).
+        size_t treeLeaves = 0;
+        for (const TreeNode& node : tree) treeLeaves += node.isLeaf;
+        auto otherNumber = [&](uint32_t numRef) {
+            return "its number of references is " + std::to_string(numRef) + ", the tree has " + std::to_string(treeLeaves) + " leaves";
+        };
+        for (size_t li = 0; li < levels.size(); li++) {
+            const bool leaf = li + 1 == levels.size();
+            if (!levels[li].bytes || (leaf ? levels[li].numRef == treeLeaves : levels[li].numRef <= treeLeaves)) continue;
+            if (leaf)
+                notTheLeafSketch("it numbers " + std::to_string(levels[li].numRef) + " references, the tree has " +
+                                 std::to_string(treeLeaves) + " leaves");
+            std::cerr << "Error: " << levels[li].path << ": line 1: " << otherNumber(levels[li].numRef) << " (damaged or mixed index?)\n";
+            exit(EXIT_FAILURE);
         }
+        if (ix.groupBytes && ix.groupNumRef != treeLeaves) {
+            std::cerr << "Error: " << ix.groupPath << ": line 1: " << otherNumber(ix.groupNumRef) << " (damaged or mixed index?)\n";
+            exit(EXIT_FAILURE);
+        }
+        // k: the length of the first signature, of the coarsest sketch that has one.
+        // An empty coarsest sketch used to make k the 4294967295 of a failed search,
+        // every read shorter than k and the table empty, with exit status 0.
+        size_t first = 0;
+        while (first < levels.size() && levels[first].kmerLen == 0) ++first;
+        cfg.kmerLen = first < levels.size() ? levels[first].kmerLen : 0;
+        if (cfg.kmerLen) {
+            // The sketches are read here, each line into the arrays. The order of a
+            // leaf's lines in the log_ file is that of the map the loader before
+            // this one built for it, which followed the byte ranges that loader
+            // read the leaf sketch in at this thread count (mapLoaderRanges).
+            ix.load(cfg.kmerLen, cfg.threads, true);
+            const std::string mismatch = leafSketchMismatch(levels.back().ref, loadTreeLeaves(treeLeavesPath(treeDir)), tree);
+            if (!mismatch.empty()) notTheLeafSketch(mismatch);
+        }
+        for (size_t li = 0; li < first; li++)
+            std::cerr << "Tree query: " << levels[li].path << " holds no signatures (damaged index?); skipped\n";
         if (cfg.kmerLen == 0) {
             std::cerr << "Error: no sketch of the index holds a signature: " << treeDir << ", " << cfg.ref << "\n";
             exit(EXIT_FAILURE);
         }
     }
+    const QueryIndex& index = ix.index;
 
     // Node signatures with carriers: a coarse-level signature that genomes outside
     // its node also carry is its own target, so that after the pass it is added to
     // its node only when no carrier is present (see the admission before the
     // walk). An index without carriers has none of these and behaves as before.
-    struct CarriedSig {
-        size_t level;                 // index into `levels`
-        unsigned ref;                 // the node's position at that level
-        const std::string* seq;       // key in L.sig[ref], owned by the map
-        std::vector<unsigned> carriers;
-    };
-    std::vector<CarriedSig> carriedSigs;
-    std::vector<std::thread> freeing;
-    for (size_t li = 0; li < levelSketches.size(); li++) {
-        Level& L = levels[li];
-        SketchHash& hash = levelHash[li];
-        L.targetBase = index.numTargets;
-        index.numTargets += static_cast<unsigned>(L.ref.size());
-        L.slotBegin = static_cast<unsigned>(slotCounter.size());
-        const auto& carriers = levelCarriers[li];
-        // Each signature's slot is its counter in its reference's map, whose key
-        // also gives the index its sequence. When every line of the sketch is a
-        // distinct k-mer (the leaf sketch) the maps hold exactly the signatures and
-        // are walked directly; otherwise the seq -> ref map decides, as
-        // loadSketch's first-line-wins rule has it, and a signature a map does not
-        // hold still counts for its reference. A signature with carriers is not an
-        // entry of its node but its own target (carriedSigs).
-        size_t mapped = 0;
-        for (const SketchHash& m : L.sig) mapped += m.size();
-        if (mapped == hash.size()) {
-            // The references are independent here: each one's entries, counters
-            // and carried signatures are gathered in parallel and appended in
-            // reference order, so targets, slots and the entries' order are what
-            // one pass in that order would give (the walk over 29 M map nodes
-            // and the carrier lookups took 22 s of the 5 493-genome query).
-            struct RefEntries {
-                std::vector<QueryEntry> entries;
-                std::vector<unsigned*> counters;
-                std::vector<CarriedSig> carried;
-            };
-            std::vector<RefEntries> per(L.ref.size());
-            #pragma omp parallel for schedule(dynamic, 8) num_threads(static_cast<int>(cfg.threads))
-            for (unsigned i = 0; i < L.ref.size(); i++) {
-                RefEntries& r = per[i];
-                for (auto& kv : L.sig[i]) {
-                    auto c = carriers.find(kv.first);
-                    if (c != carriers.end()) { r.carried.push_back({li, i, &kv.first, c->second}); continue; }
-                    r.entries.push_back({&kv.first, L.targetBase + i, static_cast<unsigned>(r.counters.size())});
-                    r.counters.push_back(&kv.second);
-                }
-            }
-            for (unsigned i = 0; i < L.ref.size(); i++) {
-                RefEntries& r = per[i];
-                const unsigned offset = static_cast<unsigned>(slotCounter.size());
-                for (QueryEntry& e : r.entries) { e.slot += offset; index.add(e); }
-                slotCounter.insert(slotCounter.end(), r.counters.begin(), r.counters.end());
-                slotRef.insert(slotRef.end(), r.counters.size(), i);
-                carriedSigs.insert(carriedSigs.end(), r.carried.begin(), r.carried.end());
-                r = RefEntries();
-            }
-        } else {
-            // This is the path the level sketches of an index with node carriers
-            // take: a carried k-mer can fill two sibling nodes' quotas and then has
-            // two lines (54 k to 159 k per level on 5 493 genomes). The order is the
-            // map's; the two lookups per signature, which took 22 s of that query
-            // in one thread, are done in parallel and their results applied in
-            // that order.
-            struct Lookup { const std::string* seq; unsigned ref; const std::string* key; unsigned* counter; const std::vector<unsigned>* carried; };
-            std::vector<Lookup> lookups;
-            lookups.reserve(hash.size());
-            for (const auto& [seq, refId] : hash) lookups.push_back({&seq, refId, nullptr, nullptr, nullptr});
-            #pragma omp parallel for schedule(static) num_threads(static_cast<int>(cfg.threads))
-            for (size_t j = 0; j < lookups.size(); j++) {
-                Lookup& u = lookups[j];
-                SketchHash& m = L.sig[u.ref];
-                auto it = m.find(*u.seq);              // a read of the map; the maps are not modified here
-                if (it == m.end()) continue;
-                u.key = &it->first;
-                u.counter = &it->second;
-                auto c = carriers.find(it->first);
-                if (c != carriers.end()) u.carried = &c->second;
-            }
-            for (const Lookup& u : lookups) {
-                if (!u.key) {
-                    L.extra.push_back(*u.seq);
-                    index.add(L.extra.back(), L.targetBase + u.ref, NO_SLOT);
-                } else if (u.carried) {
-                    carriedSigs.push_back({li, u.ref, u.key, *u.carried});
-                } else {
-                    index.add(*u.key, L.targetBase + u.ref, static_cast<unsigned>(slotCounter.size()));
-                    slotCounter.push_back(u.counter);
-                    slotRef.push_back(u.ref);
-                }
-            }
-        }
-        L.slotEnd = static_cast<unsigned>(slotCounter.size());
-        // The index and the level's maps hold the sequences now. Freeing a level's
-        // seq -> ref map and its carriers, 22 M nodes and as many strings over the
-        // four coarse levels of the 5 493-genome index, took 4.7 s of one thread;
-        // it is done beside the work that follows and waited for before the reads.
-        // The leaf level's map stays a little longer, to screen the group
-        // signatures against.
-        if (li + 1 < levelSketches.size()) {
-            auto* doomed = new std::pair<SketchHash, std::unordered_map<std::string, std::vector<unsigned>>>(
-                std::move(hash), std::move(levelCarriers[li]));
-            freeing.emplace_back([doomed] { delete doomed; });
-        }
-    }
-    index.numSlots = static_cast<unsigned>(slotCounter.size());
-    const SketchHash& leafHash = levelHash.back();
+    const std::vector<SketchIndex::Carried>& carriedSigs = ix.carried;
+    const unsigned carriedBase = ix.carriedBase;
 
     // Within-group signatures (GroupSketchUtil.hpp) are each their own target,
     // so that after the pass the ones whose leaf is a candidate and none of whose
     // carriers is can be added to that leaf; the rest are discarded unseen. A
     // group signature that duplicates a leaf signature is dropped, as it was when
     // the leaf sketch was a map the group signatures were merged into.
-    std::vector<GroupSignature> groupSigs;
-    std::vector<char> groupDropped;
-    unsigned groupBase = index.numTargets;
-    if (!cfg.noGroupSignatures) {
-        groupSigs = loadGroupSketch(groupSketchPath(treeDir), static_cast<unsigned>(cfg.threads));
-        if (groupSigs.empty()) {
-            std::cerr << "Tree query: index has no within-group signatures (built with "
-                         "--no-group-signatures or by an older uniqsketch); leaf level uses "
-                         "globally unique signatures only\n";
-        }
-        groupDropped.assign(groupSigs.size(), 0);
-        // The screen is a lookup per group signature in the leaf level's map, each
-        // one a memory access that misses the cache (5.6 M lookups on 5 493 genomes,
-        // 1.9 to 2.5 s of the load in one thread with the adding): the lookups run
-        // on the team, the map only read, and the entries are added in the
-        // signatures' order as before.
-        #pragma omp parallel for schedule(static) num_threads(static_cast<int>(cfg.threads))
-        for (unsigned g = 0; g < groupSigs.size(); g++)
-            if (leafHash.count(groupSigs[g].seq)) groupDropped[g] = 1;
-        for (unsigned g = 0; g < groupSigs.size(); g++)
-            if (!groupDropped[g]) index.add(groupSigs[g].seq, groupBase + g, NO_SLOT);
-        index.numTargets += static_cast<unsigned>(groupSigs.size());
+    const size_t nGroup = ix.groups;
+    const unsigned groupBase = ix.groupBase;
+    if (!cfg.noGroupSignatures && nGroup == 0) {
+        std::cerr << "Tree query: index has no within-group signatures (built with "
+                     "--no-group-signatures or by an older uniqsketch); leaf level uses "
+                     "globally unique signatures only\n";
     }
-    const unsigned carriedBase = index.numTargets;
-    for (unsigned j = 0; j < carriedSigs.size(); j++) index.add(*carriedSigs[j].seq, carriedBase + j, NO_SLOT);
-    index.numTargets += static_cast<unsigned>(carriedSigs.size());
-    // The leaf level's seq -> ref map has screened the group signatures and is not
-    // read again: 7.6 M nodes on 5 493 genomes, 1.3 to 1.5 s to free, which is done
-    // beside the sort like the other levels' maps.
-    {
-        auto* doomed = new SketchHash(std::move(levelHash.back()));
-        freeing.emplace_back([doomed] { delete doomed; });
-    }
-    levelHash.clear();
-    index.finalize();
-    for (std::thread& t : freeing) t.join();
 
     auto t1 = now();
 
@@ -508,7 +403,7 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
     auto t2 = now();
 
     // The one pass over the reads.
-    QueryTally tally(index);
+    QueryTally& tally = kept(new QueryTally(index));    // not destroyed either
     queryReads(cfg, sampleFiles, index, tally);
     auto t3 = now();
 
@@ -544,7 +439,7 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
     // Carried node signatures (NodeCarrierUtil.hpp) are settled now, before the
     // walk. A hit on one is evidence that the node or one of the signature's
     // carriers is present. When every carrier is absent the signature joins its
-    // node: its hits go into the node's tally and its signature map, so the walk,
+    // node: its hits go into the node's tally and its own counter, so the walk,
     // the rejoin rule and the family row see them as ordinary evidence. When a
     // carrier is present, or may be, the signature is set aside, hits or not, and
     // leaves the node's signature set for this sample, so the node's breadth is
@@ -643,30 +538,26 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
         std::vector<unsigned> ownSigs(nLeaves, 0);
         for (unsigned c = 0; c < nLeaves; c++) {
             leafSeen[c] = seen[c] = tally.count[leafL.targetBase + c] > 0;
-            ownSigs[c] = static_cast<unsigned>(leafL.sig[c].size());
+            ownSigs[c] = leafL.live[c];
         }
-        for (unsigned g = 0; g < groupSigs.size(); g++)
-            if (!groupDropped[g] && groupSigs[g].refId < nLeaves) ownSigs[groupSigs[g].refId]++;
+        for (size_t g = 0; g < nGroup; g++)
+            if (!ix.groupDropped(g) && ix.groupRef[g] < nLeaves) ownSigs[ix.groupRef[g]]++;
         for (unsigned c = 0; c < nLeaves; c++)
             mayBe[c] = leafSeen[c] || (ownSigs[c] == 0 && lineageTrace.count(leafName[c]) > 0);
-        // A within-group signature's (contig hash, position) goes straight to its
-        // leaf's positions, where countSignatureLoci would put it. Handed over as
-        // (leaf, contig name, position) they were 5.6 M copies of a contig name on
-        // 5 493 genomes, made in the report on top of all that the load and the
-        // read pass hold: the query's peak memory is 0.65 to 0.68 GiB lower
-        // without them.
-        const std::hash<std::string> contigHash;
-        if (leafPositions.size() < nLeaves) leafPositions.resize(nLeaves);
-        for (unsigned g = 0; g < groupSigs.size(); g++) {
-            const GroupSignature& s = groupSigs[g];
-            if (groupDropped[g] || s.refId >= nLeaves) continue;
-            leafPositions[s.refId].push_back({contigHash(s.contig), s.pos});
-            if (seen[s.refId] || tally.count[groupBase + g] == 0) continue;
+        for (size_t g = 0; g < nGroup; g++) {
+            // A dropped signature has no hit: it is not in the query index.
+            const unsigned leaf = ix.groupRef[g];
+            if (leaf >= nLeaves || seen[leaf] || tally.count[groupBase + g] == 0) continue;
             bool ambiguous = false;
-            for (unsigned c : s.carriers) if (c < nLeaves && mayBe[c]) { ambiguous = true; break; }
-            if (!ambiguous) seen[s.refId] = 1;
+            ix.groupCarriers(g, [&](unsigned c) {
+                if (c < nLeaves && mayBe[c]) ambiguous = true;
+                return !ambiguous;
+            });
+            if (!ambiguous) seen[leaf] = 1;
         }
-        const std::vector<unsigned> loci = countSignatureLoci(std::move(leafPositions), nLeaves, {}, cfg.locusGap);
+        // The loci of a leaf's own signatures, leaf and within-group: the index holds
+        // their contigs as hashes and their positions, and hands them over per leaf.
+        const std::vector<unsigned> loci = countSignatureLoci(ix.signaturePositions(), nLeaves, {}, cfg.locusGap);
         size_t leavesLeafSeen = 0, leavesSeen = 0;
         for (unsigned c = 0; c < nLeaves; c++) { leavesLeafSeen += leafSeen[c]; leavesSeen += seen[c]; }
         // What a carrier's own lineage says about it, apart from the ancestors it
@@ -719,11 +610,12 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
             for (unsigned j : sigs) {
                 const unsigned h = tally.count[carriedBase + j];
                 anyHit |= h > 0;
-                for (unsigned c : carriedSigs[j].carriers) {
-                    if (c >= nLeaves) continue;
+                ix.carriedCarriers(j, [&](unsigned c) {
+                    if (c >= nLeaves) return true;
                     if (carriedOf[c]++ == 0) touched.push_back(c);
                     hitsOf[c] += h;
-                }
+                    return true;
+                });
             }
             for (unsigned c : touched) {
                 const Lineage ln = seen[c] ? Lineage::ATTESTED : lineage(c, nodeRep);
@@ -739,20 +631,20 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
                 status[c] = st;
             }
             for (unsigned j : sigs) {
-                const CarriedSig& s = carriedSigs[j];
+                const SketchIndex::Carried& s = carriedSigs[j];
                 const unsigned t = carriedBase + j;
                 Status worst = Status::ABSENT;
-                for (unsigned c : s.carriers) {
-                    if (c >= nLeaves) continue;
+                ix.carriedCarriers(j, [&](unsigned c) {
+                    if (c >= nLeaves) return true;
                     const Status st = status[c];
-                    if (st == Status::PRESENT) { worst = Status::PRESENT; break; }
+                    if (st == Status::PRESENT) { worst = Status::PRESENT; return false; }
                     if (st == Status::POSSIBLE) worst = Status::POSSIBLE;
-                }
-                auto it = L.sig[s.ref].find(*s.seq);
+                    return true;
+                });
                 if (worst != Status::ABSENT) {
                     if (worst == Status::PRESENT) ++asidePresent; else ++asidePossible;
                     asideHit += tally.count[t] > 0;
-                    if (it != L.sig[s.ref].end()) L.sig[s.ref].erase(it);   // s.seq is not read again
+                    L.erase(s.ref, s.member);       // it leaves the node's signature set for this sample
                     continue;
                 }
                 ++used;
@@ -761,7 +653,7 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
                 const unsigned nt = L.targetBase + s.ref;
                 tally.count[nt] += tally.count[t];
                 tally.reads[nt].insert(tally.reads[t].begin(), tally.reads[t].end());
-                if (it != L.sig[s.ref].end()) it->second += tally.count[t];
+                L.cnt[s.member] += tally.count[t];
                 nodesUsing.insert(node);
             }
             for (unsigned c : touched) { carriedOf[c] = 0; hitsOf[c] = 0; status[c] = Status::ABSENT; }
@@ -882,10 +774,10 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
                     std::cerr << "Tree query: " << treeLeavesPath(treeDir) << " lists " << leafName.size()
                               << " leaves, the leaf sketch " << n << "; ignoring it\n";
                 leafName = L.ref;
-                for (const GroupSignature& s : groupSigs)
-                    if (s.refId < n && leafName[s.refId].empty()) leafName[s.refId] = s.refName;
+                for (unsigned i = 0; i < n && i < ix.groupRefName.size(); i++)
+                    if (leafName[i].empty()) leafName[i] = ix.groupRefName[i];
             }
-            // The reporter is handed L.ref, which loadSketch fills from the leaf
+            // The reporter is handed L.ref, which the load fills from the leaf
             // sketch, so a leaf with no global signatures has no name there. Such a
             // leaf is still reported when its within-group signatures carry the
             // sample (928 E. coli, a strain with 0 global and 72 within-group
@@ -943,7 +835,7 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
                 scored[i] = inLineage || ownGlobal;
                 if (inLineage) {
                     ++narrowed;
-                    if (L.sig[i].empty()) ++unseen;         // cannot be reported; blocks what it carries
+                    if (L.live[i] == 0) ++unseen;           // cannot be reported; blocks what it carries
                 } else if (ownGlobal) {
                     ++rescuedGlobal;
                     if (tally.reads[t].size() == 1) ++rescuedOneRead;
@@ -970,13 +862,13 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
             // is in play, so this keeps the two decisions consistent.
             std::vector<unsigned> grpCount(n, 0);
             std::vector<std::unordered_set<std::string>> grpReads(n);
-            for (unsigned g = 0; g < groupSigs.size(); g++) {
-                const GroupSignature& s = groupSigs[g];
-                if (groupDropped[g] || s.refId >= n || scored[s.refId] || !s.carriers.empty()) continue;
-                unsigned t = groupBase + g;
+            for (size_t g = 0; g < nGroup; g++) {
+                const unsigned leaf = ix.groupRef[g];
+                if (ix.groupDropped(g) || leaf >= n || scored[leaf] || ix.groupHasCarriers(g)) continue;
+                const unsigned t = groupBase + static_cast<unsigned>(g);
                 if (tally.count[t] == 0) continue;
-                grpCount[s.refId] += tally.count[t];
-                grpReads[s.refId].insert(tally.reads[t].begin(), tally.reads[t].end());
+                grpCount[leaf] += tally.count[t];
+                grpReads[leaf].insert(tally.reads[t].begin(), tally.reads[t].end());
             }
             std::vector<size_t> grpRead(n, 0);
             for (unsigned i = 0; i < n; i++) grpRead[i] = grpReads[i].size();
@@ -1000,7 +892,7 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
             size_t presentByLineage = 0;
             for (unsigned i = 0; i < n; i++) {
                 present[i] = scored[i] ||
-                             (L.sig[i].empty() && !leafName[i].empty() && everInPlay.count(leafName[i]) > 0);
+                             (L.live[i] == 0 && !leafName[i].empty() && everInPlay.count(leafName[i]) > 0);
                 if (present[i] && !scored[i]) ++presentByLineage;
             }
             std::cerr << "Tree query: leaf level: " << narrowed << " leaves in play after narrowing ("
@@ -1024,9 +916,10 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
             unsigned t = L.targetBase + i;
             levelCount[i] = tally.count[t];
             levelRead[i].swap(tally.reads[t]);
+            for (uint32_t m = L.memberBegin[i]; m < L.memberBegin[i + 1]; m++) L.cnt[m] += tally.slotCount[L.slotBase + m];
         }
-        for (unsigned s = L.slotBegin; s < L.slotEnd; s++)
-            if (scored[slotRef[s]]) *slotCounter[s] += tally.slotCount[s];
+        // The leaf level's admitted within-group signatures, per leaf: (signature, hits).
+        std::vector<std::vector<std::pair<uint32_t, unsigned>>> leafExtra(isLeaf ? n : 0);
 
         // Within-group signatures join the leaf level for leaves in play, each
         // admitted only if none of the genomes carrying it may be present: in
@@ -1034,27 +927,30 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
         // evidence. A carrier with any trace of evidence blocks the signature;
         // the cost is a smaller supplementary set in samples that contain the
         // carrier, never a hit attributed to the wrong genome.
-        if (isLeaf && !groupSigs.empty()) {
+        if (isLeaf && nGroup > 0) {
             size_t used = 0, blocked = 0, idle = 0;
             std::unordered_set<unsigned> leavesUsing;
-            std::unordered_set<std::string> admitted;
-            for (unsigned g = 0; g < groupSigs.size(); g++) {
-                const GroupSignature& s = groupSigs[g];
-                if (s.refId >= n || !scored[s.refId]) { ++idle; continue; }
+            std::vector<char> admitted(nGroup, 0);          // by k-mer: at the first within-group signature that has it
+            for (size_t g = 0; g < nGroup; g++) {
+                const unsigned leaf = ix.groupRef[g];
+                if (leaf >= n || !scored[leaf]) { ++idle; continue; }
                 bool carrierPresent = false;
-                for (unsigned c : s.carriers)
-                    if (c < n && present[c]) { carrierPresent = true; break; }
+                ix.groupCarriers(g, [&](unsigned c) {
+                    if (c < n && present[c]) carrierPresent = true;
+                    return !carrierPresent;
+                });
                 if (carrierPresent) { ++blocked; continue; }
-                if (groupDropped[g] || !admitted.insert(s.seq).second) continue;
-                unsigned t = groupBase + g;
-                L.sig[s.refId].emplace(s.seq, tally.count[t]);
-                levelCount[s.refId] += tally.count[t];
+                if (ix.groupDropped(g) || admitted[ix.groupFirst[g]]) continue;
+                admitted[ix.groupFirst[g]] = 1;
+                const unsigned t = groupBase + static_cast<unsigned>(g);
+                leafExtra[leaf].emplace_back(static_cast<uint32_t>(g), tally.count[t]);
+                levelCount[leaf] += tally.count[t];
                 if (!tally.reads[t].empty()) {
-                    if (levelRead[s.refId].empty()) levelRead[s.refId].swap(tally.reads[t]);
-                    else levelRead[s.refId].insert(tally.reads[t].begin(), tally.reads[t].end());
+                    if (levelRead[leaf].empty()) levelRead[leaf].swap(tally.reads[t]);
+                    else levelRead[leaf].insert(tally.reads[t].begin(), tally.reads[t].end());
                 }
                 ++used;
-                leavesUsing.insert(s.refId);
+                leavesUsing.insert(leaf);
             }
             std::cerr << "Tree query: within-group signatures: " << used << " in use for "
                       << leavesUsing.size() << " leaves, " << blocked
@@ -1067,8 +963,19 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
             for (unsigned& c : levelCount) if (c) ++c;
 
         if (isLeaf) {
-            generateTreeQueryResult(cfg, levelCount, L.ref, L.sig, levelRead,
+            // What a leaf is scored with: its leaf signatures and the within-group
+            // ones admitted above.
+            std::vector<size_t> sigsHit(n), sigsTotal(n);
+            for (unsigned i = 0; i < n; i++) {
+                sigsHit[i] = L.sigsHit(i);
+                for (const auto& x : leafExtra[i]) sigsHit[i] += x.second != 0;
+                sigsTotal[i] = static_cast<size_t>(L.live[i]) + leafExtra[i].size();
+            }
+            generateTreeQueryResult(cfg, levelCount, L.ref, sigsHit, sigsTotal, levelRead,
                                     familyCalls, cfg.out);
+            // Signature and read logs over leaves, same files as the flat query.
+            writeSignatureLog(cfg, ix, leafExtra, levelRead);
+            writeReadLog(cfg, L.ref, levelRead);
             std::cerr << "Tree query: leaf level " << level << " ("
                       << n << " leaves) -> " << cfg.out << "\n";
             std::cerr << "Tree query time (s): load index " << std::setprecision(1) << std::fixed
@@ -1122,8 +1029,8 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
                 fc.level = level;
                 fc.count = levelCount[i];
                 fc.reads = levelRead[i].size();
-                fc.sigsHit = countSigsHit(L.sig[i]);
-                fc.sigsTotal = L.sig[i].size();
+                fc.sigsHit = L.sigsHit(i);
+                fc.sigsTotal = L.live[i];
                 fc.coveredLeaves = it->second;
                 if (!ancestorCarried.empty()) {
                     const std::string key = ancestorKey(fc.name, level);
@@ -1143,30 +1050,32 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
             std::cerr << "; " << rejoined << " node(s) pruned at a coarser level scored on their own evidence";
         std::cerr << "\n";
     }
-
-    // The index is not destroyed. On thousands of genomes it is tens of millions of
-    // map nodes and strings (5 493 E. coli: 29 M nodes in the levels' maps, 5.6 M
-    // within-group signatures of four strings each), and handing them back to the
-    // allocator one by one took 9 to 12 s of every query on that index, after its
-    // results were written, when the system takes the memory back in one piece as
-    // the process ends. The five large objects are moved to the heap (the move of a
-    // vector takes its buffer) and stay reachable from a list that is itself never
-    // destroyed, so a leak checker has nothing to report, and the process ends as it
-    // did (static destructors, atexit). Every call leaves its own objects on the
-    // list, so the function can be called again; the list, which is all that two
-    // calls share, is locked.
-    static std::mutex abandonedMu;
-    static auto* const abandoned = new std::vector<void*>;
-    std::lock_guard<std::mutex> lock(abandonedMu);
-    abandoned->push_back(new std::vector<Level>(std::move(levels)));
-    abandoned->push_back(new QueryIndex(std::move(index)));
-    abandoned->push_back(new std::vector<CarriedSig>(std::move(carriedSigs)));
-    abandoned->push_back(new std::vector<GroupSignature>(std::move(groupSigs)));
-    abandoned->push_back(new QueryTally(std::move(tally)));
 }
 
+/**
+ * The end of a query for whose tables the machine has no memory, where the request
+ * that fails is made on the main thread, outside the team of the read pass: the
+ * tally, sized by the index (a counter and a set of reads for every target, a
+ * counter for every signature), the tables the read pass makes before its
+ * threads start, and what the rules and the report make. Such a request is an
+ * exception, and one that nothing catches ends the query in an abort without a
+ * word about it. A flat query has no tree to hold its sketch's number of
+ * references to: one whose every line numbers 100000000 ended so, in 6 GB
+ * (measured in review). This is main()'s handler and covers no more than that. A
+ * request that fails inside the read pass, on the reader of a read file or on a
+ * thread of the team that hashes the reads (the main thread is one of them
+ * there), and the start of a reader thread that fails, still end the query in an
+ * abort: an exception leaves neither a thread nor a team by itself. The load of
+ * the index has its own message, on the thread that calls it and on its team
+ * (SketchIndex::parse, onTeam).
+ */
+static int outOfMemory() {
+    std::cerr << "Error: not enough memory for the query (an index larger than the memory at hand, or a sketch that numbers "
+                 "more references than it has?)\n";
+    return EXIT_FAILURE;
+}
 
-int main(int argc, char* const argv[]) {
+int main(int argc, char* const argv[]) try {
 #ifdef _OPENMP
     double sTime = omp_get_wtime();
 #endif
@@ -1269,7 +1178,7 @@ int main(int argc, char* const argv[]) {
     // Validate input files exist
     if (!validateFile(cfg.r1, "read file r1")) die = true;
     if (!cfg.r2.empty() && !validateFile(cfg.r2, "read file r2")) die = true;
-    if (!validateFile(cfg.ref, "sketch reference file")) die = true;
+    if (!sketchThere(cfg.ref, "sketch reference file")) die = true;
     // zlib reads plain text and gzip and passes anything else through as it is.
     for (const std::string* f : {&cfg.r1, &cfg.r2}) {
         const char* format = f->empty() ? nullptr : unsupportedCompression(*f);
@@ -1302,22 +1211,24 @@ int main(int argc, char* const argv[]) {
         // Hierarchical query: narrow candidates coarse -> fine down the tree.
         runTreeQuery(cfg, treeDir, sampleFiles, readCutoffGiven);
     } else {
-        // Flat query against a single sketch.
-        SketchHash sketchHash;
-        std::vector<std::string> sketchRef;
-        std::vector<SketchHash> refSigCount;
-
-        loadSketch(cfg, cfg.ref, sketchHash, sketchRef, refSigCount, nullptr, cfg.threads);
-        if (sketchHash.empty()) {
+        // Flat query against a single sketch: an index of one level (SketchIndexUtil.hpp),
+        // which is not destroyed when the query ends, as the tree query's is not.
+        SketchIndex& ix = kept(new SketchIndex);
+        ix.open({{0u, cfg.ref}}, std::string());
+        SketchLevel& sketch = ix.levels.back();
+        if (sketch.bytes == 0) {
             // What a build that could not write its outputs left behind: the query
             // ran, wrote a table with no rows and returned 0.
             std::cerr << "Error: the sketch holds no signatures: " << cfg.ref << "\n";
             exit(EXIT_FAILURE);
         }
+        cfg.kmerLen = sketch.kmerLen;
+        ix.load(cfg.kmerLen, cfg.threads);
+        const std::vector<std::string>& sketchRef = sketch.ref;
 
         std::cout << "k: " << cfg.kmerLen << "\n";
         std::cout << "Number of references: " << sketchRef.size() << "\n";
-        std::cout << "Size of sketch: " << sketchHash.size() << "\n";
+        std::cout << "Size of sketch: " << sketch.distinct << "\n";
 
         // The sample's k-mer cardinality sizes the --solid read filter. Without
         // --solid nothing uses it, and estimating it is a full pass over the reads,
@@ -1346,8 +1257,15 @@ int main(int argc, char* const argv[]) {
         std::vector<unsigned> sketchCount(sketchRef.size());
         std::vector<std::unordered_set<std::string>> refRead(sketchRef.size());
 
-        querySampleBatch(cfg, sampleFiles, sketchHash, sketchCount, refSigCount, refRead);
-        generateQueryResult(cfg, sketchCount, sketchRef, refSigCount, refRead, cfg.out);
+        querySampleBatch(cfg, sampleFiles, ix, sketchCount, refRead);
+        std::vector<size_t> sigsHit(sketchRef.size()), sigsTotal(sketchRef.size());
+        for (unsigned i = 0; i < sketchRef.size(); i++) {
+            sigsHit[i] = sketch.sigsHit(i);
+            sigsTotal[i] = sketch.live[i];
+        }
+        generateQueryResult(cfg, sketchCount, sketchRef, sigsHit, sigsTotal, refRead, cfg.out);
+        writeSignatureLog(cfg, ix, {}, refRead);
+        writeReadLog(cfg, sketchRef, refRead);
     }
 
 #ifdef _OPENMP
@@ -1355,4 +1273,8 @@ int main(int argc, char* const argv[]) {
               << omp_get_wtime() - sTime << "\n";
 #endif
     return 0;
+} catch (const std::bad_alloc&) {
+    return outOfMemory();
+} catch (const std::length_error&) {        // beside std::bad_alloc; no request is that large (SketchIndex::parse)
+    return outOfMemory();
 }

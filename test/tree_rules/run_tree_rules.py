@@ -59,12 +59,13 @@ What the cases do not pin (each survived a one-edit mutant of querysketch):
     least-carrying member carries (483);
   - "explained" as the sum over resolved members: no node here has two resolvable
     members carrying different parts of its signatures;
-  - a carrier seen through its within-group signatures, a carrier's lineage
-    attested on two reads rather than one, and a signature-less leaf blocking as a
-    present carrier on coarse-level evidence: the genomes have no carrier of that
-    kind (a carrier with within-group signatures; a signature-less carrier under a
+  - a carrier's lineage attested on two reads rather than one, and a
+    signature-less leaf blocking as a present carrier on coarse-level evidence:
+    the genomes have no carrier of that kind (a signature-less carrier under a
     node with ten signatures in one read; a signature-less carrier of a
-    within-group signature that the narrowing dropped).
+    within-group signature that the narrowing dropped). A carrier seen through a
+    within-group signature, which they do not have either, is held on a copy of
+    the index with such a line added (the cases G_seen and G_ambiguous).
 
 Exit status: 0 when every check passes, 1 otherwise.
 """
@@ -1361,6 +1362,10 @@ class Result:
                          r"more by hits on their own global signatures, (\d+) by hits on their within-group signatures "
                          r"\((\d+) of these on one read", ["narrowed", "sigless", "rescued_global", "rescued_group", "one_read"])
 
+    def lineage_present(self):
+        m = re.search(r"; (\d+) signature-less leaves treated as present carriers on coarse-level evidence", self.err)
+        return int(m.group(1)) if m else None
+
     def group(self):
         return self.grab(r"within-group signatures: (\d+) in use for (\d+) leaves, (\d+) withheld", ["used", "leaves", "withheld"])
 
@@ -1564,6 +1569,12 @@ GROUP_FAR = "group_locus_far"   # the added line gives Y1 a signature 501 bases 
 GROUP_NEAR = "group_locus_near"         # 500 bases after it
 GROUP_CONTIG = "group_locus_contig"     # at its position, on another contig
 GROUP_DROPPED = "group_locus_dropped"   # 501 bases after it, the k-mer being a leaf signature of Y1
+GROUP_TWICE = "group_twice"             # the added line is W's middle within-group line once more
+GROUP_THRICE = "group_thrice"           # that line twice more, and before W's lines once under leaf D
+GROUP_DROPPED_OWN = "group_dropped_own" # the added line gives SL, which has no signature, a leaf signature of X2
+GROUP_AMBIGUOUS = "group_ambiguous"     # the added line gives Y1 a signature that X2's reads hit and that lists X2 as a carrier
+GROUP_SEEN = "group_seen"               # the same line without a carrier
+FAR_CARRIERS = "far_carriers"           # carrier lists that name, beside their leaves, numbers no leaf of the tree has
 
 
 def leaf_rows(work, name):
@@ -1575,15 +1586,22 @@ def group_line_variants(work):
     """Copies of the index with one line added to sketch_group.tsv, made anew on every run, also with --reuse."""
     idx = os.path.join(work, "idx")
 
-    def mk(name, line):
+    def mk(name, line, first=None):
         top = os.path.join(work, "variants", name)
         shutil.rmtree(top, ignore_errors=True)
         os.makedirs(os.path.join(top, "outdir"))
         shutil.copy(os.path.join(idx, "sketch_uniq.tsv"), top)
         for f in QUERY_FILES:
             shutil.copy(os.path.join(idx, "outdir", f), os.path.join(top, "outdir"))
-        with open(os.path.join(top, "outdir", "sketch_group.tsv"), "a") as fh:
-            fh.write("\t".join(line) + "\n")
+        path = os.path.join(top, "outdir", "sketch_group.tsv")
+        if first:                   # a line before the others
+            with open(path) as fh:
+                text = fh.read()
+            with open(path, "w") as fh:
+                fh.write("\t".join(first) + "\n" + text)
+        with open(path, "a") as fh:
+            fh.write("".join("\t".join(row) + "\n" for row in (line if isinstance(line[0], list) else [line])))
+        return top
 
     # X2's middle leaf signature once more, as a within-group signature of X2. The load
     # drops a within-group signature that repeats a leaf signature: left in, the k-mer
@@ -1591,6 +1609,26 @@ def group_line_variants(work):
     x2 = leaf_rows(work, "X2")
     if x2:                      # none: not the fixture's index, which index_checks reports
         mk(GROUP_DUP, x2[len(x2) // 2][:6] + ["-", "cluster_L1_X1"])
+
+    # A within-group signature of W a second time. The k-mer is two entries of the query index, each with its
+    # hits, and is admitted for W once, at its first line: admitted twice, it would count twice.
+    wg = [r for r in tsv(os.path.join(idx, "outdir", "sketch_group.tsv")) if r[2] == "W"]
+    if wg:
+        mk(GROUP_TWICE, wg[len(wg) // 2])
+    # The same k-mer on four lines: first under leaf D, which W's reads do not put in play, then W's own line,
+    # then W's line twice more. The k-mer is admitted once, for W, at the first of its lines that can be: the
+    # mark is the k-mer's (its first line's), so that the lines after the one admitted find it. Kept under the
+    # line that was admitted, a third line of the k-mer would not see the mark and would count again.
+    d = [r for r in tsv(os.path.join(idx, "outdir", "leaves.tsv"), 1) if r[1] == "D"]
+    if wg and d:
+        mid = wg[len(wg) // 2]
+        mk(GROUP_THRICE, [mid, mid], first=[mid[0], d[0][0], "D"] + mid[3:])
+
+    # SL has no signature of any kind, which makes it a carrier that cannot be seen or excluded (S01). A
+    # within-group line of SL whose k-mer is a leaf signature of X2 is dropped at the load and gives SL none.
+    sl = [r[0] for r in tsv(os.path.join(idx, "outdir", "leaves.tsv"), 1) if r[1] == "SL"]
+    if x2 and sl:
+        mk(GROUP_DROPPED_OWN, [x2[0][0], sl[0], "SL", x2[0][3], "SL_synthetic", "0", "-", "cluster_L0_X3"])
 
     # One within-group signature for Y1, an 81-mer no genome holds, beside its leaf
     # signatures, which are one locus (index_checks). Y1 carries signatures of node X and
@@ -1604,6 +1642,42 @@ def group_line_variants(work):
         return
     contig, last = y1[0][4], max(int(r[5]) for r in y1)
     absent = gen_fixture.rand_dna(81, 4242)
+
+    # A within-group signature of Y1 that X2's reads hit: an 81-mer of the core X2 shares with its node, which no
+    # sketch of the index holds, 500 bases after Y1's last leaf signature, so that Y1's signatures stay one locus.
+    # Y1 carries signatures of node X and has no hit on its leaf signatures in a sample of X2. A hit on a
+    # within-group signature says that its leaf or one of its carriers is there: with X2, which is there, as the
+    # carrier, Y1 is not seen and stays the carrier that may be present (S29); with no carrier, Y1 is seen.
+    held = set()
+    for f in ["sketch_uniq.tsv"] + [os.path.join("outdir", f) for f in QUERY_FILES if f.startswith("sketch_")]:
+        held.update(r[0] for r in tsv(os.path.join(idx, f)))
+    genome = gen_fixture.build()[1]["X2"]
+    core = next((genome[p:p + 81] for p in range(20000, 21000)
+                 if genome[p:p + 81] not in held and gen_reads.revcomp(genome[p:p + 81]) not in held), None)
+    x2 = [r[0] for r in tsv(os.path.join(idx, "outdir", "leaves.tsv"), 1) if r[1] == "X2"]
+    if core and x2:
+        for name, carriers in ((GROUP_AMBIGUOUS, x2[0]), (GROUP_SEEN, "-")):
+            mk(name, [core, y1[0][1], "Y1", y1[0][3], contig, str(last + LOCUS_GAP), carriers, "cluster_L1_Y2"])
+
+    # Carrier lists that name numbers no leaf of the tree has, the largest a list can hold and the first beyond
+    # the leaves, behind the carriers they have: in the level-1 sketch, every list of node X's carried
+    # signatures; in the within-group sketch, every list of W's signatures. Such a number is no leaf, cannot be
+    # present and blocks nothing. (The largest comes first: asked for among the leaves, it is far outside what
+    # the query holds for them, where the first beyond them is one element past it.)
+    top = os.path.join(work, "variants", FAR_CARRIERS)
+    shutil.rmtree(top, ignore_errors=True)
+    os.makedirs(os.path.join(top, "outdir"))
+    shutil.copy(os.path.join(idx, "sketch_uniq.tsv"), top)
+    for f in QUERY_FILES:
+        shutil.copy(os.path.join(idx, "outdir", f), os.path.join(top, "outdir"))
+    leaves = len(tsv(os.path.join(idx, "outdir", "leaves.tsv"), 1))
+    for f, name in (("sketch_level_1.tsv", "X1"), ("sketch_group.tsv", "W")):
+        rows = tsv(os.path.join(top, "outdir", f))
+        for r in rows:
+            if r[2] == name and len(r) > 6 and r[6] != "-":
+                r[6] = "%s,4294967295,%d" % (r[6], leaves)
+        with open(os.path.join(top, "outdir", f), "w") as fh:
+            fh.write("".join("\t".join(r) + "\n" for r in rows))
     for name, kmer, where, pos in ((GROUP_FAR, absent, contig, last + LOCUS_GAP + 1), (GROUP_NEAR, absent, contig, last + LOCUS_GAP),
                                    (GROUP_CONTIG, absent, contig + "_2", last), (GROUP_DROPPED, y1[0][0], contig, last + LOCUS_GAP + 1)):
         mk(name, [kmer, y1[0][1], "Y1", y1[0][3], where, str(pos), "-", "cluster_L1_Y2"])
@@ -1621,6 +1695,44 @@ def group_line_checks(work, R):
     check("RULE", "G_dup_S01", "the repeated signature was hit, and the log has it once with the hits it has on the index as built",
           len(a) == 1 and a == b and a[0] > 0, "hits %s, on the index as built %s" % (a, b))
 
+    wg = [r for r in tsv(os.path.join(work, "idx", "outdir", "sketch_group.tsv")) if r[2] == "W"]
+    twice = wg[len(wg) // 2][0] if wg else None
+    a = [int(r[3]) for r in tsv(R["G_twice_S12"].log, 1) if r[0] == "W" and r[2] == twice] if os.path.exists(R["G_twice_S12"].log) else []
+    g, built = R["G_twice_S12"].group(), R["S12_W"].group()
+    check("RULE", "G_twice_S12", "the within-group signature listed twice was hit, the log has it once, and as many within-group "
+          "signatures are in use as on the index as built", len(a) == 1 and a[0] > 0 and g.get("used") == built.get("used", -1),
+          "hits %s; %s, on the index as built %s" % (a, g, built))
+    s, built = R["G_dropped_own_S01"].settle(), R["S01_X2"].settle()
+    check("RULE", "G_dropped_own_S01", "the carriers are settled as on the index as built: SL is still a carrier without signatures",
+          bool(s) and s == built and s.get("untestable") == 2, "%s; on the index as built %s" % (s, built))
+    g, built = R["G_thrice_S12"].group(), R["S12_W"].group()
+    a = [int(r[3]) for r in tsv(R["G_thrice_S12"].log, 1) if r[0] == "W" and r[2] == twice] if os.path.exists(R["G_thrice_S12"].log) else []
+    check("RULE", "G_thrice_S12", "the within-group signature on four lines, the first of a leaf that is not in play, was hit, the "
+          "log has it once for W, and as many within-group signatures are in use as on the index as built",
+          len(a) == 1 and a[0] > 0 and g.get("used") == built.get("used", -1), "hits %s; %s, on the index as built %s" % (a, g, built))
+
+    # Y1's added signature is hit by X2's reads. With X2 as its carrier that says nothing of Y1, and the carriers
+    # are settled as in S29; without a carrier Y1 is seen, and what it carries is set aside for a carrier seen.
+    built = R["S29_X2_12x"].settle()
+    s = R["G_ambiguous_S29"].settle()
+    check("RULE", "G_ambiguous_S29", "a hit on a within-group signature whose carrier is in the sample does not make its leaf "
+          "seen: the carriers are settled as in S29, Y1 possible", bool(s) and s == built and s.get("seen") == 0 and s.get("possible") == 1,
+          "%s; in S29 %s" % (s, built))
+    s = R["G_seen_S29"].settle()
+    check("RULE", "G_seen_S29", "a hit on a within-group signature without a carrier makes its leaf seen: Y1 is a carrier seen, "
+          "none is possible, and the signatures set aside for a carrier that may be present in S29 are set aside for one seen",
+          s.get("seen") == 1 and s.get("possible") == 0 and s.get("aside_present", 0) > 0 and
+          s.get("aside") == built.get("aside", -1), "%s; in S29 %s" % (s, built))
+
+    # Numbers beyond the leaves in carrier lists change nothing: the settlement of S01 and the within-group
+    # signatures in use of S12 are those of the index as built.
+    s, built = R["G_far_carriers_S01"].settle(), R["S01_X2"].settle()
+    g, used = R["G_far_carriers_S12"].group(), R["S12_W"].group()
+    check("RULE", "G_far_carriers_S01", "carriers that are no leaves of the tree are passed over: the carriers of node X are "
+          "settled as on the index as built", bool(s) and s == built, "%s; on the index as built %s" % (s, built))
+    check("RULE", "G_far_carriers_S12", "carriers that are no leaves of the tree withhold nothing: W's within-group signatures "
+          "are in use as on the index as built", bool(g) and g == used, "%s; on the index as built %s" % (g, used))
+
     # Of node X's two carriers with signatures, SB is excluded on its two loci and Y1 follows its
     # own; the carried signatures that Y1 alone kept aside are in use once it is excluded.
     built = R["S29_X2_12x"].settle().get("used", 0)
@@ -1633,6 +1745,334 @@ def group_line_checks(work, R):
                "as many carried signatures in use as in S29"),
               s.get("excluded") == excluded and s.get("possible") == possible and (more > 0 if possible == 0 else more == 0),
               "%s; %d in use in S29" % (s, built))
+
+
+# ---------------------------------------------------------------- sketches the query refuses, and lines it takes
+# Cases D_*: copies of the index in which a sketch is not what uniqsketch writes. The query loads every sketch
+# into arrays before it reads a read, and a line it cannot take ends it there: exit status 1, one Error line
+# that names the file and the number of the line, no table. The loader before this one stopped on a line with
+# too few fields or a number that is none, without the file or the line; the other lines here it read: a
+# signature of another length or with another character stayed in the index and could not be hit, a negative
+# reference id ended in a segmentation fault, a within-group line that is cut was passed over, as was the rest
+# of a carrier list after `3,`, a leaf sketch cut inside the position of its last line was read with the digits
+# that were left, a within-group sketch whose lines end with a carriage return alone was read as one line, and
+# a number of references of a hundred million sized the query for as many. The number of references is held to
+# the tree from both sides: a leaf sketch or a within-group sketch that numbers one leaf fewer is refused as
+# one that numbers more is, and a level sketch may number as many as the tree has leaves and not one more. A
+# directory or a link to nothing in the place of a level sketch or of the within-group sketch was an index
+# without that sketch, and an index none of whose sketches holds a byte is refused as before.
+# More copies hold what no build writes and the query takes (cases L_*): a leaf signature in lower case, blanks
+# around the fields of a line, a level sketch and a within-group sketch of no byte, a level sketch that numbers
+# as many references as the tree has leaves, and every file of the index with CR LF line ends, which gives the
+# tables, the log_ files and the lines on stderr of the index as built (the loader before this one refused a
+# leaf sketch with them and read the others with a carriage return in their last field). One line of stderr
+# changes there: a coarsest level sketch whose first line begins with a blank was announced as holding no
+# signatures and skipped, and read all the same; it is no longer announced. And a leaf sketch of 40 MB, read
+# by the loader before this one in one byte range at one and at two threads and in two at eight, which the
+# order of its log followed: the log of two threads is that of one, and that of eight has the same lines.
+DAMAGED = [
+    # case, variant, the file, what is done to it, what stderr says after "line N: " (@k: the index's k, @j: one
+    # less, @: the number of references the file numbers)
+    ("D_leaf_cut_S01", "damaged_leaf_cut", "sketch_uniq.tsv", "cut",
+     "it has 3 field(s), a line of a sketch has six or more"),
+    ("D_leaf_short_S01", "damaged_leaf_short", "sketch_uniq.tsv", ("field", 0, lambda v: v[1:]),
+     "its signature has @j bases, the index's signatures @k"),
+    ("D_leaf_n_S01", "damaged_leaf_n", "sketch_uniq.tsv", ("field", 0, lambda v: "N" + v[1:]),
+     "its signature holds a character other than A, C, G and T"),
+    ("D_leaf_refid_S01", "damaged_leaf_refid", "sketch_uniq.tsv", ("field", 1, lambda v: "-1"),
+     "its reference id is `-1', a number below the @ references of the file is expected"),
+    ("D_leaf_noend_S01", "damaged_leaf_noend", "sketch_uniq.tsv", "no_end",
+     "no line end follows it: the sketch ends inside its last line"),
+    ("D_level_refid_S01", "damaged_level_refid", "outdir/sketch_level_1.tsv", ("field", 1, lambda v: "1000"),
+     "its reference id is `1000', a number below the @ references of the file is expected"),
+    ("D_level_carriers_S01", "damaged_level_carriers", "outdir/sketch_level_1.tsv", ("field", 6, lambda v: "3,x,5"),
+     "its carriers are `3,x,5', `-' or numbers separated by commas are expected"),
+    ("D_group_cut_S01", "damaged_group_cut", "outdir/sketch_group.tsv", "cut",
+     "it has 3 field(s), a line of the within-group sketch has eight"),
+    ("D_group_refid_S01", "damaged_group_refid", "outdir/sketch_group.tsv", ("field", 1, lambda v: "99999999999"),
+     "its reference id is `99999999999', a number below the @ references of the file is expected"),
+    ("D_group_cr_S01", "damaged_group_cr", "outdir/sketch_group.tsv", "cr",
+     "it holds a carriage return that is not part of its line end"),
+    ("D_leaf_cr_S01", "damaged_leaf_cr", "sketch_uniq.tsv", ("field", 2, lambda v: v + "\r"),
+     "it holds a carriage return that is not part of its line end"),
+]
+# Every line of the sketch names a hundred million references: the file agrees with itself and not with the tree.
+MANY = "100000000"
+NUMREF = [("D_level_numref_S01", "damaged_level_numref", "outdir/sketch_level_1.tsv"),
+          ("D_group_numref_S12", "damaged_group_numref", "outdir/sketch_group.tsv"),
+          ("D_leaf_numref_S01", "damaged_leaf_numref", "sketch_uniq.tsv")]
+# One reference fewer than the tree has leaves, the last leaf's lines taken out: the leaf sketch (of an index
+# without leaves.tsv, which could say so otherwise) and the within-group sketch. One more than the tree has
+# leaves, and exactly as many, in a level sketch.
+FEWER = [("D_leaf_fewer_S01", "damaged_leaf_fewer", "sketch_uniq.tsv"),
+         ("D_group_fewer_S12", "damaged_group_fewer", "outdir/sketch_group.tsv")]
+LEVEL_MORE = ("D_level_more_S01", "damaged_level_more", "outdir/sketch_level_1.tsv")
+LEVEL_LEAVES = "level_leaves"
+LEVEL_K = ("D_level_k_S01", "damaged_level_k", "outdir/sketch_level_1.tsv")     # its first signature one base short
+# The same, and the leaf sketch's first signature one base short, in an index without build_params.tsv: the
+# index's k is then that of its first sketch, which the message names.
+NO_PARAMS_K = [("D_level_k_noparams_S01", "damaged_level_k_noparams", "outdir/sketch_level_1.tsv"),
+               ("D_leaf_k_noparams_S01", "damaged_leaf_k_noparams", "sketch_uniq.tsv")]
+LEAF_HINT = "  --ref takes the sketch (-o) written by the uniqsketch --tree build that wrote the directory"
+# In the place of a sketch: a directory, a link to a file that is not there.
+NOT_A_FILE = [("D_level_dir_S01", "damaged_level_dir", "outdir/sketch_level_1.tsv", "dir"),
+              ("D_level_link_S01", "damaged_level_link", "outdir/sketch_level_1.tsv", "link"),
+              ("D_group_link_S12", "damaged_group_link", "outdir/sketch_group.tsv", "link")]
+ALL_EMPTY = ("D_all_empty_S01", "all_empty")    # the five sketches of no byte
+LOWER_CASE = "lower_case"       # X2's middle leaf signature in lower case, as an index from soft-masked references has one
+ODD_BLANKS = "odd_blanks"       # the leaf sketch with a blank before a line, two tabs in a row, a tab after a line;
+                                # sketch_level_0.tsv with a blank before its first line
+EMPTY_LEVEL = "empty_level0"    # sketch_level_0.tsv of no byte
+EMPTY_GROUP = "empty_group"     # sketch_group.tsv of no byte
+CRLF_ALL = "crlf_all"           # every file of the index with CR LF line ends
+WIDE_LEAF = "wide_leaf"         # the leaf sketch with 70 000 bytes in a seventh field of each line of X2: 40 MB
+WIDE_FIELD = 70000
+
+
+def damaged_variants(work):
+    """The copies of the index for the cases D_* and L_*, made anew on every run (--reuse keeps the index only).
+
+    Returns, per case that the query has to refuse, the one Error line it has to print.
+    """
+    idx = os.path.join(work, "idx")
+
+    def mk(name):
+        top = os.path.join(work, "variants", name)
+        shutil.rmtree(top, ignore_errors=True)
+        os.makedirs(os.path.join(top, "outdir"))
+        shutil.copy(os.path.join(idx, "sketch_uniq.tsv"), top)
+        for f in QUERY_FILES:
+            shutil.copy(os.path.join(idx, "outdir", f), os.path.join(top, "outdir"))
+        return top
+
+    def rewrite(path, lines, end="\n"):
+        with open(path, "w", newline="") as fh:
+            fh.write("\n".join(lines) + end)
+
+    refused = {}
+    for case, name, file, change, reason in DAMAGED:
+        path = os.path.join(mk(name), file)
+        rows = tsv(path)
+        if not rows:                # not the fixture's index, which index_checks reports
+            continue
+        lines = ["\t".join(r) for r in rows]
+        # A line in the middle of the file; for the carriers, the first line after it that names some.
+        at = len(rows) // 2
+        if change == "cut":         # the file ends inside the line, after its third field
+            rewrite(path, lines[:at] + ["\t".join(rows[at][:3])], "")
+        elif change == "no_end":    # the file ends inside the position of its last line, a digit short
+            at = len(rows) - 1
+            assert len(rows[at][5]) > 1, rows[at]
+            rewrite(path, lines[:at] + [lines[at][:-1]], "")
+        elif change == "cr":        # a carriage return where every line end was: the sketch is one line
+            at = 0
+            with open(path, "w", newline="") as fh:
+                fh.write("\r".join(lines) + "\r")
+        else:
+            if change[1] == 6:
+                at = next((i for i in range(at, len(rows)) if len(rows[i]) > 6 and rows[i][6] != "-"), at)
+            rows[at][change[1]] = change[2](rows[at][change[1]])
+            rewrite(path, ["\t".join(r) for r in rows])
+        references = rows[at][3]
+        refused[case] = "Error: %s: line %d: %s (damaged index?)" % (
+            os.path.join("variants", name, file), at + 1,
+            reason.replace("@k", str(KMER)).replace("@j", str(KMER - 1)).replace("@", references))
+
+    leaves = sum(1 for r in tsv(os.path.join(idx, "outdir", "tree_index.tsv"), 1) if r[4] == "yes")
+    for case, name, file in NUMREF:
+        path = os.path.join(mk(name), file)
+        rewrite(path, ["\t".join(r[:3] + [MANY] + r[4:]) for r in tsv(path)])
+        shown = os.path.join("variants", name, file)
+        if file == "sketch_uniq.tsv":
+            refused[case] = "Error: --ref %s is not the leaf sketch of the tree index %s: it numbers %s references, the tree has " \
+                            "%d leaves" % (shown, os.path.join("variants", name, "outdir"), MANY, leaves)
+        else:
+            refused[case] = "Error: %s: line 1: its number of references is %s, the tree has %d leaves (damaged or mixed " \
+                            "index?)" % (shown, MANY, leaves)
+    for case, name, file in FEWER:
+        top = mk(name)
+        path = os.path.join(top, file)
+        rewrite(path, ["\t".join(r[:3] + [str(leaves - 1)] + r[4:]) for r in tsv(path) if int(r[1]) < leaves - 1])
+        shown = os.path.join("variants", name, file)
+        if file == "sketch_uniq.tsv":
+            os.remove(os.path.join(top, "outdir", "leaves.tsv"))
+            refused[case] = "Error: --ref %s is not the leaf sketch of the tree index %s: it numbers %d references, the tree has " \
+                            "%d leaves" % (shown, os.path.join("variants", name, "outdir"), leaves - 1, leaves)
+        else:
+            refused[case] = "Error: %s: line 1: its number of references is %d, the tree has %d leaves (damaged or mixed " \
+                            "index?)" % (shown, leaves - 1, leaves)
+    case, name, file = LEVEL_MORE
+    path = os.path.join(mk(name), file)
+    rewrite(path, ["\t".join(r[:3] + [str(leaves + 1)] + r[4:]) for r in tsv(path)])
+    refused[case] = "Error: %s: line 1: its number of references is %d, the tree has %d leaves (damaged or mixed index?)" % (
+        os.path.join("variants", name, file), leaves + 1, leaves)
+    path = os.path.join(mk(LEVEL_LEAVES), "outdir", "sketch_level_1.tsv")
+    rewrite(path, ["\t".join(r[:3] + [str(leaves)] + r[4:]) for r in tsv(path)])
+
+    def one_base_short(path):
+        rows = tsv(path)
+        if rows:
+            rows[0][0] = rows[0][0][1:]
+            rewrite(path, ["\t".join(r) for r in rows])
+
+    case, name, file = LEVEL_K
+    one_base_short(os.path.join(mk(name), file))
+    refused[case] = "Error: %s: line 1: its signature has %d bases, the index's signatures %d (damaged or mixed index?)" % (
+        os.path.join("variants", name, file), KMER - 1, KMER)
+    for case, name, file in NO_PARAMS_K:
+        top = mk(name)
+        os.remove(os.path.join(top, "outdir", "build_params.tsv"))
+        one_base_short(os.path.join(top, file))
+        taken_from = "(build_params.tsv records no k: that of %s)" % os.path.join("variants", name, "outdir", "sketch_level_0.tsv")
+        shown = os.path.join("variants", name, file)
+        if file == "sketch_uniq.tsv":
+            refused[case] = "Error: --ref %s is not the leaf sketch of the tree index %s: its signatures are %d-mers, the index's " \
+                            "%d-mers %s" % (shown, os.path.join("variants", name, "outdir"), KMER - 1, KMER, taken_from)
+        else:
+            refused[case] = "Error: %s: line 1: its signature has %d bases, the index's signatures %d %s (damaged or mixed " \
+                            "index?)" % (shown, KMER - 1, KMER, taken_from)
+
+    for case, name, file, what in NOT_A_FILE:
+        path = os.path.join(mk(name), file)
+        os.remove(path)
+        if what == "dir":
+            os.makedirs(path)
+        else:
+            os.symlink("not_there.tsv", path)
+        refused[case] = "Error: %s: cannot be read (not a file, or not readable?)" % os.path.join("variants", name, file)
+
+    case, name = ALL_EMPTY
+    top = mk(name)
+    for f in ["sketch_uniq.tsv"] + [os.path.join("outdir", f) for f in QUERY_FILES if f.startswith("sketch_")]:
+        open(os.path.join(top, f), "w").close()
+    refused[case] = "Error: no sketch of the index holds a signature: %s, %s" % (
+        os.path.join("variants", name, "outdir"), os.path.join("variants", name, "sketch_uniq.tsv"))
+
+    rows = tsv(os.path.join(mk(LOWER_CASE), "sketch_uniq.tsv"))
+    x2 = [i for i, r in enumerate(rows) if r[2] == "X2"]
+    if x2:
+        rows[x2[len(x2) // 2]][0] = rows[x2[len(x2) // 2]][0].lower()
+        rewrite(os.path.join(work, "variants", LOWER_CASE, "sketch_uniq.tsv"), ["\t".join(r) for r in rows])
+    lines = ["\t".join(r) for r in tsv(os.path.join(mk(ODD_BLANKS), "sketch_uniq.tsv"))]
+    if len(lines) > 30:
+        lines[10] = " \t" + lines[10]
+        lines[20] = lines[20].replace("\t", "\t\t", 1).replace("\t", " ", 1)
+        lines[30] += "\t"
+        rewrite(os.path.join(work, "variants", ODD_BLANKS, "sketch_uniq.tsv"), lines)
+    level0 = os.path.join(work, "variants", ODD_BLANKS, "outdir", "sketch_level_0.tsv")
+    with open(level0) as fh:
+        text = fh.read()
+    with open(level0, "w") as fh:
+        fh.write(" " + text)
+    open(os.path.join(mk(EMPTY_LEVEL), "outdir", "sketch_level_0.tsv"), "w").close()
+    open(os.path.join(mk(EMPTY_GROUP), "outdir", "sketch_group.tsv"), "w").close()
+    # Every file of the index that a query reads, the same lines with a carriage return before every line feed.
+    top = mk(CRLF_ALL)
+    for f in ["sketch_uniq.tsv"] + [os.path.join("outdir", f) for f in QUERY_FILES]:
+        with open(os.path.join(top, f), "rb") as fh:
+            data = fh.read()
+        assert b"\r" not in data, f
+        with open(os.path.join(top, f), "wb") as fh:
+            fh.write(data.replace(b"\n", b"\r\n"))
+
+    # The leaf sketch above 32 MB, the size from which the loader before this one read a sketch in two byte ranges
+    # when it had two threads for it: every line of X2 gets a seventh field, which the leaf sketch is not read
+    # for, so that X2's lines are most of the file and its middle lies among them.
+    rows = tsv(os.path.join(mk(WIDE_LEAF), "sketch_uniq.tsv"))
+    rewrite(os.path.join(work, "variants", WIDE_LEAF, "sketch_uniq.tsv"),
+            ["\t".join(r + ["x" * WIDE_FIELD] if r[2] == "X2" else r) for r in rows])
+    return refused
+
+
+def damaged_checks(work, R, refused):
+    """RULE: the one Error line of each case D_*, and what the cases L_* show."""
+    def log(case):
+        if not os.path.exists(R[case].log):
+            return None
+        with open(R[case].log) as fh:
+            return fh.read()
+
+    for case, want in sorted(refused.items()):
+        said = R[case].err.splitlines()
+        errors = [line for line in said if line.startswith("Error")]
+        check("RULE", case, "stderr ends with the one line \"%s\"; no table is written" % want,
+              errors == [want] and (said[-1:] == [want] or said[-2:] == [want, LEAF_HINT]) and not os.path.exists(R[case].table),
+              "%d Error line(s): %s; table %s" % (len(errors), " | ".join(errors)[:300], "written" if os.path.exists(R[case].table) else "not written"))
+    # An index of sketches without a byte: each is said to hold no signatures before the query is refused.
+    case, name = ALL_EMPTY
+    skipped = ["Tree query: %s holds no signatures (damaged index?); skipped" % f for f in
+               [os.path.join("variants", name, "outdir", "sketch_level_%d.tsv" % lvl) for lvl in (0, 1, 2)] +
+               [os.path.join("variants", name, "sketch_uniq.tsv")]]
+    said = [line for line in R[case].err.splitlines() if "holds no signatures" in line]
+    check("RULE", case, "stderr says of each of the four sketches of the levels, coarsest first, that it holds no signatures",
+          said == skipped, " | ".join(said)[:300])
+
+    # The lower-case signature is hit as its upper-case form is on the index as built, and the log has it as the file does.
+    x2 = leaf_rows(work, "X2")
+    sig = x2[len(x2) // 2][0] if x2 else ""
+
+    def hits(case, text):
+        return [int(r[3]) for r in tsv(R[case].log, 1) if r[0] == "X2" and r[2] == text] if os.path.exists(R[case].log) else []
+
+    a, b = hits("L_lower_case_S01", sig.lower()), hits("S01_X2", sig)
+    check("RULE", "L_lower_case_S01", "the signature in lower case was hit, and the log has it once, in lower case, with the hits its "
+          "upper-case form has on the index as built", len(a) == 1 and a == b and a[0] > 0 and not hits("L_lower_case_S01", sig),
+          "hits %s, on the index as built %s" % (a, b))
+    said = [line for line in R["L_odd_blanks_S01"].err.splitlines() if "holds no signatures" in line]
+    check("RULE", "L_odd_blanks_S01", "no line of stderr says that a sketch holds no signatures: the level-0 sketch, whose first line "
+          "begins with a blank, is read like the others", not said, " | ".join(said)[:300])
+    skipped = "Tree query: %s holds no signatures (damaged index?); skipped" % os.path.join("variants", EMPTY_LEVEL, "outdir", "sketch_level_0.tsv")
+    check("RULE", "L_empty_level0_S08", "stderr says that the level-0 sketch holds no signatures and is skipped; nothing rejoined",
+          skipped in R["L_empty_level0_S08"].err.splitlines() and R["L_empty_level0_S08"].rejoined() == 0)
+    # The index as built has within-group signatures and is not said to have none. The notice is for an index
+    # that has none where they were asked for: without the sketch, and with a sketch of no byte, which is there
+    # and holds none; not for a query that leaves them out with --no-group-signatures.
+    notice = "index has no within-group signatures"
+    check("RULE", "S12_W", "stderr does not say that the index has no within-group signatures; without the sketch it does",
+          notice not in R["S12_W"].err and notice in R["V_no_group_S12"].err)
+    check("RULE", "L_empty_group_S12", "stderr says that the index has no within-group signatures: its within-group sketch "
+          "is there and holds none", notice in R["L_empty_group_S12"].err)
+    check("RULE", "O_nogroup_S12", "stderr does not say that the index has no within-group signatures: the query left "
+          "them out itself", notice not in R["O_nogroup_S12"].err)
+
+    # The leaf level's line. Of the three leaves the narrowing keeps in a sample of X2, two have no leaf
+    # signature (X3 and SL; X2 has), and the two leaves that count as present carriers on the evidence of their
+    # lineage alone are leaves without a signature (X1 and X1s, which the narrowing dropped at level 2): SB,
+    # which has signatures and whose level-0 node is lit by the same reads, is not one of them.
+    lf, present = R["S01_X2"].leaf(), R["S01_X2"].lineage_present()
+    check("RULE", "S01_X2", "leaf level: 3 leaves in play after narrowing, 2 of them without leaf signatures; 2 leaves "
+          "without signatures, and no leaf with signatures, treated as present carriers on coarse-level evidence",
+          lf.get("narrowed") == 3 and lf.get("sigless") == 2 and present == 2, "%s; %s present on coarse-level evidence" % (lf, present))
+
+    # The index with CR LF line ends in every file: the log_ file of the index as built, byte for byte, and its
+    # lines on stderr but for the time line and the names of the files.
+    def said(case, name):
+        return [line.replace(os.path.join("variants", name), "idx").replace(case, "@") for line in R[case].err.splitlines()
+                if not line.startswith(("Tree query time", "Runtime"))]
+
+    for case, built in (("L_crlf_S01", "S01_X2"), ("L_crlf_S02", "S02_X3"), ("L_crlf_S12", "S12_W"), ("L_crlf_flat_S22", "F_mix_S22")):
+        a, b = log(case), log(built)
+        check("RULE", case, "the log_ file is that of the index as built, byte for byte, and stderr has its lines",
+              bool(a) and a == b and said(case, CRLF_ALL) == said(built, "idx"),
+              "log_ %s; stderr %s" % ("the same" if a == b else "differs", "the same" if said(case, CRLF_ALL) == said(built, "idx") else
+                                      "differs: %s" % " | ".join(l for l in said(case, CRLF_ALL) if l not in said(built, "idx"))[:300]))
+
+    # The 40 MB leaf sketch. The log_ file has a leaf's signatures in the order of the map the loader before this
+    # one built for it, which it built from the byte ranges it read the leaf sketch in: one range at one thread
+    # and at two (four sketches, a thread each), two ranges at eight (two threads a sketch), the second beginning
+    # among the lines of X2. What that order is at eight threads is the standard library's to say; that the
+    # loader gives the order the map had is held in querysketchtest, against the map loader itself.
+    one, two, eight, built = (log(c) for c in ("L_wide_t1_S01", "L_wide_t2_S01", "L_wide_t8_S01", "S01_X2"))
+    lines = [sorted(text.splitlines()) if text else None for text in (one, two, eight, built)]
+    check("RULE", "L_wide_t2_S01", "the log_ file of two threads is that of one thread, byte for byte, and has the lines of "
+          "the index as built", bool(one) and one == two and lines[0] == lines[3] and len(lines[0]) > 100,
+          "%s lines at one thread; %s" % (len(lines[0]) if lines[0] else "no", "the same bytes" if one == two else "other bytes"))
+    check("RULE", "L_wide_t8_S01", "the log_ file of eight threads has the lines of one thread, in another order (a map put "
+          "together from two has another order than one filled line by line)",
+          bool(eight) and lines[2] == lines[0] and eight != one,
+          "%s lines at eight threads, %s; %s" % (len(lines[2]) if lines[2] else "no",
+                                                 "the same" if lines[2] == lines[0] else "not the same",
+                                                 "in the order of one thread" if eight == one else "in another order"))
 
 
 # ---------------------------------------------------------------- CLI: what the tools refuse, and what they still take
@@ -1971,9 +2411,153 @@ def cli_compare_inputs(bindir, work, G):
           rc == 1 and named(said, "cut") and rows == want, "exit %d; %d lines on stdout for %d" % (rc, len(rows), len(want)))
 
 
+def cli_query_sketches(bindir, work):
+    """CLI: sketches a query has to refuse that no case of expected.tsv can hold.
+
+    A flat query (the cases of expected.tsv are tree queries): the leaf sketch as its sketch gives a table; a
+    sketch of no byte is refused, as before; a megabyte of zeros where the first signature was, as a sketch
+    whose first block is lost reads, is refused at its first line, and a megabyte of bases there is refused with
+    the file named, where the first field of a sketch, whatever it holds, is the k of a flat query; a sketch
+    that numbers more references than the memory at hand has room for ends with one line. And an index one of
+    whose sketches has no read permission: the query went on without a level sketch or a within-group sketch
+    that it could not open, to another table. The superuser can read such a file, so those two are left out
+    for it.
+    """
+    def flat(name, sketch):
+        return cli_run(bindir, work, name, "querysketch", ["-t", "2", "--ref", sketch, "--r1", "reads/S01_X2.fq",
+                                                              "--out", "@OUT@/out.tsv"])
+
+    def errors(said):
+        return [line for line in said.splitlines() if line.startswith("Error")]
+
+    rc, said, left = flat("flat_leaf", "idx/sketch_uniq.tsv")
+    table = cli_file(work, "flat_leaf", "out.tsv")
+    rows = [line.split("\t")[0] for line in table.decode().splitlines()[1:]] if table else []
+    check("CLI", "-", "a flat query on the leaf sketch: exit status 0, the one row of X2", rc == 0 and rows == ["X2"],
+          "exit %d; rows: %s" % (rc, ", ".join(rows) or "none"))
+
+    with open(os.path.join(work, "idx", "sketch_uniq.tsv"), "rb") as fh:
+        sketch = fh.read()
+    # A line of X2 a second time: the signatures of a reference are its k-mers, each once, however many lines hold
+    # one. The row of X2 is that of the sketch as built, sigs_total included.
+    x2 = [line for line in sketch.split(b"\n") if line.split(b"\t")[2:3] == [b"X2"]]
+    with open(os.path.join(work, CLI, "repeated_line.tsv"), "wb") as fh:
+        fh.write(sketch + (x2[len(x2) // 2] + b"\n" if x2 else b""))
+    rc, said, left = flat("flat_repeated", "%s/repeated_line.tsv" % CLI)
+    again = cli_file(work, "flat_repeated", "out.tsv")
+    check("CLI", "-", "a flat query on the leaf sketch with a line of X2 a second time: exit status 0 and the table of the "
+          "sketch as built, the signatures of X2 counted once each", rc == 0 and bool(table) and again == table,
+          "exit %d; the table %s" % (rc, "is the same" if again == table else "differs: %s" % (again or b"").decode(errors="replace")[:200]))
+
+    # A pipe that nothing writes to, given as --ref: refused, by a flat query and by a tree query, where the look
+    # for the file opened it and waited without end. The loader refuses a level sketch or a within-group sketch
+    # that is a pipe (querysketchtest); --ref is looked for in main() before the loader sees it.
+    pipe = os.path.join(CLI, "pipe.tsv")
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(os.path.join(work, pipe))
+        want = "Error: %s: cannot be read (not a file, or not readable?)" % pipe
+        for name, options in (("flat_pipe", []), ("tree_pipe", ["--tree=idx/outdir"])):
+            rc, said, left = cli_run(bindir, work, name, "querysketch", ["-t", "2"] + options + ["--ref", pipe, "--r1",
+                                     "reads/S01_X2.fq", "--out", "@OUT@/out.tsv"], refusal=True)
+            got = errors(said)
+            check("CLI", "-", "a %s query with a pipe as --ref is refused within %d s: exit status 1, the one line \"%s\", "
+                  "nothing written" % ("tree" if options else "flat", REFUSAL_SECONDS, want), rc == 1 and got == [want] and not left,
+                  "exit %d; %d Error line(s): %s; written: %s" % (rc, len(got), " | ".join(got)[:300], ", ".join(left) or "nothing"))
+        os.remove(os.path.join(work, pipe))
+    first, rest = sketch.split(b"\n", 1)
+    fields = first[first.index(b"\t"):]
+    for name, data in (("empty_sketch.tsv", b""), ("zero_head.tsv", b"\0" * (1 << 20) + fields + b"\n" + rest),
+                       ("long_k.tsv", b"A" * (1 << 20) + fields + b"\n" + rest)):
+        with open(os.path.join(work, CLI, name), "wb") as fh:
+            fh.write(data)
+    for name, sketch, want in (
+            ("flat_empty", "empty_sketch.tsv", "Error: the sketch holds no signatures: %s/empty_sketch.tsv" % CLI),
+            ("flat_zero_head", "zero_head.tsv", "Error: %s/zero_head.tsv: line 1: its signature holds a character other than "
+                                                "A, C, G and T (damaged index?)" % CLI),
+            ("flat_long_k", "long_k.tsv", "Error: %s/long_k.tsv: " % CLI)):
+        rc, said, left = flat(name, "%s/%s" % (CLI, sketch))
+        got = errors(said)
+        ok = len(got) == 1 and (got[0].startswith(want) if want.endswith(": ") else got[0] == want)
+        check("CLI", "-", "a flat query on %s is refused: exit status 1, the one line \"%s%s\", nothing written" %
+              (sketch, want, "..." if want.endswith(": ") else ""), rc == 1 and ok and not left,
+              "exit %d; %d Error line(s): %s; written: %s" % (rc, len(got), " | ".join(got)[:300], ", ".join(left) or "nothing"))
+
+    # The 40 MB leaf sketch as a flat query's: the loader before this one read it in one byte range at one thread
+    # and in two at two, and the log_ file followed (the cases L_wide_ of expected.tsv, for a tree query).
+    wide = os.path.join("variants", WIDE_LEAF, "sketch_uniq.tsv")
+    logs = []
+    for threads in ("1", "2"):
+        name = "flat_wide_t" + threads
+        rc, said, left = cli_run(bindir, work, name, "querysketch", ["-t", threads, "--ref", wide, "--r1", "reads/S01_X2.fq",
+                                                                      "--out", "@OUT@/out.tsv"])
+        logs.append((rc, cli_file(work, name, "out.tsv"), cli_file(work, name, "log_out.tsv")))
+    (rc1, table1, log1), (rc2, table2, log2) = logs
+    same = bool(log1) and bool(log2) and sorted(log1.splitlines()) == sorted(log2.splitlines())
+    check("CLI", "-", "a flat query on the 40 MB leaf sketch at two threads: the table of one thread and the lines of its log_ "
+          "file, in another order", rc1 == 0 and rc2 == 0 and bool(table1) and table1 == table2 and same and log1 != log2,
+          "exit %d and %d; the table %s; the log_ lines %s, %s" %
+          (rc1, rc2, "is the same" if table1 == table2 else "differs", "are the same" if same else "differ",
+           "in the same order" if log1 == log2 else "in another order"))
+
+    # A flat sketch every line of which numbers ten million references, queried with 768 MB of address space.
+    # The load fits and the query's tables do not (at 400 MB the load does not either): either ends the query
+    # with exit status 1 and one line, where a request for memory that failed ended it with an abort. A flat
+    # query has no tree to hold that number to. The limit is Linux's to keep; a build that cannot start under
+    # it (the sanitizers reserve their address space at start) is left out.
+    if sys.platform.startswith("linux"):
+        import resource
+
+        def limited():
+            resource.setrlimit(resource.RLIMIT_AS, (768 << 20, 768 << 20))
+
+        tool = os.path.join(bindir, "querysketch")
+        if subprocess.run([tool, "--version"], cwd=work, preexec_fn=limited, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode == 0:
+            many = os.path.join(CLI, "many_references.tsv")
+            rows = tsv(os.path.join(work, "idx", "sketch_uniq.tsv"))
+            with open(os.path.join(work, many), "w") as fh:
+                fh.write("".join("\t".join(r[:3] + ["10000000"] + r[4:]) + "\n" for r in rows))
+            out = os.path.join(CLI, "flat_many_references")
+            shutil.rmtree(os.path.join(work, out), ignore_errors=True)
+            os.makedirs(os.path.join(work, out))
+            done = subprocess.run([tool, "-t", "2", "--ref", many, "--r1", "reads/S01_X2.fq", "--out", out + "/out.tsv"],
+                                  cwd=work, preexec_fn=limited, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
+            got = errors(done.stdout.decode(errors="replace"))
+            left = sorted(os.listdir(os.path.join(work, out)))
+            check("CLI", "-", "a flat query on a sketch that numbers ten million references, in 768 MB of address space, is "
+                  "refused: exit status 1, one line that says \"not enough memory\", nothing written",
+                  done.returncode == 1 and len(got) == 1 and "not enough memory" in got[0] and not left,
+                  "exit %d; %d Error line(s): %s; written: %s" % (done.returncode, len(got), " | ".join(got)[:300], ", ".join(left) or "nothing"))
+
+    if os.geteuid() == 0:
+        return
+    for name, file in (("unreadable_level", "outdir/sketch_level_1.tsv"), ("unreadable_group", "outdir/sketch_group.tsv")):
+        top = os.path.join(work, CLI, name + "_index")
+        if os.path.exists(os.path.join(top, file)):
+            os.chmod(os.path.join(top, file), 0o644)
+        shutil.rmtree(top, ignore_errors=True)
+        os.makedirs(os.path.join(top, "outdir"))
+        shutil.copy(os.path.join(work, "idx", "sketch_uniq.tsv"), top)
+        for f in QUERY_FILES:
+            shutil.copy(os.path.join(work, "idx", "outdir", f), os.path.join(top, "outdir"))
+        index = "%s/%s_index" % (CLI, name)
+        os.chmod(os.path.join(top, file), 0)
+        try:
+            rc, said, left = cli_run(bindir, work, name, "querysketch", ["-t", "2", "--tree=%s/outdir" % index, "--ref",
+                                     "%s/sketch_uniq.tsv" % index, "--r1", "reads/S12_W.fq", "--out", "@OUT@/out.tsv"])
+        finally:
+            os.chmod(os.path.join(top, file), 0o644)
+        want = "Error: %s/%s: cannot be read (not a file, or not readable?)" % (index, file)
+        got = errors(said)
+        check("CLI", "-", "a tree query on an index whose %s has no read permission is refused: exit status 1, the one line "
+              "\"%s\", nothing written" % (file, want), rc == 1 and got == [want] and not left,
+              "exit %d; %d Error line(s): %s; written: %s" % (rc, len(got), " | ".join(got)[:300], ", ".join(left) or "nothing"))
+
+
 def cli_checks(bindir, work, G, R, reads):
     """The checks of this block: the K_ cases among the queries, then every command line, in WORKDIR/cli."""
     cli_samples_without_kmers(R, reads)
+    cli_query_sketches(bindir, work)
     if not os.path.exists(os.path.join(bindir, "comparesketch")):
         check("CLI", "-", "comparesketch is in the directory of the binaries", False, "not found in %s" % bindir)
         return
@@ -2022,6 +2606,7 @@ def main():
         unnamed = build_without_name(bindir, work, args.build_threads)
         clustered = build_cluster(bindir, work, args.build_threads)
     group_line_variants(work)
+    refused = damaged_variants(work)
     tree_file_check(work, rebuilt)
     tree_file_refusal(bindir, work)
     direct_pass_compiled(bindir)
@@ -2065,6 +2650,7 @@ def main():
         rule_checks(R, facts, ix)
         stale_levels_rule(R)
         group_line_checks(work, R)
+        damaged_checks(work, R, refused)
         cli_checks(bindir, work, G, R, cli_reads)
 
     failed = [c for c in checks if not c[3]]

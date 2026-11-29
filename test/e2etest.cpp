@@ -60,6 +60,7 @@
 #include "FileUtil.hpp"
 #include "UniqSketchUtil.hpp"
 #include "QuerySketchUtil.hpp"
+#include "SketchIndexUtil.hpp"
 
 namespace {
 
@@ -148,11 +149,13 @@ void runQuery(const std::string& sketch, const std::string& out) {
     cfg.sketchHit = 10;
     cfg.readCutoff = 2;
 
-    SketchHash sketchHash;
-    std::vector<std::string> sketchRef;
-    std::vector<SketchHash> refSigCount;
-    loadSketch(cfg, cfg.ref, sketchHash, sketchRef, refSigCount);
-    assert(cfg.kmerLen == 31 && "loadSketch must recover k from the index");
+    SketchIndex ix;
+    ix.open({{0u, cfg.ref}}, "");
+    SketchLevel& level = ix.levels.back();
+    cfg.kmerLen = level.kmerLen;
+    assert(cfg.kmerLen == 31 && "the query must recover k from the index");
+    ix.load(cfg.kmerLen, cfg.threads);
+    const std::vector<std::string>& sketchRef = level.ref;
 
     std::vector<std::string> samples = {FIX + "reads.fq.gz"};
     size_t totalKmers = 0;
@@ -162,8 +165,15 @@ void runQuery(const std::string& sketch, const std::string& out) {
 
     std::vector<unsigned> sketchCount(sketchRef.size(), 0);
     std::vector<std::unordered_set<std::string>> refRead(sketchRef.size());
-    querySampleBatch(cfg, samples, sketchHash, sketchCount, refSigCount, refRead);
-    generateQueryResult(cfg, sketchCount, sketchRef, refSigCount, refRead, cfg.out);
+    querySampleBatch(cfg, samples, ix, sketchCount, refRead);
+    std::vector<size_t> sigsHit(sketchRef.size()), sigsTotal(sketchRef.size());
+    for (unsigned i = 0; i < sketchRef.size(); i++) {
+        sigsHit[i] = level.sigsHit(i);
+        sigsTotal[i] = level.live[i];
+    }
+    generateQueryResult(cfg, sketchCount, sketchRef, sigsHit, sigsTotal, refRead, cfg.out);
+    writeSignatureLog(cfg, ix, {}, refRead);
+    writeReadLog(cfg, sketchRef, refRead);
 }
 
 }  // namespace
