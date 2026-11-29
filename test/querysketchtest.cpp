@@ -403,6 +403,197 @@ void testReadPass(QuerySketchConfig cfg) {
     std::cerr << "PASSED: Test read pass hash loop and blocks\n";
 }
 
+#include <sys/wait.h>
+#include <unistd.h>
+
+// The exit status of `call` run in a child process, what it writes to stderr going
+// to the file `errPath`: for a check that ends the process, as queryReads does on a
+// read file it refuses. Nothing the child does reaches this process. It runs on one
+// thread: the threads of an OpenMP team of this process would not exist in it.
+//
+// The test that asks this has to run before any test that starts an OpenMP team,
+// and to keep this process on one thread itself, so that the process has one
+// thread when it forks. The child of a process with a team ends without the team's
+// threads, and a leak checker that looks at the child then (-fsanitize=address with
+// detect_leaks=1, the CI's sanitizer job) cannot stop them: the runtime of GCC 11.2
+// writes "Running thread N was not suspended. False leaks are possible." to the
+// child's stderr, which is then not the lines it is compared with (that of g++
+// 7.3.1 writes nothing), and what only those threads held may be counted as
+// leaked, which changes the exit status.
+template <typename Call>
+static int exitStatusOf(Call call, const std::string& errPath) {
+    std::cout.flush();
+    std::fflush(nullptr);
+    const pid_t child = fork();
+    assert(child >= 0);
+    if (child == 0) {
+#ifdef _OPENMP
+        omp_set_num_threads(1);
+#endif
+        if (!std::freopen(errPath.c_str(), "w", stderr)) _exit(99);
+        call();
+        _exit(0);
+    }
+    int status = 0;
+    const pid_t waited = waitpid(child, &status, 0);
+    assert(waited == child);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+// A FASTQ read file that stops inside a record is refused wherever the cut falls,
+// with the message the cut after the '+' line always had; kseq reports that cut
+// alone, a record cut before its '+' line comes back as a FASTA record. A file that
+// ends with a record, with or without its last newline, is read, and so is a FASTA
+// file, cut or not.
+void testIncompleteFastq(QuerySketchConfig cfg) {
+    std::cerr << "START: Test incomplete FASTQ record... \t";
+    const unsigned k = 21;
+    cfg.kmerLen = k;
+    cfg.solid = 0;
+#ifdef _OPENMP
+    // The samples that are taken are read by this process, between the children
+    // that refuse the others: on one thread, so that it has no team when it forks.
+    const int savedThreads = omp_get_max_threads();
+    omp_set_num_threads(1);
+#endif
+    const std::string plain = "cut_reads.fq", other = "cut_reads_2.fq", gzip = "cut_reads.fq.gz", err = "cut_reads.err";
+    auto put = [](const std::string& path, const std::string& bytes) {
+        if (path.size() > 3 && path.compare(path.size() - 3, 3, ".gz") == 0) {
+            gzFile g = gzopen(path.c_str(), "wb");
+            assert(g);
+            const int n = gzwrite(g, bytes.data(), static_cast<unsigned>(bytes.size()));
+            assert(n == static_cast<int>(bytes.size()));
+            gzclose(g);
+        } else {
+            std::ofstream o(path, std::ios::binary);
+            o << bytes;
+        }
+    };
+
+    // Three reads of unequal length; the first k-mer of each is a signature, so a
+    // sample has one hit for every read it holds from that k-mer on.
+    const std::vector<std::string> names = {"r1 first read", "r2", "r3/1"};
+    const std::vector<std::string> seqs = {randDNA(30, 71), randDNA(k, 72), randDNA(40, 73)};
+    SketchHash sketchHash;
+    for (const std::string& s : seqs) sketchHash.emplace(s.substr(0, k), 0);
+    // The reads as FASTQ with the line ending `eol`; per record its first byte, its
+    // '+' and the byte after its last line ending.
+    struct Fastq { std::string text; std::vector<size_t> start, plus, end; };
+    auto fastq = [&](const std::string& eol, size_t records) {
+        Fastq f;
+        for (size_t i = 0; i < records; i++) {
+            f.start.push_back(f.text.size());
+            f.text += "@" + names[i] + eol + seqs[i] + eol;
+            f.plus.push_back(f.text.size());
+            f.text += "+" + eol + std::string(seqs[i].size(), 'I') + eol;
+            f.end.push_back(f.text.size());
+        }
+        return f;
+    };
+    // The hits of a sample that is read, and whether a sample is refused: exit status
+    // 1 and one line for each file of `named`, in the words of the cut after '+'.
+    auto hits = [&](const std::vector<std::string>& files) {
+        std::vector<unsigned> sketchCount(1);
+        std::vector<SketchHash> refSigCount(1);
+        std::vector<std::unordered_set<std::string>> refRead(1);
+        querySampleBatch(cfg, files, sketchHash, sketchCount, refSigCount, refRead);
+        return sketchCount[0];
+    };
+    auto refused = [&](const std::vector<std::string>& files, const std::vector<std::string>& named) {
+        const int status = exitStatusOf([&] { hits(files); }, err);
+        std::string want;
+        for (const std::string& f : named)
+            want += "Error: " + f + ": incomplete or malformed FASTQ record (unreadable, truncated or corrupt file?)\n";
+        std::ifstream in(err, std::ios::binary);
+        const std::string said((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        return status == 1 && said == want;
+    };
+
+    // Every length of the plain file. It is read when it ends where a record ends or
+    // one byte earlier, the record's last newline missing, and refused anywhere else
+    // from its first quality line on. Before that line no record says that the file is
+    // FASTQ: a cut inside the first record is read as it was, as a FASTA record.
+    const Fastq f = fastq("\n", 3);
+    size_t cuts = 0;
+    for (size_t len = 0; len <= f.text.size(); len++) {
+        put(plain, f.text.substr(0, len));
+        size_t rec = 0;                                     // the record the file ends in, or at the start of
+        while (rec + 1 < f.start.size() && len >= f.start[rec + 1]) rec++;
+        if (len == f.start[rec] || len + 1 >= f.end[rec]) {
+            assert(hits({plain}) == (len == f.start[rec] ? rec : rec + 1));
+        } else if (rec == 0 && len <= f.plus[0]) {
+            assert(hits({plain}) == (len >= f.start[0] + 1 + names[0].size() + 1 + k ? 1u : 0u));
+        } else {
+            assert(refused({plain}, {plain}));
+            ++cuts;
+        }
+    }
+    assert(cuts == f.text.size() - f.plus[0] - 2 * f.end.size());   // all but the records' ends, with their newline and without
+
+    // The same for a gzip file that holds the cut text, at each place of the last record.
+    const size_t at = f.start[2], seq = at + 1 + names[2].size() + 1, plus = f.plus[2];
+    for (size_t len : {at + 1, at + 3, seq, seq + 25, plus - 1, plus, plus + 1, plus + 2, plus + 12}) {
+        put(gzip, f.text.substr(0, len));                   // '@', name, name line, sequence, its end, its line, '+', its line, quality
+        assert(refused({gzip}, {gzip}));
+    }
+    put(gzip, f.text.substr(0, at));
+    assert(hits({gzip}) == 2);                              // after a complete record
+    put(gzip, f.text.substr(0, f.text.size() - 1));
+    assert(hits({gzip}) == 3);                              // the last newline missing
+    put(gzip, f.text);
+    assert(hits({gzip}) == 3);
+
+    // Two files: the one that is cut is named, the other is not.
+    put(plain, f.text);
+    put(gzip, f.text.substr(0, seq + 25));
+    assert(refused({plain, gzip}, {gzip}));
+    put(other, f.text.substr(0, plus));
+    assert(refused({other, plain}, {other}));
+
+    // A file with one record.
+    const Fastq one = fastq("\n", 1);
+    put(plain, one.text);
+    assert(hits({plain}) == 1);
+    put(plain, one.text.substr(0, one.text.size() - 1));
+    assert(hits({plain}) == 1);
+
+    // CRLF line endings: read whole and with the last line feed missing, refused when
+    // cut inside the sequence of the last record, after its line, and between the
+    // carriage return and the line feed of that line.
+    const Fastq crlf = fastq("\r\n", 3);
+    put(plain, crlf.text);
+    assert(hits({plain}) == 3);
+    put(plain, crlf.text.substr(0, crlf.text.size() - 1));
+    assert(hits({plain}) == 3);
+    for (size_t len : {crlf.plus[2] - 12, crlf.plus[2], crlf.plus[2] - 1}) {
+        put(plain, crlf.text.substr(0, len));
+        assert(refused({plain}, {plain}));
+    }
+
+    // A read without bases is a record: '@' line, empty line, '+' line, empty line.
+    put(plain, f.text + "@r4\n\n+\n\n");
+    assert(hits({plain}) == 3);
+    put(plain, f.text + "@r4\n\n");                         // cut before its '+' line
+    assert(refused({plain}, {plain}));
+
+    // A FASTA read file: read whole, and cut inside its last sequence or its last name,
+    // which nothing in the file can show.
+    std::string fasta;
+    for (size_t i = 0; i < seqs.size(); i++) fasta += ">" + names[i] + "\n" + seqs[i] + "\n";
+    put(plain, fasta);
+    assert(hits({plain}) == 3);
+    put(plain, fasta.substr(0, fasta.size() - 10));
+    assert(hits({plain}) == 3);
+    put(plain, fasta.substr(0, fasta.size() - seqs[2].size() - 3));
+    assert(hits({plain}) == 2);
+
+#ifdef _OPENMP
+    omp_set_num_threads(savedThreads);
+#endif
+    for (const std::string& p : {plain, other, gzip, err}) std::remove(p.c_str());
+    std::cerr << "PASSED: Test incomplete FASTQ record\n";
+}
+
 void testCarrierStatus() {
     std::cerr << "START: Test carrierStatus... \t";
     using L = CarrierLineage;
@@ -447,6 +638,8 @@ int main() {
     cfg.out = "out_querysketch.tsv";
 
     std::vector<std::string> sampleFiles = {"r.fq"};
+
+    testIncompleteFastq(cfg);        // first: it forks (exitStatusOf), and has to while the process has one thread
 
     // testQuerySampleBatch takes cfg by value: loadSketch sets kmerLen from the
     // index, and that must not leak into the second test.
