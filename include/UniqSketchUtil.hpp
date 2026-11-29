@@ -101,6 +101,31 @@ inline std::string noHeaderLine(const std::string& fPath, size_t lineNo, char fi
 }
 
 /**
+ * What may stand before the first header line of a reference and is no sequence: an
+ * empty line, a line of blanks and tabs, and a comment line, whose first character
+ * after blanks is ';' (the comment line of the original FASTA format) or '#'.
+ * comparesketch passes over the same before a file's first header (ReferenceFile),
+ * and b7a7892 indexed a file behind one such line as the file without it.
+ */
+inline bool passedOverBeforeHeader(const std::string& line) {
+    const size_t text = line.find_first_not_of(" \t");
+    return text == std::string::npos || line[text] == ';' || line[text] == '#';
+}
+
+/**
+ * A line read before the first header line, as it counts: without a UTF-8
+ * byte-order mark when it is the file's first line, and without the blanks that
+ * stand before a '>'. kseq, through which the k-mers are counted and the tree is
+ * clustered, finds that '>' as the header's; taken as it stands, the line named
+ * the contig after its second byte on (two bytes of the mark and the '>').
+ */
+inline void trimBeforeHeader(std::string& line, bool firstLine) {
+    if (firstLine && line.compare(0, 3, "\xEF\xBB\xBF") == 0) line.erase(0, 3);
+    const size_t text = line.find_first_not_of(" \t");
+    if (text != std::string::npos && text > 0 && line[text] == '>') line.erase(0, text);
+}
+
+/**
  * Walk a FASTA file contig by contig: fn(header, sequence). `header` is the
  * '>' line without the '>' and with spaces replaced by '_', the form the
  * sketch's contig column uses; `sequence` is the concatenation of the lines up
@@ -124,7 +149,11 @@ inline std::string noHeaderLine(const std::string& fPath, size_t lineNo, char fi
  * second line, with exit status 0 (in a build of two references the contig
  * column of one was 107 bases of its sequence). Empty lines before that line
  * are read as they were, as a contig without a name and without sequence, and
- * so are an empty file and a file of header lines only.
+ * so are an empty file and a file of header lines only. Lines of blanks and
+ * comment lines before it (passedOverBeforeHeader) are read as empty lines are,
+ * but for the name of that contig, which is the first line's less its first byte,
+ * as it was; a byte-order mark and blanks before the first '>' are not part of
+ * the header line (trimBeforeHeader).
  */
 template <typename Fn>
 inline void scanFasta(const std::string& fPath, Fn fn, unsigned padK = 0) {
@@ -144,21 +173,25 @@ inline void scanFasta(const std::string& fPath, Fn fn, unsigned padK = 0) {
         exit(EXIT_FAILURE);
     };
     bool good = getLine(line);
+    if (good) trimBeforeHeader(line, true);
     size_t lineNo = 1;                              // of `line`, until a line that holds text has been read
-    bool headed = good && !line.empty();            // a line that holds text has been read: a header line
+    bool headed = good && !passedOverBeforeHeader(line);    // a line that holds text has been read: a header line
     if (headed && line[0] != '>') noHeader(lineNo);
     std::string header = line.empty() ? std::string() : line.substr(1);
     std::replace(header.begin(), header.end(), ' ', '_');
     while (good) {
         std::string faSeq;
         good = getLine(line);
+        if (good && !headed) trimBeforeHeader(line, false);
         while (good && line[0] != '>') {
-            if (!headed) {                          // only empty lines so far
+            if (!headed) {                          // only lines that are passed over so far
                 ++lineNo;
-                if (!line.empty()) noHeader(lineNo);
+                if (!passedOverBeforeHeader(line)) noHeader(lineNo);
+                line.clear();                       // nothing of such a line is sequence
             }
             faSeq += line;
             good = getLine(line);
+            if (good && !headed) trimBeforeHeader(line, false);
         }
         headed = true;                              // the record ended at a header line, or the file has ended
         // Soft-masked (lower-case) sequence is sequence. get_canonical folds the
@@ -228,7 +261,8 @@ inline std::string headerLineDefect(const std::string& fPath) {
     std::string line;
     for (size_t lineNo = 1; refFile.getline(line); ++lineNo) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (!line.empty()) return line[0] == '>' ? std::string() : noHeaderLine(fPath, lineNo, line[0]);
+        trimBeforeHeader(line, lineNo == 1);
+        if (!passedOverBeforeHeader(line)) return line[0] == '>' ? std::string() : noHeaderLine(fPath, lineNo, line[0]);
     }
     return std::string();
 }

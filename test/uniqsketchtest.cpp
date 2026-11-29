@@ -564,6 +564,16 @@ void testScanFastaHeaderLine() {
         {"\r\n\r\n>c1\r\nACGT\r\n", {{"", ""}, {"c1", "ACGT"}}},            // the same with CRLF line endings
         {">c1\n>c2\n", {{"c1", ""}, {"c2", ""}}},                           // header lines only
         {">\nACGT\n>c2\nTT\n", {{"", "ACGT"}, {"c2", "TT"}}},               // '>' alone is a header line
+        // Passed over before the first header line, as comparesketch passes over them: a line of
+        // blanks, comment lines, a byte-order mark and blanks before the '>'. The contig before the
+        // first header is named after the first line, less its first byte, as it always was.
+        {" \n>c1\nACGT\n", {{"", ""}, {"c1", "ACGT"}}},
+        {"\t \n>c1\nACGT\n", {{"_", ""}, {"c1", "ACGT"}}},
+        {"; a comment\n>c1\nACGT\n", {{"_a_comment", ""}, {"c1", "ACGT"}}},
+        {"# a > comment ACGT\n  ; another\n\n>c1\nACGT\n", {{"_a_>_comment_ACGT", ""}, {"c1", "ACGT"}}},
+        {"\xEF\xBB\xBF>c1\nACGT\n", {{"c1", "ACGT"}}},
+        {"\xEF\xBB\xBF\n \t>c1\nACGT\n", {{"", ""}, {"c1", "ACGT"}}},
+        {"  >c1\nACGT\n >c2\nTT\n", {{"c1", "ACGT >C2TT"}}},                // only before the first header
     };
     for (const Read& r : read) {
         for (const std::string& path : {plain, gzip}) {
@@ -580,8 +590,10 @@ void testScanFastaHeaderLine() {
         {"\n\nACGT\n>B\nGG\n", 3, "'A'"},                   // empty lines, then sequence
         {"\r\n\r\nACGT\r\n>B\r\nGG\r\n", 3, "'A'"},         // the same with CRLF line endings
         {"@r1\nACGT\n+\nIIII\n", 1, "'@'"},                 // a FASTQ file
-        {" \n>c1\nACGT\n", 1, "0x20"},                      // a line that holds a blank holds text
-        {"\xEF\xBB\xBF>c1\nACGT\n", 1, "0xEF"},             // a byte-order mark before the '>'
+        {" ACGT\n>c1\nACGT\n", 1, "0x20"},                  // blanks before sequence are no header line
+        {"\xEF\xBB\xBF" "ACGT\n>c1\nACGT\n", 1, "'A'"},      // nor is a byte-order mark before sequence
+        {"; a comment\nACGT\n>c1\nACGT\n", 2, "'A'"},        // sequence behind a comment line
+        {"!!NA_SEQUENCE 1.0\n>c1\nACGT\n", 1, "'!'"},        // a line of text that is no comment
     };
     for (const Refused& r : refused) {
         for (const std::string& path : {plain, gzip}) {
