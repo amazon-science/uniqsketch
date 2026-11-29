@@ -350,6 +350,21 @@ inline void forEachCanonicalHash(const char* s, size_t len, unsigned k, F&& fn) 
 }
 
 /**
+ * Does a sequence hold a k-mer the query hashes: k bases A, C, G or T, in either
+ * case, in a row? forEachCanonicalHash and ntHashIterator yield a k-mer for every
+ * window of that kind and pass over every other one, by the table asked here.
+ */
+inline bool holdsKmer(const char* s, size_t len, unsigned k) {
+    if (k == 0) return false;
+    size_t run = 0;
+    for (size_t i = 0; i < len; i++) {
+        run = seedTab[static_cast<unsigned char>(s[i])] == seedN ? 0 : run + 1;
+        if (run >= k) return true;
+    }
+    return false;
+}
+
+/**
  * The query engine, shared by the flat and the tree query.
  *
  * Signatures are stored under their canonical ntHash value, the same value the
@@ -540,6 +555,8 @@ struct QueryTally {
     std::vector<unsigned> count;                            // per target: signature hits
     std::vector<unsigned> slotCount;                        // per slot: hits on that signature
     std::vector<std::unordered_set<std::string>> reads;     // per target: distinct read ids
+    size_t sampleReads = 0;                                 // reads of the sample, over its files
+    bool sampleHasKmer = false;                             // one of them holds a k-mer (holdsKmer)
 
     explicit QueryTally(const QueryIndex& index)
         : count(index.numTargets, 0), slotCount(index.numSlots, 0), reads(index.numTargets) {}
@@ -708,6 +725,12 @@ void queryReads(const QuerySketchConfig& cfg, const std::vector<std::string>& sa
                 b = std::move(ready.front());
                 ready.pop_front();
                 if (b->last && ++filesDone == sampleFiles.size()) cvFull.notify_all();
+                // What the sample held, for the warning after the pass: its reads, and
+                // whether one of them holds a k-mer. The reads are asked until one does,
+                // which is the first read of a sample that has any.
+                tally.sampleReads += b->seq.size();
+                for (size_t r = 0; r < b->seq.size() && !tally.sampleHasKmer; ++r)
+                    tally.sampleHasKmer = holdsKmer(b->seq[r].data(), b->seq[r].size(), cfg.kmerLen);
             }
             const std::vector<std::string>& seqBatch = b->seq;
             mine.clear();
@@ -808,6 +831,15 @@ void queryReads(const QuerySketchConfig& cfg, const std::vector<std::string>& sa
             std::cerr << "Error: " << e << " (unreadable, truncated or corrupt file?)\n";
         exit(EXIT_FAILURE);
     }
+    // A sample without a k-mer is not a sample without the references, and the table
+    // is the same: its header and no row, with exit status 0. That is what an empty
+    // file gave, a text file given for the reads, reads of N and reads shorter than k
+    // (80 bases on an index of k = 81), without a line to tell them from a negative
+    // sample. The table and the exit status stay; this line is added.
+    if (!tally.sampleHasKmer)
+        std::cerr << "Warning: the sample has no k-mer of length " << cfg.kmerLen << ": " << tally.sampleReads
+                  << " read(s) read, none of them holds one (reads shorter than k, an empty input, or a file "
+                     "that is not FASTA or FASTQ?); the table has no rows\n";
 
     // Distinct read names per target. Two reads with the same name (mates named
     // alike, say) are one read here, as they were when names went straight into

@@ -102,3 +102,9 @@ H_no_name_S12	no_name	S12_W.fq	-	0	=S12_W	a reference whose header line holds no
 H_no_name_S13	no_name	S13_W_U.fq	-	0	=S13_W_U	the same for the family row of the node it stands for, beside a strain row
 T_tree_file_S02	tree_file	S02_X3.fq	-	0	=S02_X3	the index rebuilt from its own tree_index.tsv (uniqsketch --tree-file) gives the table of the index as built: a family row on carried signatures
 T_tree_file_S22	tree_file	S22_mix.fq	-	0	=S22_mix	the same for four strain rows and their abundances
+# A sample without a k-mer of the index's length (reads written by run_tree_rules.py): the table and the exit
+# status of an empty sample, and one warning on stderr with the number of reads, which the driver checks.
+K_short	idx	K_short.fq	-	0	-	reads one base shorter than k: an empty table, exit 0, and the warning
+K_alln	idx	K_alln.fq	-	0	-	reads of N only: none holds a k-mer; an empty table, exit 0, and the warning
+K_notreads	idx	K_notreads.txt	-	0	-	a file that is not reads: no read; an empty table, exit 0, and the warning
+K_short_r2	idx	K_short.fq+S01_X2.fq	-	0	=S01_X2	reads without a k-mer in one file of two: the table of the other file alone, no warning
