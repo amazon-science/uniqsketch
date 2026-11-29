@@ -93,7 +93,8 @@ cd uniqsketch
 cmake -S . -B build
 cmake --build build
 ```
-Binaries are placed in `build/bin/`.
+Binaries are placed in `build/bin/`; `cmake --install build --prefix DIR` copies them to `DIR/bin`
+(CMake 3.15 or later).
 
 ### Using Make
 ```bash
