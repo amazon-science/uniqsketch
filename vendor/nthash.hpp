@@ -13,6 +13,7 @@
 #ifndef NTHASH_HPP_
 #define NTHASH_HPP_
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -220,6 +221,23 @@ inline uint64_t swapbits3263(const uint64_t v) {
     return v ^ ((x << 32) | (x << 63));
 }
 
+// rol1 followed by swapbits033 as one expression: the 33 low bits and the 31 high
+// bits of "x" each rotated to the left by 1 position, the same value for every x.
+// forEachNtHash makes the forward hash of a k-mer from that of the k-mer before
+// through it, and the expression has fewer operations one after another between x
+// and the result than the two calls.
+inline uint64_t ntSrol(const uint64_t x) {
+    const uint64_t m = ((x & 0x8000000000000000ULL) >> 30) | ((x & 0x100000000ULL) >> 32);
+    return ((x << 1) & 0xFFFFFFFDFFFFFFFFULL) | m;
+}
+
+// ror1 followed by swapbits3263 as one expression (both parts rotated to the right
+// by 1 position), for the reverse hash: the same value for every x
+inline uint64_t ntSror(const uint64_t x) {
+    const uint64_t m = ((x & 0x200000000ULL) << 30) | ((x & 1ULL) << 32);
+    return ((x >> 1) & 0x7FFFFFFEFFFFFFFFULL) | m;
+}
+
 // forward-strand hash value of the base kmer, i.e. fhval(kmer_0)
 inline uint64_t NTF64(const char* kmerSeq, const unsigned k) {
     uint64_t hVal=0;
@@ -424,6 +442,40 @@ inline void NTMC64(const unsigned char charOut, const unsigned char charIn, cons
         hVal[i] =  tVal;
     }
 }
+
+/*
+ * The terms of the sliding update for one k, read from the tables once. NTF64 and
+ * NTR64 look them up for every k-mer through msTab31l and msTab33r: a pointer per
+ * byte value, then entry k%31 or k%33 of the array it points at.
+ *   outF[c]          forward term of the outgoing byte c: its seed rotated k times,
+ *                    for each of the 256 byte values;
+ *   inR[c & cpOff]   reverse term of the incoming byte c: the seed of its
+ *                    complement rotated k times;
+ *   outR[c & cpOff]  reverse term of the outgoing byte c: the seed of its complement;
+ * the last two indexed as NTR64 indexes its tables. outF is indexed by the byte and
+ * not by its low three bits because seedTab gives a seed to the bytes 1, 3, 4 and 7
+ * as well (the slots of the complements of A, C, T and G): with eight entries filled
+ * from the letters, a sequence holding one of those four bytes is hashed differently
+ * from NTF64.
+ */
+struct NtRoll {
+    uint64_t outF[256];                 // msTab31l[c][k%31] | msTab33r[c][k%33]
+    uint64_t inR[8], outR[8];           // the same of byte j, and seedTab[j], for j = 0 to cpOff
+    uint64_t kSeed;                     // k * multiSeed, for the extra hash values
+    unsigned k;
+    explicit NtRoll(const unsigned kmer) : kSeed(kmer * multiSeed), k(kmer) {
+        for (unsigned c = 0; c < 256; c++) outF[c] = msTab31l[c][k % 31] | msTab33r[c][k % 33];
+        for (unsigned j = 0; j < 8; j++) {
+            inR[j] = msTab31l[j][k % 31] | msTab33r[j][k % 33];
+            outR[j] = seedTab[j];
+        }
+    }
+    // hash value i of a k-mer with canonical hash bVal: NTE64(bVal, k, i)
+    uint64_t extra(const uint64_t bVal, const unsigned i) const {
+        uint64_t tVal = bVal * (i ^ kSeed);
+        return tVal ^ (tVal >> multiShift);
+    }
+};
 
 /*
  * ignoring k-mers containing nonACGT using ntHash function
@@ -649,6 +701,54 @@ inline void NTMS64(const char *kmerSeq, const std::vector<std::vector<unsigned>>
         }
         hStn[j] = rsVal<fsVal;
         hVal[j] = rsVal + fsVal;
+    }
+}
+
+/*
+ * Every k-mer of s[0..len) whose bytes all have a seed (in a sequence: A, C, G, T in
+ * either case), in position order: fn(position in s, canonical hash). For k >= 1 the
+ * positions and values are those of ntHashIterator: NTC64 on the first k-mer and
+ * after every byte without a seed, the sliding update of NTF64 and NTR64 between,
+ * term for term. Nothing is called for k = 0 or k > len.
+ *
+ * The two strand hashes and the position are locals and the update reads the terms
+ * of NtRoll. The iterator copies the sequence, reads it through three bounds-checked
+ * at() per k-mer, looks its terms up through the two-level tables on both strands
+ * and keeps its state in members beside the heap array it writes the values to.
+ * Measured outside the repository (g++ 7.3.1, one core, k = 81, the 4.6 M k-mers of
+ * one genome), the hashing alone: with a request() that does nothing and a use() that
+ * only adds up what it is given, forEachKmerAhead takes 5.6 ns per k-mer with one
+ * hash value and 9.8 to 10.1 with five where it took 9.5 and 14.3 through the
+ * iterator; the hashing of a piece into a vector, as GroupScanner::flush does it, 4.0
+ * where it took 7.7.
+ *
+ * Only s[0..len) is read, so s may be a stretch of a longer sequence, and a byte
+ * past it is neither hashed nor needs to be readable.
+ */
+template <class F>
+inline void forEachNtHash(const char* s, const size_t len, const NtRoll& T, F&& fn) {
+    const unsigned k = T.k;
+    if (k == 0 || k > len) return;
+    const size_t last = len - k;
+    size_t pos = 0;
+    uint64_t fh = 0, rh = 0, h = 0;
+    unsigned locN = 0;
+    for (;;) {
+        while (pos <= last && !NTC64(s + pos, k, fh, rh, h, locN)) pos += locN + 1;
+        if (pos > last) return;
+        fn(pos, h);
+        for (;;) {
+            ++pos;
+            if (pos > last) return;
+            const unsigned char cIn = static_cast<unsigned char>(s[pos + k - 1]);
+            const uint64_t sIn = seedTab[cIn];
+            if (sIn == seedN) { pos += k; break; }
+            const unsigned char cOut = static_cast<unsigned char>(s[pos - 1]);
+            // NTF64 and NTR64 of the sliding update, term for term, for every byte value
+            fh = ntSrol(fh) ^ sIn ^ T.outF[cOut];
+            rh = ntSror(rh ^ T.inR[cIn & cpOff] ^ T.outR[cOut & cpOff]);
+            fn(pos, fh + rh);
+        }
     }
 }
 

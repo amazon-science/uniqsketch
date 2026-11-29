@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 #include <cassert>
+#include <sys/mman.h>
+#include <unistd.h>
 #include <zlib.h>
 #ifdef _OPENMP
 #include <omp.h>
@@ -685,6 +687,216 @@ void testKmerLookAhead() {
     std::cerr << "PASSED: Test k-mer look-ahead keeps the order of a plain scan\n";
 }
 
+// Readable bytes that end where a page that cannot be read begins. A sequence
+// copied to their end has nothing readable after its last byte, so a loop that
+// reads past the sequence it was given ends the suite there (a segmentation
+// fault), whatever bytes would have followed it in a string or on the heap.
+class EndsAtUnreadablePage {
+public:
+    explicit EndsAtUnreadablePage(size_t bytes) : page_(static_cast<size_t>(sysconf(_SC_PAGESIZE))) {
+        size_ = (bytes / page_ + 1) * page_;
+        void* m = mmap(nullptr, size_ + page_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        assert(m != MAP_FAILED);
+        base_ = static_cast<char*>(m);
+        const int rc = mprotect(base_ + size_, page_, PROT_NONE);
+        assert(rc == 0);
+    }
+    ~EndsAtUnreadablePage() { munmap(base_, size_ + page_); }
+    EndsAtUnreadablePage(const EndsAtUnreadablePage&) = delete;
+    EndsAtUnreadablePage& operator=(const EndsAtUnreadablePage&) = delete;
+
+    /** A copy of `s` whose last byte is the last readable one. */
+    const char* put(const std::string& s) {
+        assert(s.size() <= size_);
+        char* at = base_ + size_ - s.size();
+        std::memcpy(at, s.data(), s.size());
+        return at;
+    }
+
+private:
+    size_t page_, size_ = 0;
+    char* base_ = nullptr;
+};
+
+// The hashing loop of the build's passes (forEachNtHash with the terms of NtRoll,
+// which forEachKmerAhead and GroupScanner::flush hash through) against hash values
+// computed from nothing: every window of k bytes that all have a seed is hashed on
+// its own by NTMC64(kmer, k, m, hVal), which walks the k bytes on both strands, so
+// no sliding update and no skipping rule is shared with what is tested. The loop,
+// forEachKmerAhead with one to five hash values and ntHashIterator (the passes
+// that were not rewritten hash through it, and their filters are probed by those
+// that were) must each give exactly those k-mers, positions and values, in order.
+// Before that, ntSrol and ntSror are held to the two calls each stands for, on
+// every word with one bit set or one bit clear.
+//
+// k is every value from 1 to 34, so that the terms are read from every entry of
+// the tables (a seed rotated k%31 and k%33 times), and odd and even values up to
+// 257. For each k: sequences of 0, 1, k-1, k, k+1, 2k-1, 2k and 2k+1 bytes and of
+// 15, 16 and 17 k-mers (the look-ahead distance); lower and mixed case; one N in
+// ten places; runs of N at the start, inside and at the end; an N after every k
+// bases (each k-mer is found by a restart) and after every k-1 (there is none);
+// IUPAC codes; arbitrary bytes. And every byte value as the first byte of a
+// sequence, inside it and as its last byte: one that has a seed leaves the first
+// k-mer, enters and leaves inside and enters the last, one that has none ends the
+// k-mers before it and restarts them after it. seedTab gives a seed to twelve
+// byte values, the letters in either case and the bytes 1, 3, 4 and 7; a loop
+// whose forward table has eight entries filled from the letters hashes those four
+// as A, C, T and G, and the sequences that hold them are where it fails.
+//
+// The loop runs on a copy of each sequence with nothing readable after it
+// (EndsAtUnreadablePage): hashing a piece of a contig where it lies, as
+// GroupScanner::flush does, it must not read past the piece's last base.
+void testKmerHashLoop() {
+    std::cerr << "START: Test the k-mer hashing loop against k-mers hashed one by one... \t";
+    uint64_t x = 0x2545F4914F6CDD1Dull;
+    auto next = [&x]() { x ^= x << 13; x ^= x >> 7; x ^= x << 17; return x; };
+    auto over = [&](size_t n, const std::string& alphabet) {
+        std::string s(n, 'A');
+        for (char& c : s) c = alphabet[next() % alphabet.size()];
+        return s;
+    };
+    const std::string ACGT = "ACGT", iupac = "RYSWKMBDHVNUryswkmbdhvnu-.*";
+    std::string seeded;                                     // the byte values that have a seed
+    for (int b = 0; b < 256; b++)
+        if (seedTab[b] != seedN) seeded.push_back(static_cast<char>(b));
+
+    std::vector<uint64_t> words = {0, ~uint64_t(0)};
+    for (int b = 0; b < 64; b++) {
+        words.push_back(uint64_t(1) << b);
+        words.push_back(~(uint64_t(1) << b));
+    }
+    for (int i = 0; i < 2000; i++) words.push_back(next());
+    for (uint64_t v : words) assert(ntSrol(v) == swapbits033(rol1(v)) && ntSror(v) == swapbits3263(ror1(v)));
+
+    const unsigned M = 5;                                   // hash values per k-mer
+    // The k-mers of s, each hashed on its own: position, then M hash values.
+    auto oneByOne = [&](const std::string& s, unsigned k) {
+        std::vector<uint64_t> out;
+        size_t unseeded = 0;                                // bytes without a seed among the last k
+        for (size_t i = 0; i < s.size(); i++) {
+            unseeded += seedTab[static_cast<unsigned char>(s[i])] == seedN;
+            if (i >= k) unseeded -= seedTab[static_cast<unsigned char>(s[i - k])] == seedN;
+            if (i + 1 < k || unseeded != 0) continue;
+            uint64_t h[M];
+            NTMC64(s.data() + (i + 1 - k), k, M, h);
+            out.push_back(i + 1 - k);
+            out.insert(out.end(), h, h + M);
+        }
+        return out;
+    };
+
+    EndsAtUnreadablePage guarded(8192);
+    size_t sequences = 0, kmers = 0;
+    // Holds the three loops to the k-mers of s hashed one by one; returns their number.
+    auto check = [&](const std::string& s, unsigned k) {
+        const std::vector<uint64_t> expect = oneByOne(s, k);
+        const size_t n = expect.size() / (M + 1);
+        std::vector<uint64_t> got;
+        const NtRoll roll(k);
+        forEachNtHash(guarded.put(s), s.size(), roll, [&](size_t pos, uint64_t h0) {
+            got.push_back(pos);
+            got.push_back(h0);
+            for (unsigned i = 1; i < M; i++) got.push_back(roll.extra(h0, i));
+        });
+        assert(got == expect);
+        for (unsigned nh = 1; nh <= M; nh++) {
+            size_t requested = 0, used = 0;
+            forEachKmerAhead(s, nh, k,
+                [&](const uint64_t*) { ++requested; },
+                [&](const uint64_t* hVal, size_t pos) {
+                    assert(used < n);
+                    const uint64_t* e = &expect[used * (M + 1)];
+                    assert(pos == e[0] && std::equal(hVal, hVal + nh, e + 1));
+                    ++used;
+                });
+            assert(requested == n && used == n);
+        }
+        size_t i = 0;
+        for (ntHashIterator itr(s, M, k); itr != itr.end(); ++itr, ++i) {
+            assert(i < n);
+            const uint64_t* e = &expect[i * (M + 1)];
+            assert(itr.get_pos() == e[0] && std::equal(*itr, *itr + M, e + 1));
+        }
+        assert(i == n);
+        ++sequences;
+        kmers += n;
+        return n;
+    };
+
+    size_t withControlByte = 0;                             // k-mers of the sequences that hold a seeded byte below 8
+    std::vector<unsigned> ks;
+    for (unsigned k = 1; k <= 34; k++) ks.push_back(k);
+    for (unsigned k : {61u, 62u, 63u, 64u, 65u, 66u, 81u, 93u, 99u, 100u, 127u, 128u, 129u, 200u, 201u, 255u, 256u, 257u})
+        ks.push_back(k);
+    for (unsigned k : ks) {
+        for (size_t len : {size_t(0), size_t(1), size_t(k - 1), size_t(k), size_t(k + 1),
+                           size_t(2 * k - 1), size_t(2 * k), size_t(2 * k + 1),
+                           size_t(k + KMER_LOOKAHEAD - 2), size_t(k + KMER_LOOKAHEAD - 1), size_t(k + KMER_LOOKAHEAD)})
+            assert(check(over(len, ACGT), k) == (len < k ? 0 : len - k + 1));
+        const size_t L = 2 * k + 60;
+        check(over(L, "acgt"), k);
+        check(over(L, "ACGTacgt"), k);
+        assert(check(over(L, seeded), k) == L - k + 1);     // every byte that has a seed, leaving and entering
+        for (size_t p : {size_t(0), size_t(1), size_t(k - 1), size_t(k), size_t(k + 1),
+                         L / 2, L - k - 1, L - k, L - 2, L - 1}) {
+            std::string s = over(L, ACGT);
+            s[p] = 'N';
+            check(s, k);
+        }
+        for (size_t run : {size_t(2), size_t(k - 1), size_t(k), size_t(k + 1), size_t(2 * k + 5)}) {
+            const std::string n(run, 'N');
+            assert(check(n + over(k + 3, ACGT) + n + over(k + 3, ACGT) + n, k) == (run == 0 ? k + 7 : 8));
+        }
+        {
+            std::string s = over(6 * (k + 1), ACGT);        // an N after every k bases
+            for (size_t p = k; p < s.size(); p += k + 1) s[p] = 'N';
+            assert(check(s, k) == 6);
+            s = over(6 * k, ACGT);                          // an N after every k-1 bases
+            for (size_t p = k - 1; p < s.size(); p += k) s[p] = 'N';
+            assert(check(s, k) == 0);
+            assert(check(std::string(L, 'N'), k) == 0);
+            assert(check(over(k + 3, ACGT) + iupac + over(k + 3, ACGT), k) == 8);
+            s = over(L, ACGT);
+            for (int i = 0; i < 4; i++) s[next() % L] = iupac[next() % iupac.size()];
+            check(s, k);
+            s = over(L, ACGT);
+            for (int i = 0; i < 4; i++) s[next() % L] = static_cast<char>(next() % 256);
+            check(s, k);
+            for (char& c : s) c = static_cast<char>(next() % 256);
+            check(s, k);
+        }
+        for (int b = 0; b < 256; b++) {
+            std::string s = over(2 * k + 9, ACGT);
+            s[0] = s[k + 4] = s[2 * k + 8] = static_cast<char>(b);
+            const size_t n = check(s, k);
+            const bool hasSeed = seedTab[b] != seedN;
+            assert(n == (hasSeed ? k + 10 : 8));
+            if (hasSeed && b < 8) withControlByte += n;
+        }
+    }
+    // Thousands of sliding steps between two restarts.
+    for (unsigned k : {21u, 81u, 201u}) {
+        assert(check(over(5000, ACGT), k) == 5000 - k + 1);
+        assert(check(over(5000, seeded), k) == 5000 - k + 1);
+    }
+    // The fixture holds what it is meant to: the bytes below 8 that an eight-entry
+    // forward table gets wrong were hashed inside k-mers.
+    assert(seeded.size() == 12 && withControlByte > 0);
+
+    // k = 0, which the tools refuse: nothing is called, as in forEachCanonicalHash.
+    // (ntHashIterator yields a position more than the sequence has bytes, each with
+    // hash values of 0.)
+    {
+        const std::string s = over(40, ACGT);
+        size_t calls = 0;
+        forEachNtHash(s.data(), s.size(), NtRoll(0), [&](size_t, uint64_t) { ++calls; });
+        forEachKmerAhead(s, 3, 0, [&](const uint64_t*) { ++calls; }, [&](const uint64_t*, size_t) { ++calls; });
+        assert(calls == 0);
+    }
+    std::cerr << "PASSED: Test the k-mer hashing loop against k-mers hashed one by one ("
+              << sequences << " sequences, " << kmers << " k-mers)\n";
+}
+
 // isTwoSafe against a brute-force definition on a small universe: a candidate
 // is 2-safe iff none of its Hamming-1 neighbours is in the universe. The
 // filter is sized so that false positives cannot occur at this scale.
@@ -870,6 +1082,7 @@ int main() {
     testGroupRepeatExclusion(cfg);
     testGroupScanIdentical();
     testKmerLookAhead();
+    testKmerHashLoop();
     testGzLineReader();
     testOutputProbes();
     testScanFastaLineEndings();

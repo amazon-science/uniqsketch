@@ -180,30 +180,40 @@ inline unsigned wrapPad(const UniqSketchConfig& cfg) {
  * KMER_LOOKAHEAD k-mers later, by which time the lines have arrived; the round
  * trips of sixteen k-mers overlap instead of queueing.
  *
- * use() sees exactly the k-mers a plain ntHashIterator loop yields, with the same
- * hash values and positions, in the same order (a ring, first in first out, drained
- * at the end of the sequence), so a pass rewritten with this performs the same
- * operations in the same order; request() must not read or write anything the
- * result depends on. `hVal` points at the `nh` hash values of the k-mer and is valid
- * for the duration of the call.
+ * For k >= 1, use() sees exactly the k-mers a plain ntHashIterator loop yields, with
+ * the same hash values and positions, in the same order (a ring, first in first out,
+ * drained at the end of the sequence), so a pass rewritten with this performs the
+ * same operations in the same order; request() must not read or write anything the
+ * result depends on. Nothing is called for k = 0, which the tools refuse: there the
+ * iterator yields one position more than the sequence has bytes, each with hash
+ * values of 0. `hVal` points at the `nh` hash values of the k-mer (nh >= 1) and is
+ * valid for the duration of the call.
  */
 static constexpr unsigned KMER_LOOKAHEAD = 16;
 
 template <typename Request, typename Use>
 inline void forEachKmerAhead(const std::string& seq, unsigned nh, unsigned k, Request request, Use use) {
-    std::vector<uint64_t> ring(static_cast<size_t>(KMER_LOOKAHEAD) * nh);
+    std::vector<uint64_t> ringStore(static_cast<size_t>(KMER_LOOKAHEAD) * nh);
+    uint64_t* const ring = ringStore.data();
     size_t pos[KMER_LOOKAHEAD];
     size_t n = 0;                                     // k-mers hashed so far
-    for (ntHashIterator itr(seq, nh, k); itr != itr.end(); ++itr, ++n) {
+    const NtRoll roll(k);
+    // The k-mers, positions and hash values of ntHashIterator(seq, nh, k) for k >= 1:
+    // the leading value from forEachNtHash, the others derived from it as NTMC64
+    // derives them, all written straight into the ring (they were copied there from
+    // the iterator's array). For k = 0 forEachNtHash calls nothing.
+    forEachNtHash(seq.data(), seq.size(), roll, [&](size_t p, uint64_t h0) {
         const size_t slot = n % KMER_LOOKAHEAD;
-        uint64_t* hVal = &ring[slot * nh];
+        uint64_t* hVal = ring + slot * nh;
         if (n >= KMER_LOOKAHEAD) use(static_cast<const uint64_t*>(hVal), pos[slot]);   // hashed KMER_LOOKAHEAD ago
-        std::memcpy(hVal, *itr, nh * sizeof(uint64_t));
-        pos[slot] = itr.get_pos();
+        hVal[0] = h0;
+        for (unsigned i = 1; i < nh; i++) hVal[i] = roll.extra(h0, i);
+        pos[slot] = p;
         request(static_cast<const uint64_t*>(hVal));
-    }
+        ++n;
+    });
     for (size_t i = n > KMER_LOOKAHEAD ? n - KMER_LOOKAHEAD : 0; i < n; i++)             // the tail, oldest first
-        use(static_cast<const uint64_t*>(&ring[(i % KMER_LOOKAHEAD) * nh]), pos[i % KMER_LOOKAHEAD]);
+        use(static_cast<const uint64_t*>(ring + (i % KMER_LOOKAHEAD) * nh), pos[i % KMER_LOOKAHEAD]);
 }
 
 /** Candidate file of a reference: <outdir>/<basename without extension>.cand. */
@@ -711,15 +721,16 @@ private:
             std::vector<uint64_t> inOrder;                 // one piece, position order
             inOrder.reserve(PIECE_KMERS);
             uint32_t count[P], cursor[P];
+            const NtRoll roll(k);
             #pragma omp for schedule(dynamic)
             for (size_t i = 0; i < pieces.size(); i++) {
                 const Piece& pc = pieces[i];
                 inOrder.clear();
-                ntHashIterator itr(contigs_[pc.contig].substr(pc.begin, pc.end - pc.begin + k - 1), 1, k);
-                while (itr != itr.end()) {
-                    inOrder.push_back((*itr)[0]);
-                    ++itr;
-                }
+                // The piece's k-mers in position order, hashed where they lie in the
+                // contig: the values ntHashIterator gave on a copy of the piece (substr),
+                // which it copied once more.
+                forEachNtHash(contigs_[pc.contig].data() + pc.begin, pc.end - pc.begin + k - 1, roll,
+                              [&](size_t, uint64_t h0) { inOrder.push_back(h0); });
                 std::memset(count, 0, sizeof count);
                 for (uint64_t h0 : inOrder) ++count[BloomFilter::partition(h0)];
                 uint32_t* off = &off_[i * (P + 1)];
