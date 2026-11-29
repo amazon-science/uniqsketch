@@ -150,7 +150,12 @@ def make_variants(work):
             fh.write("".join("\t".join(r[:6]) + "\n" for r in rows))
     edit(os.path.join(mk("largest_rep"), "build_params.tsv"), "node_representative\tcentral", "node_representative\tlargest")
     edit(os.path.join(mk("margin1"), "build_params.tsv"), "strict_margin\t1", "strict_margin\t0")
-    edit(os.path.join(mk("other_bf"), "build_params.tsv"), "bloom_filter\tblocked", "bloom_filter\tstandard")
+    # The layout the tools were not built with: "standard" for the default build, "blocked" for
+    # one made with -DUNIQSKETCH_STANDARD_BF, whose index says "standard".
+    p = os.path.join(mk("other_bf"), "build_params.tsv")
+    with open(p) as fh:
+        built = "blocked" if "bloom_filter\tblocked" in fh.read() else "standard"
+    edit(p, "bloom_filter\t" + built, "bloom_filter\t" + ("standard" if built == "blocked" else "blocked"))
     # A k-mer with two lines in a level sketch, as a carried k-mer that filled two sibling
     # nodes' quotas has: node QA's first signature again, on a line of node QB's.
     p = os.path.join(mk("dup_line"), "sketch_level_1.tsv")
