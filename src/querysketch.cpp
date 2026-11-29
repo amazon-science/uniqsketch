@@ -1244,8 +1244,8 @@ int main(int argc, char* const argv[]) {
         std::cout << "Size of sketch: " << sketchHash.size() << "\n";
 
         // The sample's k-mer cardinality sizes the --solid read filter. Without
-        // --solid nothing uses it, and estimating it is a full pass over the reads
-        // (and a 512 MB counter table), about as long as the query itself.
+        // --solid nothing uses it, and estimating it is a full pass over the reads,
+        // about as long as the query itself.
         if (cfg.solid) {
             size_t totalKmers = 0;
             getCardinality(totalKmers, cfg.dbfSize, cfg.sbfSize, cfg.kmerLen, cfg.threads, sampleFiles);
