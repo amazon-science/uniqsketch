@@ -3,7 +3,7 @@
 
 usage: gen_fixture.py WORKDIR
 
-Writes WORKDIR/genomes/<name>.fa (16 genomes, 13 to 40 kb, 443 kb in all) and
+Writes WORKDIR/genomes/<name>.fa (17 genomes, 13 to 40 kb, 463 kb in all) and
 WORKDIR/list.txt. The list holds paths relative to WORKDIR, and the index is
 built from inside WORKDIR, so the path strings the build sees are the same
 wherever the repository is checked out (the leaf numbering follows them). No
@@ -36,6 +36,9 @@ expected.tsv for the samples that use it). Sizes in bases.
                                                                   selection draws Vp k-mers the global one did
                                                                   not (carrier-free) and Z2 k-mers (carrier U)
  unrelated                      U   = Up tail(WC) Z tail(Vp) Z2
+ unrelated                      T   = Tp tail(Z2)                 the second half of Z2: V's within-group
+                                                                  signatures there have two carriers (U and
+                                                                  T), those in the first half one (U)
  not indexed                    NEG = random                      negative control (reads only)
 
 Node X is the settlement case: its representative X1 has 517 node-unique
@@ -47,7 +50,7 @@ import os
 import sys
 
 MASK = (1 << 64) - 1
-NAMES = ["X1", "X1s", "X2", "X3", "SB", "SL", "Y1", "Y2", "A1", "A2", "B1", "B2", "D", "W", "V", "U"]
+NAMES = ["X1", "X1s", "X2", "X3", "SB", "SL", "Y1", "Y2", "A1", "A2", "B1", "B2", "D", "W", "V", "U", "T"]
 
 
 class Rng:
@@ -75,11 +78,14 @@ def substitute(seq, pos):
 
 def build():
     """The blocks and the genomes, as {name: sequence}."""
+    # A block's seed is its place in this list: a new block goes at the end, or every
+    # block after it would be another sequence.
     B = {}
     for name, n in [("CXa", 15000), ("CXb", 13000), ("CXc", 6000), ("P1", 600), ("P2", 600),
                     ("SBp1", 500), ("SBp2", 500), ("YC", 30000), ("Y1p", 1000),
                     ("RC", 20000), ("QA", 5000), ("QB", 2000), ("a1p", 1000), ("b1p", 1000),
-                    ("Dp", 20000), ("WC", 16000), ("Z", 600), ("Vp", 2200), ("Up", 30000), ("NEG", 20000), ("Z2", 500)]:
+                    ("Dp", 20000), ("WC", 16000), ("Z", 600), ("Vp", 2200), ("Up", 30000), ("NEG", 20000), ("Z2", 500),
+                    ("Tp", 20000)]:
         B[name] = rand_dna(n, 1000 + len(B))
     rcp = B["RC"]
     for p in range(40, len(rcp), 81):
@@ -103,6 +109,7 @@ def build():
         "W": B["WC"] + B["Z"],
         "V": B["WC"] + B["Vp"] + B["Z2"],
         "U": B["Up"] + B["WC"][-100:] + B["Z"] + B["Vp"][-100:] + B["Z2"],
+        "T": B["Tp"] + B["Z2"][-250:],
     }
     assert list(G) == NAMES
     return B, G

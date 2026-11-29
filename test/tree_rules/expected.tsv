@@ -58,6 +58,9 @@ S37_D_b1mates	idx	S37_D_b1mates_R1.fq+S37_D_b1mates_R2.fq	-	0	D:strain,B1:strain
 S38_X2_X3x3	idx	S38_X2_X3x3.fq	-	0	X2:strain	KNOWN: a hidden sibling at three times the resolved member's depth leaves no row: the family is suppressed while the member carries the signatures hit, whatever the depth
 S39_B1_a1read	idx	S39_B1_a1read.fq	-	0	B1:strain,A1:strain	KNOWN: a leaf rescued on one read counts its lineage as attested by a node whose evidence is another, resolved member's (node R is lit by B1's reads, which A1's genome cannot produce)
 S40_D_b1read_qbread	idx	S40_D_b1read_qbread.fq	-	0	D:strain,B1:strain	KNOWN: a leaf kept by the narrowing is a strain row on one read whether or not its lineage is attested (one other read keeps node B in play without attesting it); compare S18, where the leaf was pruned and one read is not enough
+S41_V	idx	S41_V.fq	-	0	V:strain	within-group mask, carrier lists of one and of two: with no carrier in the sample every signature is in use
+S42_V_T	idx	S42_V_T.fq	-	0	V:strain,T:strain	within-group mask, a list of two carriers: the signatures that list T are withheld when T is present and U is not
+S43_V_U	idx	S43_V_U.fq	-	0	V:strain,U:strain	within-group mask, a list of two carriers: the signatures that list U are withheld when U is present and T is not, whatever U's place in the list
 O_rcutoff2_S17	idx	S17_B2_b1read.fq	--rcutoff=2	0	cluster_L1_B2:family:B1|B2	--rcutoff=2: the single read no longer suppresses the family
 O_rcutoff2_S19	idx	S19_D_b1read2.fq	--rcutoff=2	0	D:strain	--rcutoff=2: two reads are not a call
 O_nogroup_S12	idx	S12_W.fq	--no-group-signatures	0	cluster_L1_W:family:V|W	--no-group-signatures: W falls back to its family

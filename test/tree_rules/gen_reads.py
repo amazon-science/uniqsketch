@@ -180,6 +180,9 @@ def samples(G, idx):
         "S38_X2_X3x3": cov("X2", 20) + cov("X3", 60),
         "S39_B1_a1read": cov("B1", 20) + window("A1", G["A1"], 25400, 1),
         "S40_D_b1read_qbread": cov("D", 20) + window("B1", b1, 22400, 1) + window("B2", G["B2"], 20500, 1),
+        "S41_V": cov("V", 20),
+        "S42_V_T": cov("V", 20) + cov("T", 20),
+        "S43_V_U": cov("V", 20) + cov("U", 20),
         "EMPTY": [],
     }
     facts = dict(w_trace_hits=w_hits, a2_read_signatures=a2_hits, sl_low_signatures=sl_hits)

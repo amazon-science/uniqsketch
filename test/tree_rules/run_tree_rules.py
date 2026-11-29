@@ -9,7 +9,7 @@ rules it applies after the read pass (carried-signature settlement, pruning and
 rejoin, leaf rescue and its single-read rule, the within-group mask, family rows
 and their suppression, the breadth floors) were exercised only by the validation
 sweeps, which take most of an hour and live outside the repository. This test
-builds a 16-genome synthetic index in which each of those rules has a structure
+builds a 17-genome synthetic index in which each of those rules has a structure
 of its own (gen_fixture.py), queries it with samples that each make one rule
 decide the result (gen_reads.py), and compares the rows with expected.tsv. It
 also runs the index variants an older uniqsketch would have written, so the
@@ -1188,7 +1188,8 @@ def index_checks(work):
     status = {n: r[5] for n, r in reach.items()}
     check("INDEX", "-", "which references have signatures of their own, within-group ones only, or none",
           status == dict(W="group", X1="family", X1s="family", X3="family", SL="family", Y2="family", A2="family",
-                         B2="family", X2="own", SB="own", Y1="own", A1="own", B1="own", D="own", V="own", U="own"), str(status))
+                         B2="family", X2="own", SB="own", Y1="own", A1="own", B1="own", D="own", V="own", U="own",
+                         T="own"), str(status))
     leaf_id = {r[1]: r[0] for r in tsv(os.path.join(out, "leaves.tsv"), 1)}
     nodes = {r[1]: r for r in tsv(os.path.join(out, "tree_index.tsv"), 1)}
     want = ["cluster_L0_B2", "cluster_L0_X3", "cluster_L1_A2", "cluster_L1_B2", "cluster_L1_W", "cluster_L1_X1",
@@ -1231,6 +1232,18 @@ def index_checks(work):
           len(wg) >= 100 and all(r[6] == leaf_id["U"] for r in wg) and reach["W"][2] == "0", "%d" % len(wg))
     check("INDEX", "-", "V: within-group signatures nobody else carries, and some U carries",
           sum(r[6] == "-" for r in vg) >= 12 and sum(r[6] == leaf_id["U"] for r in vg) >= 12, "%d" % len(vg))
+    # Carrier lists of two: the second half of block Z2 is in U and in T. Counted by
+    # name, so that neither carrier's place in a list (the leaf numbering) matters here.
+    # An index without T (--reuse of a work directory from before the 17th genome)
+    # fails the check and does not stop the run.
+    lists = [set(r[6].split(",")) - set("-") for r in vg]
+    leaf_u, leaf_t = leaf_id.get("U"), leaf_id.get("T")
+    v_u = sum(leaf_u in c for c in lists)
+    v_t = sum(leaf_t in c for c in lists)
+    v_ut = sum(c == set([leaf_u, leaf_t]) for c in lists)
+    check("INDEX", "-", "V: within-group signatures with two carriers (U and T) beside those U alone carries; "
+          "T carries none without U", v_ut >= 12 and v_t == v_ut and v_u - v_ut >= 12,
+          "%d list U, %d list T, %d list both" % (v_u, v_t, v_ut))
     for rep, node in (("W", "WV"), ("Y2", "Y")):
         a = sum(1 for r in lvl0 if r[2] == rep)
         b = sum(1 for r in lvl1 if r[2] == rep)
@@ -1240,7 +1253,7 @@ def index_checks(work):
         pos.setdefault(r[2], []).append(int(r[5]))
     nloci = {n: loci(pos.get(n, [])) for n in ("SB", "Y1")}
     check("INDEX", "-", "carriers of node X: SB has its signatures at two loci, Y1 at one", nloci == dict(SB=2, Y1=1), str(nloci))
-    return dict(xsig=xsig)
+    return dict(xsig=xsig, v_group=len(vg), v_u=v_u, v_t=v_t, w_group=len(wg))
 
 
 # ---------------------------------------------------------------- the queries
@@ -1403,6 +1416,23 @@ def rule_checks(R, facts, ix):
     r = R["S40_D_b1read_qbread"]
     rule("S40_D_b1read_qbread", "B1 stands on one read, was kept by the narrowing (no rescue), and nothing rejoined",
          r.rows.get("B1", {}).get("reads") == 1 and r.leaf().get("rescued_global") == 0 and r.rejoined() == 0, str(r.leaf()))
+    # Within-group signatures with two carriers: one carrier present withholds a
+    # signature, whichever of the two it is and wherever it stands in the list. W is
+    # in play beside V (their node is hit and W has no other signatures), and every
+    # signature of W lists U. The numbers are those of the index in hand.
+    g0, g1, g2 = R["S41_V"].group(), R["S42_V_T"].group(), R["S43_V_U"].group()
+    v0, v1, v2 = (R[c].rows.get("V", {}).get("sigs_total") for c in ("S41_V", "S42_V_T", "S43_V_U"))
+    both = ix["v_group"] + ix["w_group"]
+    rule("S41_V", "no within-group signature is withheld: V's and W's are all in use",
+         g0.get("withheld") == 0 and g0.get("used") == both, "%s; %d of V, %d of W" % (g0, ix["v_group"], ix["w_group"]))
+    rule("S42_V_T", "withheld: V's signatures that list T, and no other; V's row has that many signatures fewer than in S41",
+         g1.get("withheld") == ix["v_t"] and g1.get("used") == both - ix["v_t"] and v0 is not None and v1 == v0 - ix["v_t"],
+         "%s; sigs_total %s vs %s; %d of V list T" % (g1, v1, v0, ix["v_t"]))
+    rule("S43_V_U", "withheld: V's signatures that list U, alone or beside T, and W's; V's row has as many signatures "
+         "fewer than in S41 as list U",
+         g2.get("withheld") == ix["v_u"] + ix["w_group"] and g2.get("used") == ix["v_group"] - ix["v_u"] and
+         v0 is not None and v2 == v0 - ix["v_u"],
+         "%s; sigs_total %s vs %s; %d of V list U, %d of W" % (g2, v2, v0, ix["v_u"], ix["w_group"]))
     a, b = R["V_dup_line_S09"].rows.get("cluster_L1_B2", {}), R["S09_B2"].rows.get("cluster_L1_B2", {})
     rule("V_dup_line_S09", "sigs_total is one more than on the index as built; hits and reads are the same",
          a.get("sigs_total") == b.get("sigs_total", 0) + 1 and a.get("count") == b.get("count") and a.get("reads") == b.get("reads"),
