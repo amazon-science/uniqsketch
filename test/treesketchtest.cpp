@@ -486,6 +486,157 @@ void testBuildGroupSketch() {
     std::cerr << "PASSED: Test buildGroupSketch (" << n1 << " within-group signatures)\n";
 }
 
+// removeEarlierTreeFiles takes out of an output directory the level sketches, the
+// within-group sketch and the table of representatives, which a tree build does
+// not write every time, and nothing else: not the files every tree build writes,
+// not the earlier build's scratch, not a file whose name is not one the build
+// spells (a level with a leading zero, a copy, the carriers' temporary, a name
+// that is a level sketch's but for its beginning or its ending). They go together
+// or not at all: with a write-protected file, a link or a directory under one of
+// the names, or in a directory that cannot be listed, nothing is removed and the
+// build is told why it cannot go on.
+void testRemoveEarlierTreeFiles() {
+    std::cerr << "START: Test files left by an earlier tree build are removed... \t";
+    const std::string dir = "earlier_idx";
+    const int cleared = system(("chmod -R u+rwx " + dir + " 2>/dev/null; rm -rf " + dir).c_str());
+    assert(cleared == 0);                   // rm's status: nothing of an earlier run is in the way
+    mkdir(dir.c_str(), 0777);
+    mkdir((dir + "/level_0").c_str(), 0777);
+    mkdir((dir + "/groups").c_str(), 0777);
+    auto there = [&](const std::string& name) {
+        struct stat st;
+        return lstat((dir + "/" + name).c_str(), &st) == 0;
+    };
+    auto isLink = [&](const std::string& name) {
+        struct stat st;
+        return lstat((dir + "/" + name).c_str(), &st) == 0 && S_ISLNK(st.st_mode);
+    };
+    auto make = [&](const std::string& name) { std::ofstream(dir + "/" + name) << name << "\n"; };
+    typedef std::vector<std::string> Names;
+    const Names ours = {"sketch_level_0.tsv", "sketch_level_2.tsv", "sketch_level_10.tsv",
+                        "sketch_level_123.tsv", "sketch_group.tsv", "node_representatives.tsv"};
+    const Names others = {
+        // written by every tree build
+        "tree_index.tsv", "leaves.tsv", "build_params.tsv", "reachability.tsv", "ancestor_signatures.tsv",
+        // scratch, or not at the top of the directory
+        "A.cand", "A.carried", "level_0/A.cand", "level_0/db_uniq_count.tsv", "groups/sketch_group.tsv",
+        // not a level as the build spells it, or not one of the names
+        "sketch_level_01.tsv", "sketch_level_.tsv", "sketch_level_x.tsv", "sketch_level_-1.tsv",
+        "sketch_level_1234567890.tsv", "sketch_level_1.tsv.carriers.tmp", "sketch_level_1.tsv.bak",
+        "my_sketch_level_1.tsv", "sketch_group.tsv.old", "clusters.tsv",
+        // the shape of a level sketch's name, and not one: its beginning with another
+        // ending, its ending with another beginning, digits where the level stands
+        "sketch_level_7.bak", "sketch_level_12.txt", "my_own_level_7.tsv"};
+    // Made last first: a directory may list its files in the order they were made.
+    for (size_t i = ours.size(); i-- > 0;) make(ours[i]);
+    for (const std::string& name : others) make(name);
+    Names removed;
+    // Level sketches by level (2 before 10), then the other two.
+    assert(removeEarlierTreeFiles(dir, removed).empty() && removed == ours);
+    for (const std::string& name : ours) assert(!there(name));
+    for (const std::string& name : others) assert(there(name));
+    // Nothing of an earlier build: nothing removed, and what a call before it removed is not handed back again.
+    assert(removeEarlierTreeFiles(dir, removed).empty() && removed.empty());
+
+    // What is in the way, and nothing removed beside it. A link under one of the names,
+    // to a file or to nothing: someone keeps that sketch elsewhere, and the build neither
+    // takes the link away, which would leave the earlier build's bytes there, nor writes
+    // through it. Both are named, in the order of the removal, and stay links.
+    const std::string after = ", which a tree build removes before it writes its own";
+    make("sketch_level_3.tsv");
+    make("node_representatives.tsv");
+    assert(symlink("tree_index.tsv", (dir + "/sketch_level_4.tsv").c_str()) == 0);
+    assert(symlink("no_such_file", (dir + "/sketch_group.tsv").c_str()) == 0);
+    assert(removeEarlierTreeFiles(dir, removed) == "cannot remove sketch_level_4.tsv (a symbolic link), sketch_group.tsv (a symbolic link)" +
+                                                    after + "; nothing was removed");
+    assert(removed.empty() && isLink("sketch_level_4.tsv") && isLink("sketch_group.tsv"));
+    assert(there("sketch_level_3.tsv") && there("node_representatives.tsv") && there("tree_index.tsv"));
+    unlink((dir + "/sketch_level_4.tsv").c_str());
+    unlink((dir + "/sketch_group.tsv").c_str());
+    // A directory under one of the names, also an empty one, which remove() would take:
+    // it is not a file of a build.
+    mkdir((dir + "/sketch_group.tsv").c_str(), 0777);
+    assert(removeEarlierTreeFiles(dir, removed) == "cannot remove sketch_group.tsv (not a file)" + after + "; nothing was removed");
+    assert(removed.empty() && there("sketch_level_3.tsv") && there("sketch_group.tsv") && there("node_representatives.tsv"));
+    // A write-protected file, which the directory's owner can remove all the same. Both are named, in
+    // the order of the removal. (Not for a user whom the file's mode does not stop.)
+    make("sketch_level_1.tsv");
+    chmod((dir + "/sketch_level_1.tsv").c_str(), 0444);
+    if (access((dir + "/sketch_level_1.tsv").c_str(), W_OK) != 0) {
+        assert(removeEarlierTreeFiles(dir, removed) == "cannot remove sketch_level_1.tsv (write-protected), sketch_group.tsv (not a file)" +
+                                                        after + "; nothing was removed");
+        assert(removed.empty() && there("sketch_level_1.tsv") && there("sketch_level_3.tsv") && there("node_representatives.tsv"));
+        rmdir((dir + "/sketch_group.tsv").c_str());
+        assert(removeEarlierTreeFiles(dir, removed) == "cannot remove sketch_level_1.tsv (write-protected)" + after +
+                                                        "; nothing was removed");
+        assert(removed.empty() && there("sketch_level_1.tsv") && there("sketch_level_3.tsv") && there("node_representatives.tsv"));
+    }
+    rmdir((dir + "/sketch_group.tsv").c_str());
+    chmod((dir + "/sketch_level_1.tsv").c_str(), 0644);
+
+    // A directory that cannot be listed, or is not there: the level sketches in it cannot be found.
+    // The directory has its mode back before anything is asserted, here and below, so that a
+    // failure leaves nothing behind that cannot be deleted.
+    const std::string unlisted = "cannot be listed, so what an earlier tree build left in it cannot be removed";
+    assert(removeEarlierTreeFiles(dir + "/no_such_dir", removed) == unlisted && removed.empty());
+    chmod(dir.c_str(), 0300);
+    if (access(dir.c_str(), R_OK) != 0) {
+        const std::string said = removeEarlierTreeFiles(dir, removed);
+        chmod(dir.c_str(), 0755);
+        assert(said == unlisted && removed.empty());
+        assert(there("sketch_level_1.tsv") && there("sketch_level_3.tsv") && there("node_representatives.tsv"));
+    }
+    // A removal that fails (nothing can be taken out of a directory that is read-only) is said, with its file.
+    chmod(dir.c_str(), 0555);
+    if (access(dir.c_str(), W_OK) != 0) {
+        const std::string said = removeEarlierTreeFiles(dir, removed);
+        chmod(dir.c_str(), 0755);
+        assert(said == "cannot remove sketch_level_1.tsv" + after && removed.empty());
+        assert(there("sketch_level_1.tsv") && there("sketch_level_3.tsv") && there("node_representatives.tsv"));
+    }
+    chmod(dir.c_str(), 0755);
+    assert(removeEarlierTreeFiles(dir, removed).empty());
+    assert(removed == Names({"sketch_level_1.tsv", "sketch_level_3.tsv", "node_representatives.tsv"}));
+    for (const std::string& name : others) assert(there(name));
+    const int cleaned = system(("rm -rf " + dir).c_str());
+    assert(cleaned == 0);
+    std::cerr << "PASSED: Test files left by an earlier tree build are removed\n";
+}
+
+// buildHierarchicalTree calls its caller back once, when the tree is made and no
+// file is written yet: there uniqsketch removes what an earlier build left in the
+// output directory, so that a build which stops while it sketches and clusters the
+// references leaves the earlier index whole. Without a callback the tree is the
+// same and so is the file.
+void testTreeWrittenAfterCallback() {
+    std::cerr << "START: Test the tree is written after the caller's last step... \t";
+    const std::string ab = randDNA(1000, 4711);
+    writeFasta("cb_A.fa", ab);
+    writeFasta("cb_B.fa", ab);
+    writeFasta("cb_C.fa", randDNA(1000, 4712));
+    const std::vector<std::string> refs = {"cb_A.fa", "cb_B.fa", "cb_C.fa"};
+    const std::vector<unsigned> thresholds = {100};
+    const std::string treeFile = "cb_tree.tsv", plainFile = "cb_tree_plain.tsv";
+    auto slurp = [](const std::string& path) {
+        std::ifstream in(path);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    // The file of an earlier build under the tree's name: it is the earlier one when the callback runs.
+    { std::ofstream(treeFile) << "earlier\n"; }
+    int calls = 0;
+    std::string seen;
+    const std::vector<TreeNode> tree = buildHierarchicalTree(refs, thresholds, 21, 1, 16, 100000, treeFile, MINHASH_SKETCH_SIZE,
+                                                             [&] { ++calls; seen = slurp(treeFile); });
+    assert(calls == 1 && seen == "earlier\n");
+    const std::vector<TreeNode> plain = buildHierarchicalTree(refs, thresholds, 21, 1, 16, 100000, plainFile);
+    assert(tree.size() == 4 && plain.size() == tree.size());
+    const std::string written = slurp(treeFile);
+    assert(written.compare(0, 8, "node_id\t") == 0 && written == slurp(plainFile));
+    for (const std::string& f : {std::string("cb_A.fa"), std::string("cb_B.fa"), std::string("cb_C.fa"), treeFile, plainFile})
+        std::remove(f.c_str());
+    std::cerr << "PASSED: Test the tree is written after the caller's last step\n";
+}
+
 // buildHierarchicalTree must group near-identical references and keep distinct ones apart.
 void testBuildHierarchicalTree() {
     std::cerr << "START: Test buildHierarchicalTree... \t";
@@ -2332,6 +2483,8 @@ int main() {
     testGroupSignatures();
     testSignatureIndex();
     testBuildGroupSketch();
+    testRemoveEarlierTreeFiles();
+    testTreeWrittenAfterCallback();
     testNodeCarriers();
     testChoiceTableGrows();
     testGenomeSampleFitted();

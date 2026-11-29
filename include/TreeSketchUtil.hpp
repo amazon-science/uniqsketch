@@ -5,6 +5,7 @@
 #include <climits>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <numeric>
@@ -61,6 +62,11 @@ inline void writeTreeIndex(const std::vector<TreeNode>& tree, const std::string&
  * @param dbfSize  Approximate genome size for BF sizing.
  * @param treeFile  Output TSV path for the tree structure.
  * @param sketchSize  Hashes in a reference's sketch (--minhash-size; see MINHASH_SKETCH_SIZE).
+ * @param beforeWrite  Called once, when the tree is made and before treeFile is
+ *                     written, the first file a tree build writes. uniqsketch removes
+ *                     there what an earlier build left in the output directory
+ *                     (removeEarlierTreeFiles), so that a build which stops while it
+ *                     sketches and clusters the references has touched nothing.
  * @return Vector of TreeNode describing the full hierarchy.
  */
 inline std::vector<TreeNode> buildHierarchicalTree(
@@ -68,7 +74,8 @@ inline std::vector<TreeNode> buildHierarchicalTree(
         const std::vector<unsigned>& thresholds,
         unsigned kmerLen, unsigned nhash, unsigned bits, size_t dbfSize,
         const std::string& treeFile,
-        unsigned sketchSize = MINHASH_SKETCH_SIZE) {
+        unsigned sketchSize = MINHASH_SKETCH_SIZE,
+        const std::function<void()>& beforeWrite = nullptr) {
 
     size_t n = refFiles.size();
     (void) nhash; (void) bits; (void) dbfSize;  // sizing is internal to the MinHash sketch
@@ -314,6 +321,7 @@ inline std::vector<TreeNode> buildHierarchicalTree(
         active = std::move(next);
     }
 
+    if (beforeWrite) beforeWrite();
     writeTreeIndex(tree, treeFile);
 
     // Report tree stats

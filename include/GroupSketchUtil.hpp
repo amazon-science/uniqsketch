@@ -1,7 +1,9 @@
 #ifndef GROUPSKETCHUTIL_HPP_
 #define GROUPSKETCHUTIL_HPP_
 
+#include <dirent.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
@@ -766,6 +768,107 @@ inline void reportReachability(const UniqSketchConfig& cfg, const std::vector<Tr
     std::cerr << " (" << reachabilityPath(cfg.outdir) << ")\n";
     std::cerr << "Reachability scan time (s): " << std::setprecision(1) << std::fixed
               << std::chrono::duration<double>(Clock::now() - t0).count() << "\n";
+}
+
+/** Per node, the member its signatures come from and why: <outdir>/node_representatives.tsv. */
+inline std::string nodeRepresentativesPath(const std::string& outdir) {
+    return outdir + "/node_representatives.tsv";
+}
+
+/**
+ * Remove from `outdir` what an earlier tree build may have left there under the
+ * names a tree build does not write every time: sketch_level_<L>.tsv for every L
+ * (a level gets a sketch when the tree has clusters there that the next level
+ * does not repeat), sketch_group.tsv (written when within-group signatures are
+ * built and the tree has a group) and node_representatives.tsv (when a
+ * representative is chosen). A build with other thresholds, other references,
+ * another tree file or --no-group-signatures left those of the earlier build
+ * among its own, and they are read as part of the index: the query loads
+ * sketch_group.tsv and, for every level of the tree, the level sketch it finds,
+ * and the build's reachability pass counts both. Before this, on the 16 genomes
+ * of test/tree_rules, nine rebuilds into the directory of the three-level index,
+ * the 40 samples queried on each and on the same build into an empty directory:
+ * 15 of 360 queries gave another table (the within-group signatures of the
+ * earlier build, in 12 of them under another leaf numbering) and 40 were refused
+ * (a level sketch of the earlier build taken for --ref); every rebuild ended
+ * with exit status 0, five with another reachability.tsv.
+ *
+ * Nothing else is removed. The other files a tree build writes at the top of the
+ * directory it writes every time. The candidate files of the earlier build
+ * (<name>.cand and <name>.carried there, under level_<L>/ and under groups/), the
+ * stat files beside them and the sketch_level_<L>.tsv.carriers.tmp of a build
+ * that stopped while it copied a level sketch are scratch that no query opens.
+ *
+ * The files go together or not at all: an index that has lost some of them is
+ * still read by the query, as another index (the index of test/tree_rules
+ * without the three kinds of file: 39 of 39 samples end with exit status 0, 19
+ * with another table). So what is under the names is looked at first, and
+ * nothing is removed when one of them is not a file this build may take away:
+ * - a regular file that is write-protected. Removing a file asks leave of the
+ *   directory, not of the file, but no build could write over such a file: one
+ *   that came to a level sketch it could not write stopped there, with the index
+ *   as it was;
+ * - a symbolic link: someone keeps that sketch elsewhere. Removed as a link, the
+ *   file it points at would keep the earlier build's bytes while the directory
+ *   gets this build's file. Written through, as it was before there was a
+ *   removal, that file got this build's bytes, and of a level sketch with
+ *   carriers only its first form, six columns: the copy with the carriers column
+ *   took the link's place. The build does neither;
+ * - anything else that is not a regular file, a directory for one. No build
+ *   left it.
+ * The same when the directory cannot be listed: the level sketches in it cannot
+ * be found.
+ *
+ * @param removed  Receives the names removed: the level sketches by level, then
+ *                 the other two.
+ * @return Empty, or why the build cannot go on, worded to follow the directory's
+ *         name: nothing was removed, or `removed` holds what was before a removal
+ *         failed.
+ */
+inline std::string removeEarlierTreeFiles(const std::string& outdir, std::vector<std::string>& removed) {
+    removed.clear();
+    const std::string prefix = "sketch_level_", suffix = ".tsv";
+    std::vector<std::pair<unsigned long, std::string>> levels;      // (L, sketch_level_<L>.tsv) found in the directory
+    DIR* dir = opendir(outdir.c_str());
+    if (!dir) return "cannot be listed, so what an earlier tree build left in it cannot be removed";
+    while (const struct dirent* entry = readdir(dir)) {
+        const std::string name = entry->d_name;
+        if (name.size() <= prefix.size() + suffix.size() || name.compare(0, prefix.size(), prefix) != 0 ||
+            name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) continue;
+        // A level as the build spells it: decimal digits, no leading zero.
+        const std::string level = name.substr(prefix.size(), name.size() - prefix.size() - suffix.size());
+        if (level.size() > 9 || level.find_first_not_of("0123456789") != std::string::npos ||
+            (level.size() > 1 && level[0] == '0')) continue;
+        levels.emplace_back(std::stoul(level), name);
+    }
+    closedir(dir);
+    std::sort(levels.begin(), levels.end());
+    std::vector<std::string> paths;
+    for (const auto& level : levels) paths.push_back(outdir + "/" + level.second);
+    paths.push_back(groupSketchPath(outdir));
+    paths.push_back(nodeRepresentativesPath(outdir));
+    auto nameOf = [&](const std::string& path) { return path.substr(outdir.size() + 1); };
+
+    std::vector<std::string> there;
+    std::string inTheWay;
+    for (const std::string& path : paths) {
+        struct stat st;
+        if (lstat(path.c_str(), &st) != 0) continue;                        // not there
+        there.push_back(path);
+        // lstat, so that a link is seen as one; access would ask the file it points at.
+        const char* why = S_ISLNK(st.st_mode) ? "a symbolic link" : !S_ISREG(st.st_mode) ? "not a file" :
+                          access(path.c_str(), W_OK) != 0 ? "write-protected" : nullptr;
+        if (why) inTheWay += (inTheWay.empty() ? "" : ", ") + nameOf(path) + " (" + why + ")";
+    }
+    if (!inTheWay.empty())
+        return "cannot remove " + inTheWay + ", which a tree build removes before it writes its own; "
+               "nothing was removed";
+    for (const std::string& path : there) {
+        if (std::remove(path.c_str()) != 0)
+            return "cannot remove " + nameOf(path) + ", which a tree build removes before it writes its own";
+        removed.push_back(nameOf(path));
+    }
+    return std::string();
 }
 
 #endif // GROUPSKETCHUTIL_HPP_

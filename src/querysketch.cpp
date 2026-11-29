@@ -196,16 +196,23 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
     }
 
     // Level sketches coarsest-first, then the leaf/full-resolution sketch (cfg.ref).
-    std::vector<std::pair<unsigned, std::string>> levelSketches;
-    for (unsigned lvl = 0; lvl < 100; lvl++) {
-        std::string p = treeDir + "/sketch_level_" + std::to_string(lvl) + ".tsv";
-        if (fileExists(p)) levelSketches.emplace_back(lvl, p);
-    }
+    // Only the sketches of levels the tree has, those above its leaves, are the
+    // index's. Every sketch_level_<L>.tsv in the directory was loaded, also one
+    // numbered at the leaf level or beyond, which a build with more thresholds
+    // had left there (uniqsketch removes them now, removeEarlierTreeFiles; a
+    // directory written before it did may hold one). Sorted after --ref it was
+    // taken for the leaf sketch, and the query was refused: 40 of 40 on the 16
+    // genomes of test/tree_rules rebuilt with two thresholds into the directory
+    // of the three-level index, with the leaf sketch named a_leaf.tsv.
     unsigned leafLevel = 0;
     for (const TreeNode& node : tree)
         if (node.isLeaf) leafLevel = std::max(leafLevel, node.level);
+    std::vector<std::pair<unsigned, std::string>> levelSketches;
+    for (unsigned lvl = 0; lvl < std::min(leafLevel, 100u); lvl++) {
+        std::string p = treeDir + "/sketch_level_" + std::to_string(lvl) + ".tsv";
+        if (fileExists(p)) levelSketches.emplace_back(lvl, p);
+    }
     levelSketches.emplace_back(leafLevel, cfg.ref);
-    std::sort(levelSketches.begin(), levelSketches.end());
 
     // Every level's sketch, coarsest first, into one index. Targets are (level,
     // reference) pairs; slots point at the per-signature counters in each level's
