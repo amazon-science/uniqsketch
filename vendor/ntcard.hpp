@@ -132,19 +132,20 @@ void compEst(const uint16_t* t_Counter, double& F0Mean, std::vector<double>& fMe
 }
 
 /**
- * Estimate k-mer cardinality from input sequence files.
+ * The cardinality estimate counted into ntCard's table, as getCardinality made it
+ * before it took its numbers from the samples (below): every sampled k-mer
+ * increments one of 2 x 2^27 16-bit counters, and compEst reads F0 and f1 off the
+ * table. The table is 512 MB, allocated, zeroed and walked on every call whatever
+ * the input holds: 0.36-0.37 s of serial work and about 527 MB resident. No tool
+ * calls this function. It is the reference the unit test holds getCardinality to
+ * (testCardinalitySamples in treesketchtest), which would otherwise compare the
+ * estimate from the samples with itself.
  *
- * @param kmerNum  Total number of k-mers processed (output).
- * @param dbsize  Estimated number of distinct k-mers (output).
- * @param sbsize  Estimated number of solid k-mers (output).
- * @param kmer_len  K-mer length.
- * @param num_thread  Number of threads.
- * @param inFiles  Input sequence file paths.
- * @return Always returns false.
+ * Parameters and return value as getCardinality.
  */
-bool getCardinality(size_t& kmerNum, size_t& dbsize, size_t& sbsize,
-                    unsigned kmer_len, unsigned num_thread,
-                    const std::vector<std::string>& inFiles) {
+inline bool getCardinalityDense(size_t& kmerNum, size_t& dbsize, size_t& sbsize,
+                                unsigned kmer_len, unsigned num_thread,
+                                const std::vector<std::string>& inFiles) {
     std::vector<unsigned> kList = {kmer_len};
     std::vector<size_t> totalKmers(kList.size(), 0);
     opt::rBuck = static_cast<size_t>(1) << opt::rBits;
@@ -194,7 +195,7 @@ bool getCardinality(size_t& kmerNum, size_t& dbsize, size_t& sbsize,
  * additive over files, so the sample of a set of files is the concatenation of
  * their samples, and the estimate getCardinality would compute for the set
  * (estimateCardinality) comes from the merged slots alone. About one k-mer in a
- * thousand is sampled (two of 2^sBits top-bit patterns), 10 k slots for a 5 Mb
+ * thousand is sampled (two of 2^sBits top-bit patterns), 5 k slots for a 5 Mb
  * genome.
  */
 struct CardinalitySample {
@@ -235,10 +236,10 @@ inline CardinalitySample ntSample(const std::string& file, unsigned kmerLen) {
  * getCardinality's estimate for the union of the files behind `parts`, from their
  * samples: the same F0 and f1 as compEst reads off the counter table (a slot's
  * count taken as the uint16 the table would hold), so the same filter sizes.
- * Linear in the samples rather than in the 2^28-entry table, which getCardinality
- * allocates, zeroes and walks on every call: the within-group build on 5 493
- * genomes made 1 125 such calls, 419 s, now one pass over the genomes and a merge
- * per group.
+ * Linear in the samples rather than in the 2^28-entry table, which
+ * getCardinalityDense allocates, zeroes and walks on every call: the within-group
+ * build on 5 493 genomes made 1 125 such calls, 419 s, now one pass over the
+ * genomes and a merge per group.
  */
 inline void estimateCardinality(const std::vector<const CardinalitySample*>& parts,
                                 size_t& kmerNum, size_t& dbsize, size_t& sbsize) {
@@ -281,5 +282,66 @@ inline void estimateCardinality(const std::vector<const CardinalitySample*>& par
     f1 = std::abs(static_cast<ssize_t>(f1 * F0Mean));
     dbsize = static_cast<size_t>(F0Mean);
     sbsize = dbsize - static_cast<size_t>(f1);
+}
+
+/**
+ * Estimate k-mer cardinality from input sequence files.
+ *
+ * The files are sampled in parallel (ntSample) and the estimate is computed from
+ * the merged samples (estimateCardinality): the three numbers the counter table
+ * gives (getCardinalityDense), the wrap of its 16-bit counters included, so the
+ * same filter sizes and the same index. The table cost 0.36-0.37 s and about
+ * 527 MB on every call, in every build and every --solid query, whatever they
+ * read: the 8-phage tree build took 1.20-1.25 s and 532 MB at one thread and takes
+ * 0.36-0.37 s and 33 MB.
+ *
+ * The samples grow with the input, where the table did not: 4 bytes for each
+ * sampled k-mer, about one k-mer in a thousand, held a second time while they are
+ * merged. On 5 493 E. coli genomes at 32 threads the call raises the resident set
+ * by 971-973 MB, where the call with the table raised it by 1 013-1 022 MB, and
+ * takes 7.0 s for 9.0-9.2 s; it holds 34 kB more for every genome there, so from
+ * about 7 000 such genomes on it holds more than the table did.
+ *
+ * @param kmerNum  Total number of k-mers processed (output).
+ * @param dbsize  Estimated number of distinct k-mers (output).
+ * @param sbsize  Estimated number of solid k-mers (output).
+ * @param kmer_len  K-mer length.
+ * @param num_thread  Number of threads.
+ * @param inFiles  Input sequence file paths.
+ * @return Always returns false.
+ */
+bool getCardinality(size_t& kmerNum, size_t& dbsize, size_t& sbsize,
+                    unsigned kmer_len, unsigned num_thread,
+                    const std::vector<std::string>& inFiles) {
+    // ntCard's two derived globals, as this function has always left them. Nothing
+    // below reads them (ntSample has them as locals, estimateCardinality sets the
+    // one it reads); ntComp and compEst do.
+    opt::rBuck = static_cast<size_t>(1) << opt::rBits;
+    opt::sMask = (static_cast<size_t>(1) << (opt::sBits - 1)) - 1;
+
+    // The thread count of the loop below. It stays set after the call, as it always
+    // has: the tools set the same count in main(), and the in-process builds of
+    // treesketchtest and e2etest run on the count those suites gave here. Without
+    // OpenMP (headerstest is compiled so) there is no count to set, and the cast
+    // keeps the compiler from reporting a parameter without a use.
+#ifdef _OPENMP
+    omp_set_num_threads(num_thread);
+#else
+    (void)num_thread;
+#endif
+
+    std::vector<CardinalitySample> samples(inFiles.size());
+    #pragma omp parallel for schedule(dynamic)
+    for (unsigned file_i = 0; file_i < inFiles.size(); ++file_i) {
+        samples[file_i] = ntSample(inFiles[file_i], kmer_len);
+    }
+
+    std::vector<const CardinalitySample*> parts;
+    parts.reserve(samples.size());
+    for (const CardinalitySample& sample : samples) {
+        parts.push_back(&sample);
+    }
+    estimateCardinality(parts, kmerNum, dbsize, sbsize);
+    return false;
 }
 #endif // NTCARD_HPP_

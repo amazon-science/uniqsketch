@@ -294,8 +294,8 @@ inline size_t buildGroupSketch(const UniqSketchConfig& cfg, const std::vector<Tr
     // a genome set is the union of its samples of the genomes (ntSample,
     // estimateCardinality), so every genome is sampled once, in parallel, and each
     // group's estimate is a merge; the estimates, and so the filters and the
-    // index, are the ones getCardinality gave group by group (419 s on 5 493
-    // genomes, a 512 MB counter table allocated, zeroed and walked per call).
+    // index, are the ones getCardinality gave group by group when it counted into
+    // a table (419 s on 5 493 genomes, 512 MB allocated, zeroed and walked per call).
     Clock::time_point t = Clock::now();
     std::vector<CardinalitySample> card(refFiles.size());
     {

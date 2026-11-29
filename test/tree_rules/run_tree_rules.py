@@ -60,6 +60,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -327,6 +328,76 @@ def minhash_size_checks(work, rcs):
         left = sorted(set(os.listdir(out)) - set(["build.log"]))
         check("INDEX", "-", "--minhash-size=0 is refused: exit status 1, nothing written", rcs.get(SIZE_REFUSED, 1) == 1 and not left,
               "exit %d; written: %s" % (rcs.get(SIZE_REFUSED, 1), ", ".join(left) or "nothing"))
+
+
+TINY = 300                          # bases of each of the three genomes of tiny_build: 220 k-mers of 81
+TINY_TREE = "tiny_tree"             # their tree build (cardinality_memory_check), under variants/
+TINY_FLAT = "tiny_flat"             # their flat build
+COUNTER_TABLE_KB = 2 * (1 << 27) * 2 // 1024    # ntCard's table of 2 x 2^27 16-bit counters: 512 MB
+
+
+def tiny_build(bindir, work, threads, name, options):
+    """One build of three genomes of TINY bases under variants/<name>: its exit status and largest resident set (kB).
+
+    T1 and T2 are unrelated and T1s is T1 with one substitution, so a tree over them
+    has one node, at its finest level. The three hold 660 k-mers of 81, fewer than one
+    k-mer of ntCard's sample stands for, and none of them is in the sample. The build
+    is small enough to be made at every run, --reuse or not, and takes run()'s time
+    limit. The resident set is the ru_maxrss the system reports when the process is
+    waited for, kilobytes on Linux and bytes on macOS. It counts from the fork, so it
+    includes what the child takes over from this driver and is not the build's own
+    peak.
+    """
+    os.makedirs(os.path.join(work, "tiny"), exist_ok=True)
+    t1 = gen_fixture.rand_dna(TINY, 9001)
+    for genome, seq in (("T1", t1), ("T1s", gen_fixture.substitute(t1, TINY // 2)), ("T2", gen_fixture.rand_dna(TINY, 9002))):
+        with open(os.path.join(work, "tiny", genome + ".fa"), "w") as fh:
+            fh.write(">%s synthetic\n%s\n" % (genome, seq))
+    with open(os.path.join(work, "list_tiny.txt"), "w") as fh:
+        fh.write("tiny/T1.fa\ntiny/T1s.fa\ntiny/T2.fa\n")
+    out = os.path.join("variants", name)
+    shutil.rmtree(os.path.join(work, out), ignore_errors=True)
+    os.makedirs(os.path.join(work, out))
+    cmd = [os.path.join(bindir, "uniqsketch")] + options + ["-t", str(threads), "-o", out + "/sketch_uniq.tsv",
+           "-f", out + "/outdir", "-r", out + "/db.tsv", "@list_tiny.txt"]
+    with open(os.path.join(work, out, "build.log"), "w") as fh:
+        proc = subprocess.Popen(cmd, cwd=work, stdout=fh, stderr=subprocess.STDOUT)
+        limit = threading.Timer(300, proc.kill)
+        limit.start()
+        try:
+            _, status, usage = os.wait4(proc.pid, 0)
+        finally:
+            limit.cancel()
+    proc.returncode = os.WEXITSTATUS(status) if os.WIFEXITED(status) else -os.WTERMSIG(status)
+    return proc.returncode, usage.ru_maxrss // (1024 if sys.platform == "darwin" else 1)
+
+
+def cardinality_memory_check(bindir, work, threads):
+    """INDEX: a build holds no counter table for the cardinality of its references.
+
+    getCardinality counted ntCard's sample of its input into 2 x 2^27 16-bit counters:
+    512 MB allocated, zeroed and walked at every call, whatever the input held. It now
+    estimates from the samples of its files, 4 bytes for a sampled k-mer, and gives
+    the same three numbers, which is what the unit test holds it to. So nothing
+    in an index, in a table or in a suite shows which of the two a build did, and a
+    return of the table would pass every other check. Two builds of three genomes of
+    300 bases, a tree with a node level, which estimates before its node levels, and
+    a flat build, which estimates before its leaf level, have to end with status 0
+    and stay below half the table's size. With the table each of them holds all of
+    it: at 1 to 8 threads, 529 to 530 MB built with g++ 7.3.1 -O3 and 605 to 627 MB
+    built with the sanitizers of the CI. Without it this driver reads 11 to 13 MB
+    for them, which is what the forked process takes over from the driver before it
+    becomes uniqsketch (the builds' own peak is 5 to 6 MB), and 23 to 54 MB with the
+    sanitizers.
+    """
+    flat = [o for o in BUILD if not o.startswith(("--tree", "--node-carriers"))]
+    built = [(TINY_TREE, tiny_build(bindir, work, threads, TINY_TREE, BUILD)),
+             (TINY_FLAT, tiny_build(bindir, work, threads, TINY_FLAT, flat))]
+    bound = COUNTER_TABLE_KB // 2
+    check("INDEX", "-", "a tree build and a flat build of three genomes of %d bases hold no counter table for the "
+          "cardinality estimate: exit status 0 and a largest resident set under %d kB, half the table's size" % (TINY, bound),
+          all(rc == 0 and kb < bound for _, (rc, kb) in built),
+          "; ".join("%s: exit %d, %d kB" % (name, rc, kb) for name, (rc, kb) in built))
 
 
 def index_digest(work, path):
@@ -625,6 +696,7 @@ def main():
     tree_file_check(work, rebuilt)
     tree_file_refusal(bindir, work)
     minhash_size_checks(work, sized)
+    cardinality_memory_check(bindir, work, args.build_threads)
     if args.index_digest:
         index_digest(work, os.path.abspath(args.index_digest))
     ix = index_checks(work)

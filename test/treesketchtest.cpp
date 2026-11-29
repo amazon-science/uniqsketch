@@ -1150,10 +1150,20 @@ void testSharedSketchHashes() {
     std::cerr << "PASSED: Test shared sketch hash counts\n";
 }
 
-// ntCard's estimate from per-genome samples (ntSample, estimateCardinality) is
-// getCardinality's for the same files, on singles and on unions. ntSample itself
-// neither needs nor sets ntCard's two derived globals: it runs on every thread of
-// the within-group sampling loop, where assigning them was a data race.
+// ntCard's estimate from samples is the counter table's. getCardinality samples
+// every file (ntSample) and estimates from the merged samples
+// (estimateCardinality); getCardinalityDense counts into the table, as
+// getCardinality did, and is the reference here. The three numbers are the same
+// for one genome, for unions, for a genome of 30 bases and for an empty file, on
+// one thread and on several and whatever the order of the files. They are the
+// same on a table of 2 x 256 counters, where k-mers share slots as they do in the
+// table of 2 x 2^27 once thousands of genomes are counted: for every subset of
+// the genomes, at k = 81, and where a counter wraps (a k-mer sampled 65 536 times
+// is a counter at zero in the table, and has to be one in the samples; a k-mer
+// sampled 32 768 times is a counter that is not at zero, in either). A call
+// leaves ntCard's two derived globals and OpenMP's thread count as the table's
+// function left them. ntSample itself neither needs nor sets the two globals: it
+// runs on every thread of the sampling loops, where assigning them was a data race.
 void testCardinalitySamples() {
     std::cerr << "START: Test cardinality samples... \t";
     writeFasta("card_A.fa", randDNA(60000, 1357));
@@ -1161,25 +1171,109 @@ void testCardinalitySamples() {
     std::string shared = randDNA(30000, 8642);
     writeFasta("card_C.fa", shared + randDNA(10000, 777));
     writeFasta("card_D.fa", shared + randDNA(15000, 888));
-    std::vector<std::string> files = {"card_A.fa", "card_B.fa", "card_C.fa", "card_D.fa"};
+    writeFasta("card_tiny.fa", randDNA(30, 999));
+    { std::ofstream o("card_empty.fa"); }
+    std::vector<std::string> files = {"card_A.fa", "card_B.fa", "card_C.fa", "card_D.fa", "card_tiny.fa", "card_empty.fa"};
     std::vector<CardinalitySample> samples;
     opt::rBuck = 0; opt::sMask = 0;   // cleared here, still clear after the sampling
     for (const std::string& f : files) samples.push_back(ntSample(f, 21));
     assert(opt::rBuck == 0 && opt::sMask == 0);
-    // The slots are counter indices of getCardinality's table: both sample indices
-    // occur in every file's sample and nothing lies beyond the table.
+    // The slots are counter indices of the table: both sample indices occur in
+    // every genome's sample and nothing lies beyond the table.
     const size_t rBuck = static_cast<size_t>(1) << opt::rBits;
-    for (const CardinalitySample& s : samples)
+    for (unsigned i = 0; i < 4; i++) {
+        const CardinalitySample& s = samples[i];
         assert(!s.slots.empty() && s.slots.front() / rBuck == 0 && s.slots.back() / rBuck == opt::nSamp - 1);
+    }
+    // The three numbers (k-mers, distinct, solid) by the table and from the samples.
+    auto byTable = [](const std::vector<std::string>& in, unsigned k) {
+        std::vector<size_t> r(3, 1);
+        getCardinalityDense(r[0], r[1], r[2], k, 2, in);
+        return r;
+    };
+    auto bySamples = [](const std::vector<std::string>& in, unsigned k, unsigned threads) {
+        std::vector<size_t> r(3, 1);
+        getCardinality(r[0], r[1], r[2], k, threads, in);
+        return r;
+    };
+    // The table as the tools have it, 2 x 2^27 counters. Five lists and no more:
+    // the reference allocates, zeroes and walks its 512 MB for each.
     auto check = [&](const std::vector<unsigned>& which) {
         std::vector<std::string> sub; std::vector<const CardinalitySample*> parts;
         for (unsigned w : which) { sub.push_back(files[w]); parts.push_back(&samples[w]); }
-        size_t k1 = 0, d1 = 0, s1 = 0, k2 = 0, d2 = 0, s2 = 0;
-        getCardinality(k1, d1, s1, 21, 2, sub);
-        estimateCardinality(parts, k2, d2, s2);
-        assert(k1 == k2 && d1 == d2 && s1 == s2 && k1 > 0);
+        const std::vector<size_t> want = byTable(sub, 21);
+        std::vector<size_t> merged(3, 1);
+        estimateCardinality(parts, merged[0], merged[1], merged[2]);
+        assert(merged == want);
+        const std::vector<std::string> reversed(sub.rbegin(), sub.rend());
+        assert(bySamples(sub, 21, 1) == want && bySamples(reversed, 21, 4) == want && bySamples(sub, 21, 2) == want);
+        return want;
     };
-    check({0}); check({2}); check({0, 1}); check({2, 3}); check({0, 1, 2, 3});
+    for (const std::vector<unsigned>& genomes : {std::vector<unsigned>{0}, std::vector<unsigned>{2, 3},
+                                                 std::vector<unsigned>{0, 1, 2, 3}}) {
+        const std::vector<size_t> got = check(genomes);
+        assert(got[0] > 0 && got[1] > 0);
+    }
+    assert(check({4})[0] == 10);                             // 30 bases: ten k-mers of 21
+    assert(check({5}) == std::vector<size_t>(3, 0));         // no k-mer, nothing to estimate
+    // What a call leaves behind: the two globals set, and the thread count it was
+    // given, on which the in-process builds of this suite then run.
+    opt::rBuck = 0; opt::sMask = 0;
+    bySamples({files[0]}, 21, 3);
+    assert(opt::rBuck == rBuck && opt::sMask == (1u << (opt::sBits - 1)) - 1);
+#ifdef _OPENMP
+    assert(omp_get_max_threads() == 3);
+#endif
+
+    // A table of 2 x 256 counters: opt::rBits is its size, read by both forms at
+    // every call. Two unrelated genomes then hold k-mers that share a slot.
+    const unsigned rBits = opt::rBits;
+    opt::rBits = 8;
+    {
+        std::vector<uint32_t> slots = ntSample(files[0], 21).slots;
+        const CardinalitySample b = ntSample(files[1], 21);
+        slots.insert(slots.end(), b.slots.begin(), b.slots.end());
+        std::sort(slots.begin(), slots.end());
+        assert(slots.back() < 2 * 256 && std::adjacent_find(slots.begin(), slots.end()) != slots.end());
+    }
+    for (unsigned subset = 1; subset < 16; subset++) {
+        std::vector<std::string> sub;
+        for (unsigned i = 0; i < 4; i++) if ((subset >> i) & 1) sub.push_back(files[i]);
+        const std::vector<size_t> want = byTable(sub, 21);
+        assert(want[1] > 0 && bySamples(sub, 21, 2) == want);
+    }
+    assert(bySamples(files, 21, 3) == byTable(files, 21));   // the two small files among the genomes
+    assert(bySamples(files, 81, 2) == byTable(files, 81));
+    // A counter that wraps. A stretch of 21 + 16 n - 1 bases of a 16-base unit
+    // repeated holds each k-mer of the unit n times; the unit is the first of
+    // which a k-mer is sampled. At n = 65 536 every counter its k-mers reach is
+    // back at zero and there is nothing to estimate; one copy fewer or more, there
+    // is. At n = 32 768 a counter of 16 bits is not at zero and one of 15 bits or
+    // fewer is: on the three other counts alone, a run length taken in 8 or in 15
+    // bits gave the table's numbers.
+    auto repeated = [](const std::string& unit, size_t n) {
+        std::string s;
+        while (s.size() < 21 + unit.size() * n - 1) s += unit;
+        s.resize(21 + unit.size() * n - 1);
+        return s;
+    };
+    std::string unit;
+    for (uint64_t seed = 1; seed < 2000 && unit.empty(); seed++) {
+        writeFasta("card_R.fa", repeated(randDNA(16, seed), 1));
+        if (!ntSample("card_R.fa", 21).slots.empty()) unit = randDNA(16, seed);
+    }
+    assert(!unit.empty());
+    for (size_t n : {size_t(32768), size_t(65535), size_t(65536), size_t(65537)}) {
+        writeFasta("card_R.fa", repeated(unit, n));
+        const CardinalitySample s = ntSample("card_R.fa", 21);
+        assert(s.kmers == 16 * n && !s.slots.empty() && s.slots.size() % n == 0);
+        const std::vector<size_t> want = byTable({"card_R.fa"}, 21);
+        assert(want[0] == 16 * n && (want[1] == 0) == (n == 65536));
+        assert(bySamples({"card_R.fa"}, 21, 2) == want);
+    }
+    opt::rBits = rBits;
+
+    files.push_back("card_R.fa");
     for (const std::string& f : files) std::remove(f.c_str());
     std::cerr << "PASSED: Test cardinality samples\n";
 }
