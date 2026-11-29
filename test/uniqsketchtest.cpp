@@ -663,6 +663,283 @@ void testCandidateFile() {
     std::cerr << "PASSED: Test candidate file round trip\n";
 }
 
+// What is written to std::cerr while this stands in for the stream's buffer, and
+// in how many pieces. The messages on which a build ends are written from
+// parallel loops, where one that reaches the stream in several pieces comes out
+// mixed with those of the other threads (readCandidates).
+struct CapturedStderr : std::stringbuf {
+    CapturedStderr() : was_(std::cerr.rdbuf(this)) {}
+    ~CapturedStderr() { std::cerr.rdbuf(was_); }
+    std::streamsize xsputn(const char* s, std::streamsize n) override {
+        ++pieces;
+        return std::stringbuf::xsputn(s, n);
+    }
+    size_t pieces = 0;
+private:
+    std::streambuf* was_;
+};
+
+// A candidate file that is not whole is refused wherever it ends, and nothing is
+// allocated for a length it cannot hold; the writer says when a file is not whole.
+//
+// First a good file is cut at every byte. Cut at the end of its header or of a
+// contig's record it is a candidate file with fewer contigs, which selection
+// refuses when it holds the contigs against the reference (testLoadCandidates);
+// cut anywhere else it is refused here.
+//
+// Then what a write that failed leaves: the contig the write failed in keeps the
+// count 0 that beginContig wrote, followed by the positions that reached the
+// disk. Read on as a contig record, the fourth and fifth of them are its count.
+// In the first file that count is more than a vector can hold, so a reader that
+// allocates for it throws on any machine; in the second, candidates at 0, 1, 2,
+// ... as a genome has them, it is 3 + 4 * 2^32, the 64 GiB the reader allocated
+// and zeroed.
+void testCandidateFileCut() {
+    std::cerr << "START: Test candidate file cut short... \t";
+    const std::string path = "cand_cut.cand";
+    auto store = [&](const std::string& bytes) {
+        std::ofstream o(path, std::ios::binary | std::ios::trunc);
+        o.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    };
+    // readCandidates on the file, its message taken from std::cerr: one line, written once.
+    auto load = [&](CandidateSet& c, std::string& said) {
+        CapturedStderr captured;
+        const bool ok = readCandidates(path, c);
+        said = captured.str();
+        assert(captured.pieces == (ok ? 0u : 1u));
+        assert(ok || (std::count(said.begin(), said.end(), '\n') == 1 && said.back() == '\n'));
+        return ok;
+    };
+    const std::string refPath = "some/ref.fa";
+    {
+        CandidateWriter w(path, 21, refPath);
+        w.beginContig("chr1", 1000); w.add(3); w.add(5); w.add(8); w.endContig();
+        w.beginContig("chr2", 12); w.endContig();
+        w.beginContig("plasmid", 500); w.add(1); w.add(2); w.endContig();
+        assert(w.close());
+    }
+    const std::string whole = slurp(path);
+    // Where the header ends and where each contig's record does.
+    const size_t header = 8 + 4 + 4 + 4 + refPath.size();
+    const size_t record[3] = {4 + 4 + 8 + 8 + 3 * 4, 4 + 4 + 8 + 8, 4 + 7 + 8 + 8 + 2 * 4};
+    assert(whole.size() == header + record[0] + record[1] + record[2]);
+    size_t refused = 0;
+    for (size_t cut = 0; cut <= whole.size(); cut++) {
+        store(whole.substr(0, cut));
+        CandidateSet c;
+        std::string said;
+        const bool ok = load(c, said);
+        size_t contigs = 4;                                 // 4: not at the end of the header or of a record
+        if (cut == header) contigs = 0;
+        else if (cut == header + record[0]) contigs = 1;
+        else if (cut == header + record[0] + record[1]) contigs = 2;
+        else if (cut == whole.size()) contigs = 3;
+        if (contigs == 4) {
+            assert(!ok);
+            assert(said.find("Error: " + path + ": ") == 0);
+            ++refused;
+        } else {
+            assert(ok && said.empty());
+            assert(c.runs.size() == contigs && c.refPath == refPath && c.k == 21);
+            assert(c.total == (contigs == 0 ? 0u : contigs == 3 ? 5u : 3u));
+        }
+    }
+    assert(refused == whole.size() - 3);
+
+    // The file of a write that failed: `before`, then a contig whose count is
+    // still 0, then `written` of its positions.
+    auto put32 = [](std::string& s, uint32_t v) { s.append(reinterpret_cast<const char*>(&v), sizeof v); };
+    auto put64 = [](std::string& s, uint64_t v) { s.append(reinterpret_cast<const char*>(&v), sizeof v); };
+    auto failedWrite = [&](const std::string& before, const std::vector<uint32_t>& written) {
+        std::string bytes = before;
+        put32(bytes, 4); bytes += "chrX"; put64(bytes, 4100000000ull); put64(bytes, 0);
+        for (uint32_t p : written) put32(bytes, p);
+        store(bytes);
+        CandidateSet c;
+        std::string said;
+        const bool ok = load(c, said);
+        assert(said.empty() == ok);
+        return ok ? std::string("read as a candidate file") : said;
+    };
+    const std::string truncated = "Error: " + path + ": truncated position list\n";
+    // A count above 2^63 entries.
+    assert(failedWrite(whole.substr(0, header), {0, 1, 2, 3, 4026531840u, 4026531841u}) == truncated);
+    // 3 + 4 * 2^32 entries: a contig of 40 000 candidates of which 20 000 were written.
+    std::vector<uint32_t> half(20000);
+    for (uint32_t i = 0; i < half.size(); i++) half[i] = i;
+    assert(failedWrite(whole.substr(0, header), half) == truncated);
+    // The same after two contigs that were written whole.
+    assert(failedWrite(whole.substr(0, header + record[0] + record[1]), half) == truncated);
+    // Positions that do not start at 0: the first is read as the length of a name.
+    assert(failedWrite(whole.substr(0, header), {7, 8, 9}) == "Error: " + path + ": truncated contig record\n");
+    assert(failedWrite(whole.substr(0, header), {70000, 70001, 70002, 70003, 70004, 70005}) ==
+           "Error: " + path + ": truncated contig record\n");
+    // No position reached the disk: a candidate file with a contig that has no
+    // candidate. Only the writer can tell that one (close(), below).
+    assert(failedWrite(whole.substr(0, header), {}) == "read as a candidate file");
+    // A length the file cannot hold is not allocated for: the path of a header cut
+    // inside it stays empty (a contig's name is read the same way).
+    {
+        std::string bytes = whole.substr(0, 16);            // magic, version, k
+        put32(bytes, 1000000);
+        bytes += "som";
+        store(bytes);
+        CandidateSet c;
+        std::string said;
+        assert(!load(c, said) && said == "Error: " + path + ": truncated header\n");
+        assert(c.refPath.empty());
+    }
+
+    // The writer: close() is false for a file that could not be opened and for one
+    // whose writes failed, also when the first failure is in the close itself (the
+    // few bytes of a file that is a header alone leave the stream's buffer there).
+    // /dev/full, where there is one, takes no byte, as a full disk does.
+    {
+        CandidateWriter w(path, 21, refPath);
+        w.beginContig("chr1", 1000); w.add(3); w.endContig();
+        assert(w.good() && w.close());
+        CandidateWriter missing("cand_no_such_dir/x.cand", 21, refPath);
+        missing.beginContig("chr1", 1000); missing.add(3); missing.endContig();
+        assert(!missing.close());
+        struct stat st;
+        if (stat("/dev/full", &st) == 0 && S_ISCHR(st.st_mode)) {
+            CandidateWriter full("/dev/full", 21, refPath);
+            full.beginContig("chr1", 1000000);
+            for (uint32_t p = 0; p < 40000; p++) full.add(p);
+            full.endContig();
+            assert(!full.good() && !full.close());
+            CandidateWriter headerOnly("/dev/full", 21, refPath);
+            assert(!headerOnly.close());
+        }
+    }
+    std::remove(path.c_str());
+    std::cerr << "PASSED: Test candidate file cut short\n";
+}
+
+// loadCandidates is what selection reads a reference's candidates with. Besides
+// a file that readCandidates refuses it refuses one written for another k and one
+// whose contigs are not the reference's, by number, name or length. That is how a
+// file cut at the end of a contig's record is caught: readCandidates reads it as
+// a candidate file with fewer contigs. getUniqSet stops the build on any of the
+// three; that exit is held by the rule-stack driver (a candidate file that reads
+// back empty), which cannot give a build a file of another k or of other contigs.
+void testLoadCandidates() {
+    std::cerr << "START: Test candidates held against their reference... \t";
+    const std::string path = "cand_load.cand", ref = "cand_load.fa";
+    uint64_t x = 20261127;
+    auto dna = [&x](size_t n) {
+        std::string d(n, 'A');
+        for (char& c : d) { x = x * 6364136223846793005ULL + 1442695040888963407ULL; c = "ACGT"[(x >> 33) % 4]; }
+        return d;
+    };
+    typedef std::vector<std::pair<std::string, std::string>> Genome;      // contig name, sequence
+    const Genome genome = {{"chr1", dna(1000)}, {"chr2", dna(12)}, {"plasmid", dna(500)}};
+    auto writeRef = [&](const Genome& g) {
+        std::ofstream o(ref);
+        for (const auto& contig : g) o << ">" << contig.first << "\n" << contig.second << "\n";
+    };
+    auto store = [&](const std::string& bytes) {
+        std::ofstream o(path, std::ios::binary | std::ios::trunc);
+        o.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    };
+    // loadCandidates on the file, its message taken from std::cerr: one line, written once.
+    auto load = [&](const UniqSketchConfig& cfg, CandidateSet& c, std::vector<std::string>& contigs, std::string& said) {
+        CapturedStderr captured;
+        const bool ok = loadCandidates(cfg, path, c, contigs);
+        said = captured.str();
+        assert(captured.pieces == (ok ? 0u : 1u));
+        return ok;
+    };
+    writeRef(genome);
+    {
+        CandidateWriter w(path, 21, ref);
+        w.beginContig("chr1", 1000); w.add(3); w.add(5); w.add(8); w.endContig();
+        w.beginContig("chr2", 12); w.endContig();
+        w.beginContig("plasmid", 500); w.add(1); w.add(2); w.endContig();
+        assert(w.close());
+    }
+    const std::string whole = slurp(path);
+    const size_t header = 8 + 4 + 4 + 4 + ref.size();
+    const size_t record[3] = {4 + 4 + 8 + 8 + 3 * 4, 4 + 4 + 8 + 8, 4 + 7 + 8 + 8 + 2 * 4};
+    assert(whole.size() == header + record[0] + record[1] + record[2]);
+    UniqSketchConfig cfg;
+    cfg.kmerLen = 21;
+    const std::string other = "Error: " + ref + " does not match the candidates in " + path +
+                              " (changed since the build started?)\n";
+    // The file as written, for the reference as it is: the candidates and the contigs.
+    {
+        CandidateSet c;
+        std::vector<std::string> contigs;
+        std::string said;
+        assert(load(cfg, c, contigs, said) && said.empty());
+        assert(c.total == 5 && c.runs.size() == 3 && contigs.size() == 3);
+        for (size_t i = 0; i < 3; i++) assert(contigs[i] == genome[i].second && c.runs[i].name == genome[i].first);
+        // With --circular a contig comes with its wrap pad, and its length is still the genome's.
+        UniqSketchConfig circular = cfg;
+        circular.circular = true;
+        CandidateSet cc;
+        std::vector<std::string> padded;
+        assert(load(circular, cc, padded, said) && said.empty());
+        assert(padded.size() == 3 && padded[0] == genome[0].second + genome[0].second.substr(0, 20));
+    }
+    // Written for another k: refused before the reference is read.
+    {
+        UniqSketchConfig k31 = cfg;
+        k31.kmerLen = 31;
+        CandidateSet c;
+        std::vector<std::string> contigs;
+        std::string said;
+        assert(!load(k31, c, contigs, said) && contigs.empty());
+        assert(said == "Error: " + path + " was written for k=21, not k=31\n");
+    }
+    // Cut at the end of a contig's record: one contig or two where the reference has three.
+    for (size_t cut : {header + record[0], header + record[0] + record[1]}) {
+        store(whole.substr(0, cut));
+        CandidateSet c;
+        std::vector<std::string> contigs;
+        std::string said;
+        assert(!load(cfg, c, contigs, said) && said == other);
+    }
+    // Cut inside a record it is not a candidate file, and neither is a file that is not there.
+    {
+        store(whole.substr(0, whole.size() - 1));
+        CandidateSet c;
+        std::vector<std::string> contigs;
+        std::string said;
+        assert(!load(cfg, c, contigs, said) && said == "Error: " + path + ": truncated position list\n");
+        std::remove(path.c_str());
+        assert(!load(cfg, c, contigs, said) && said == "Error: " + path + ": not a uniqsketch candidate file\n");
+        assert(contigs.empty());
+    }
+    // Cut at the end of its header it holds no candidate, and is the file of a reference
+    // that has none: taken as it is, the reference not read. Only the writer can tell
+    // that one from a whole file (CandidateWriter::close(), testCandidateFileCut).
+    {
+        store(whole.substr(0, header));
+        CandidateSet c;
+        std::vector<std::string> contigs;
+        std::string said;
+        assert(load(cfg, c, contigs, said) && said.empty() && c.total == 0 && contigs.empty());
+    }
+    // The whole file again, for a reference that is no longer the one that was scanned:
+    // a contig one base longer, a contig under another name, a contig more.
+    store(whole);
+    for (int change = 0; change < 3; change++) {
+        Genome changed = genome;
+        if (change == 0) changed[1].second += "A";
+        else if (change == 1) changed[2].first = "plasmid2";
+        else changed.push_back({"chr3", dna(40)});
+        writeRef(changed);
+        CandidateSet c;
+        std::vector<std::string> contigs;
+        std::string said;
+        assert(!load(cfg, c, contigs, said) && said == other);
+    }
+    std::remove(path.c_str());
+    std::remove(ref.c_str());
+    std::cerr << "PASSED: Test candidates held against their reference\n";
+}
+
 void testBuildSketch(const UniqSketchConfig& cfg) {
     std::cerr << "START: Test buildSketch... \t";
 
@@ -1289,6 +1566,8 @@ int main() {
     testScanFastaLineEndings();
     testGzipReference(cfg);
     testCandidateFile();
+    testCandidateFileCut();
+    testLoadCandidates();
     testBuildSketch(cfg);
     testLowComplexity();
     testHasLongHomopolymer();
