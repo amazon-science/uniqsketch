@@ -5,6 +5,7 @@
 #include <atomic>
 #include <deque>
 #include <map>
+#include <mutex>
 #include <numeric>
 #include <set>
 #include <thread>
@@ -1124,6 +1125,26 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
             std::cerr << "; " << rejoined << " node(s) pruned at a coarser level scored on their own evidence";
         std::cerr << "\n";
     }
+
+    // The index is not destroyed. On thousands of genomes it is tens of millions of
+    // map nodes and strings (5 493 E. coli: 29 M nodes in the levels' maps, 5.6 M
+    // within-group signatures of four strings each), and handing them back to the
+    // allocator one by one took 9 to 12 s of every query on that index, after its
+    // results were written, when the system takes the memory back in one piece as
+    // the process ends. The five large objects are moved to the heap (the move of a
+    // vector takes its buffer) and stay reachable from a list that is itself never
+    // destroyed, so a leak checker has nothing to report, and the process ends as it
+    // did (static destructors, atexit). Every call leaves its own objects on the
+    // list, so the function can be called again; the list, which is all that two
+    // calls share, is locked.
+    static std::mutex abandonedMu;
+    static auto* const abandoned = new std::vector<void*>;
+    std::lock_guard<std::mutex> lock(abandonedMu);
+    abandoned->push_back(new std::vector<Level>(std::move(levels)));
+    abandoned->push_back(new QueryIndex(std::move(index)));
+    abandoned->push_back(new std::vector<CarriedSig>(std::move(carriedSigs)));
+    abandoned->push_back(new std::vector<GroupSignature>(std::move(groupSigs)));
+    abandoned->push_back(new QueryTally(std::move(tally)));
 }
 
 
