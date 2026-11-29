@@ -30,8 +30,13 @@
  */
 class GzLineReader {
 public:
-    explicit GzLineReader(const std::string& path) : fp_(gzopen(path.c_str(), "rb")) {
-        if (fp_) gzbuffer(fp_, 1 << 20);
+    /**
+     * `zbuf` is zlib's buffer, which it fills from the file before the first line
+     * comes back: a megabyte for a file that is read to its end, less for one of
+     * which only the first lines are wanted (headerLineDefect).
+     */
+    explicit GzLineReader(const std::string& path, unsigned zbuf = 1 << 20) : fp_(gzopen(path.c_str(), "rb")) {
+        if (fp_) gzbuffer(fp_, zbuf);
     }
     ~GzLineReader() {
         if (fp_) gzclose(fp_);

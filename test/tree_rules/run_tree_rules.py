@@ -272,6 +272,62 @@ def direct_pass_compiled(bindir):
           "SketchPairsUtil.hpp before TreeSketchUtil.hpp")
 
 
+def header_line_refusal(bindir, work):
+    """INDEX: references in which sequence precedes the first header line are refused before any is read.
+
+    uniqsketch asks in main(), which no suite calls. scanFasta refuses such a file too,
+    and a build that left it to the first scan passed every other check: by then the
+    tree is clustered and written and one of two such files may be named, and --cluster,
+    which scans the representative of a cluster only, ended with exit status 0 when the
+    file was another member of it.
+    """
+    hdir = os.path.join(work, "headerless")
+    shutil.rmtree(hdir, ignore_errors=True)
+    os.makedirs(hdir)
+
+    def genome(name):
+        with open(os.path.join(work, "genomes", name + ".fa")) as fh:
+            return fh.readlines()
+
+    def refused(name, options, replaced, expect):
+        """One build of list.txt with the files of `replaced` put in; returns (ok, detail)."""
+        for ref, lines in replaced.items():
+            with open(os.path.join(hdir, ref + ".fa"), "w") as fh:
+                fh.writelines(lines)
+        with open(os.path.join(work, "list.txt")) as fh:
+            listed = fh.read()
+        for ref in replaced:
+            assert "genomes/%s.fa\n" % ref in listed, ref
+            listed = listed.replace("genomes/%s.fa\n" % ref, "headerless/%s.fa\n" % ref)
+        with open(os.path.join(work, "list_%s.txt" % name), "w") as fh:
+            fh.write(listed)
+        out = os.path.join("variants", name)                         # there, and empty: a build would fill it
+        shutil.rmtree(os.path.join(work, out), ignore_errors=True)
+        os.makedirs(os.path.join(work, out))
+        log = os.path.join(work, "variants", name + ".log")
+        rc = run([os.path.join(bindir, "uniqsketch")] + options + ["-t", "2", "-o", out + "/sketch_uniq.tsv",
+                  "-f", out + "/outdir", "-r", out + "/db.tsv", "@list_%s.txt" % name], work, log)
+        with open(log) as fh:
+            said = fh.read()
+        want = ["Error: headerless/%s.fa: sequence precedes the first header line: line %d starts with '%s', not '>'" % e
+                for e in expect]
+        named = sum(1 for w in want if w in said)
+        left = os.listdir(os.path.join(work, out))
+        return (rc == 1 and named == len(want) and not left,
+                "exit %d; %d of %d file(s) named with their line; %d file(s) or directories written" % (rc, named, len(want), len(left)))
+
+    d, u, x1s = genome("D"), genome("U"), genome("X1s")
+    ok, detail = refused("headerless_tree", BUILD, {"D": d[1:], "U": ["\n", "\n"] + u[1:]},
+                         [("D", 1, d[1][0]), ("U", 3, u[1][0])])
+    check("INDEX", "-", "two references without their header line, one of them behind two empty lines, are refused in a tree "
+          "build: exit status 1, each named with the line its sequence starts at, nothing written", ok, detail)
+    # X1s is one substitution away from X1 and is clustered under it: a member that is not scanned.
+    flat = [o for o in BUILD if not o.startswith(("--tree", "--node-carriers"))]
+    ok, detail = refused("headerless_cluster", flat + ["--cluster=300"], {"X1s": d[1:2] + x1s}, [("X1s", 1, d[1][0])])
+    check("INDEX", "-", "a reference with a line of sequence before its header is refused in a --cluster build: "
+          "exit status 1, the file named, nothing written", ok, detail)
+
+
 def rebuild_with_sizes(bindir, work, threads):
     """Four runs of uniqsketch with --minhash-size; their exit statuses, by directory under variants/.
 
@@ -1346,6 +1402,7 @@ def main():
     tree_file_check(work, rebuilt)
     tree_file_refusal(bindir, work)
     direct_pass_compiled(bindir)
+    header_line_refusal(bindir, work)
     minhash_size_checks(work, sized)
     tiny = cardinality_memory_check(bindir, work, args.build_threads)
     leaf_size_checks(bindir, work, args.build_threads, reuse, tiny)
