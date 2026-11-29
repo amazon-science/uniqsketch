@@ -62,11 +62,16 @@ if(OpenMP_CXX_FOUND)
 endif()
 
 # Sorts index keys with parallelSort, whose bucketed path is taken on two or more
-# OpenMP threads only, so it needs OpenMP to reach it.
+# OpenMP threads only, so it needs OpenMP to reach it. The suite does not compile
+# without OpenMP unless it is told that OpenMP is left out on purpose, which is
+# the case here when none was found (the warning above): a target that lost the
+# link would pass on std::sort alone, as this one did without it.
 add_executable(querysketchtest test/querysketchtest.cpp)
 target_link_libraries(querysketchtest PRIVATE ZLIB::ZLIB Threads::Threads)
 if(OpenMP_CXX_FOUND)
     target_link_libraries(querysketchtest PRIVATE OpenMP::OpenMP_CXX)
+else()
+    target_compile_definitions(querysketchtest PRIVATE UNIQSKETCH_TEST_WITHOUT_OPENMP)
 endif()
 
 add_executable(bloomfiltertest test/bloomfiltertest.cpp)
