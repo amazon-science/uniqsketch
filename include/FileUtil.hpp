@@ -104,6 +104,27 @@ private:
  * once. Headers and newlines are counted too, which only makes a filter larger.
  * Sizing from the compressed size would give a gzipped genome a quarter of the
  * bits it needs.
+ *
+ * The trailer is not taken either when it states more than 16 times the file's
+ * bytes. The last four bytes of a file cut short are bytes of its data and state
+ * anything: half of the 13 kB a 40 kb genome compresses to stated 0.7 to 3.4 GB
+ * over the nine levels of zlib 1.3.2, and that number sized what a tree build and
+ * a comparison allocate for the genome before they read it, 64 bits and 8 bytes
+ * a byte. Sequence text compresses 2.9 to 3.4 to 1 (an E. coli genome at the
+ * levels 1, 6 and 9). Of the files that genome's gzip can be cut to, 0.21 to
+ * 0.28 % still state a size that is taken, 25 MB at most, five times the genome;
+ * with the 1032 to 1 that a deflate stream can reach it was 16 to 20 % of them,
+ * and up to 1.7 GB. A file that is not taken at its word is counted by
+ * decompressing, as far as zlib reads it: a whole file that compresses better
+ * than 16 to 1 (runs of N, of one base) gives its size that way, read once more.
+ *
+ * A whole file can state a size that is not its own: the trailer is the last
+ * member's size in a file of several members, and the size modulo 2^32 of a text
+ * over 4 GB. From the file's bytes to 16 times as many it is taken, as it was,
+ * and the file is sized by it. Beyond that the file is counted like any other,
+ * so it is sized by its whole text where it was sized by its trailer: a genome
+ * of 81 kb with a second member of 3 Mb of N behind it, 34 kB of gzip, gives
+ * 3 131 350 bytes where it gave the 3 050 008 of that member.
  */
 inline size_t uncompressedSize(const std::string& path) {
     struct stat st;
@@ -117,7 +138,7 @@ inline size_t uncompressedSize(const std::string& path) {
     in.seekg(-4, std::ios::end);
     in.read(reinterpret_cast<char*>(t), 4);
     size_t isize = t[0] | (size_t(t[1]) << 8) | (size_t(t[2]) << 16) | (size_t(t[3]) << 24);
-    if (in && isize >= compressed) return isize;
+    if (in && isize >= compressed && isize <= 16 * compressed) return isize;
     gzFile fp = gzopen(path.c_str(), "rb");
     if (!fp) return compressed;
     gzbuffer(fp, 1 << 20);
