@@ -827,9 +827,10 @@ inline double hitsPerSignature(size_t count, size_t sigsTotal) {
  * second, and the count alone cannot tell them apart: 717 reads of a human gut
  * metagenome with no Escherichia in it covered a 785-bp insertion of one E. coli
  * genome at 137x, hit its 80 signatures there 2 732 times, and would have been
- * reported as that strain at abundance 1. Over the 1 978 true strain rows of the
- * four validation sweeps the ratio was never below 0.73 (1 % quantile 0.88 or
- * better); that call scored 0.035, the family-level erm(B) call that began the
+ * reported as that strain at abundance 1. Over the 2 029 true strain rows of the
+ * four stored validation sweeps the lowest ratio is 0.645 and four rows are below
+ * 0.73 (1 % quantile 0.88 or better in each sweep); that call scored 0.035, the
+ * family-level erm(B) call that began the
  * repeat investigation would have scored 0.02. A read-limited call is safe: at
  * lambda << 1 the expectation is the count itself, and distinct reads hit
  * distinct signatures, so the ratio is about 1 however few reads there are.

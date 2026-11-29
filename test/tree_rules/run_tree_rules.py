@@ -31,7 +31,7 @@ block runs the flat query, which lives in querysketch's main(): the leaf sketch
 queried without --tree, for the flat breadth floor and --breadth, and the sketch
 of a uniqsketch --cluster build of the same genomes, queried with reads of a
 member that the clustering left out of it. Nothing is committed but the
-generators and the expectations; the whole run takes a few seconds.
+generators and the expectations; the whole run takes about 12 s.
 
 Four stages, so that a failure says what moved:
   INDEX  the index holds the structures the samples rely on (read from the index

@@ -601,7 +601,11 @@ void checkRef(const UniqSketchConfig& cfg, const std::string& fPath, int refId,
  * "distinct but not solid" means unique to one group.
  *
  * The seen filter is sized generously (64 bits per element it can hold, five
- * hashes: false-positive rate ~2e-6; seenFilterBits) because a false positive
+ * hashes; seenFilterBits). A full filter of that size is at ~6e-6 in the blocked
+ * layout, and the seen filters run at about half their design load (0.55 of it at
+ * the most in the 120-genome E. coli build, 0.57 in the 1 000-genome one): 12 false
+ * positives in the first, 7e-8 a first sighting, and 81 in the second. They are
+ * sized so because a false positive
  * here is not conservative: it drops the group's only insertion of a k-mer, so
  * a k-mer this group shares with one other group is counted once and handed to
  * that group as a signature.
@@ -1350,10 +1354,10 @@ SketchStat getUniqSet(const UniqSketchConfig& cfg, const std::string& fPath, uns
     // window is taken. Windows left empty, because they hold no candidate or no
     // candidate passes the margin, do not hand their place to anyone; the quota
     // that remains goes to the windows that did supply one, each in proportion
-    // to its candidates and capped at a common level chosen so that the shares
-    // add up to the quota (pass 2 below). The cap binds only when the supplied
-    // windows' shares exceed the quota, that is for a reference that reaches
-    // it: such a reference gets a flat density, one signature per window when
+    // to its candidates and capped at a common level when the shares exceed the
+    // quota (pass 2 below; they usually add up to less, see there). The cap
+    // binds only when the supplied windows' shares exceed the quota: a
+    // reference that reaches it gets a flat density, one signature per window when
     // the windows outnumber the quota. Below the quota the cap is idle and a
     // window's share is its candidate share, which is the old allocation with
     // the slots the old grid left empty now filled: on a 120-genome E. coli
@@ -1534,10 +1538,15 @@ SketchStat getUniqSet(const UniqSketchConfig& cfg, const std::string& fPath, uns
     if (!active.empty() && picks.size() < quota) {
         // Each window's candidate share, then the water level: the largest cap L
         // with sum(min(candShare, L)) <= quota, and the remainder as one more to
-        // the first windows (in position order) still above L. The sum reaches
-        // the quota whenever the candidate shares do, which they always do (they
-        // are rounded up), so rounding never costs a reference its quota. The
-        // picks can still fall short of it with usable candidates left: a share
+        // the first windows (in position order) still above L. A share is
+        // ceil(nw * quota / total), and `total` counts every candidate of the
+        // reference, those of the windows that supplied nothing included, so the
+        // shares of the supplying windows add up to about quota * (their
+        // candidates / total) and reach the quota only when nearly every
+        // candidate lies in a supplying window: for 32 of the 525 selections
+        // below the quota on the 120-genome E. coli index, 92 of 3 866 on the
+        // 1 000-genome one and 350 of 18 348 on the 5 493-genome one. The picks
+        // fall short of the shares in turn: a share
         // is laid out below as equal runs of the window's candidates, and a run
         // gives its first usable candidate or nothing. A run whose candidates
         // all fail the margin loses its place; a run of usable ones gives one.
