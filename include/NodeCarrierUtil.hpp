@@ -696,17 +696,19 @@ inline std::pair<size_t, size_t> checkRefCarried(const UniqSketchConfig& cfg, co
             cand.endContig();
             carr.endContig();
         }, wrapPad(cfg));
-        candOk = cand.good();
-        carrOk = carr.good();
+        candOk = cand.close();
+        carrOk = carr.close();
     }
     if (carried == 0 || !carrOk) std::remove(carrPath.c_str());
+    // A file that could not be written ends the build, as in checkRef: the node
+    // went on without signatures, or without its carried ones, to exit status 0.
+    if (!candOk || (carried && !carrOk)) {
+        std::cerr << "Error: could not write " + (candOk ? carrPath : candPath) + " (disk full or not writable?)\n";
+        exit(EXIT_FAILURE);
+    }
     // The messages checkRef gives, with the carried pool taken into account: a node
     // with nothing unique to it but a carried pool still gets signatures.
-    if (!candOk) {
-        std::cerr << "Error: could not write " + candPath + "\n";
-    } else if (carried && !carrOk) {
-        std::cerr << "Error: could not write " + carrPath + "\n";
-    } else if (all == 0) {
+    if (all == 0) {
         std::cerr << "Warning: " + repPath + ": no k-mers of length " + std::to_string(cfg.kmerLen) +
                      " (empty, not FASTA, or every sequence shorter than k); it will get no signatures\n";
     } else if (plain + carried == 0) {
@@ -922,6 +924,7 @@ inline std::vector<std::string> identifyGroupUniqKmersCarried(
     std::ofstream tsvOut(cfg.refstat);
     for (size_t i = 0; i < refCount.size(); i++)
         tsvOut << candidatePath(cfg.outdir, groups[i][0]) << "\t" << refCount[i] << "\t" << i << "\n";
+    closeWritten(tsvOut, cfg.refstat);
     std::vector<std::string> reps;
     reps.reserve(groups.size());
     for (const auto& g : groups) reps.push_back(g[0]);

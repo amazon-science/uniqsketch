@@ -525,6 +525,130 @@ def index_digest(work, path):
                 out.write("%s  %s\n" % (hashlib.sha256(fh.read()).hexdigest(), name))
 
 
+# ---------------------------------------------------------------- builds that cannot write or read back a file
+def failed_write_checks(bindir, work, threads):
+    """INDEX: a build that cannot write one of its files, or read a candidate file back, stops there and names it.
+
+    Eleven builds of the fixture's index, each with something in the way of one file. All
+    eleven went on and ended with exit status 0: with the reference left without
+    signatures at that level and its file named on stderr (a candidate file), without
+    its carried signatures (a node's carried candidates), with an empty sketch and no
+    line (a stat file that selection reads back), with nothing amiss but the file (the
+    stat file of a within-group scan), with a level sketch that kept six columns and no
+    line (the copy with the carriers column). The exits are in the build's loops, most
+    of them parallel, which no suite can call and come back from.
+
+    What is in the way is there before the build starts, but for the stat file of the
+    leaf sketch (-r): a directory or a file that cannot be written is refused under
+    that name before the build begins, so -r names level_0 under -f, which the build
+    makes a directory before it comes to write the file. /dev/full takes the opening
+    of a file and fails its writes, as a full disk does; it is Linux's, so the
+    candidate file linked to it is left out elsewhere, the stat file linked to it is a
+    directory there, and the read-only directory is left out for a user it does not
+    stop. No file that the build reads back as text is linked to it: a build that went
+    on would read its zeros without end.
+
+    One build has a seventeenth reference, a file without a sequence. Its candidate
+    file holds no contig, so that nothing of it leaves the stream's buffer before the
+    file is closed: the failed write shows in what the close answers and nowhere
+    before. A build that asked the stream before closing it took the file for written
+    and stopped later, on reading it back, with another message.
+    """
+    vdir = os.path.join(work, "variants")
+    could_not = "Error: could not write variants/%s/"
+
+    def read_only_level(top):
+        os.makedirs(os.path.join(top, "outdir", "level_0"))
+        os.chmod(os.path.join(top, "outdir", "level_0"), 0o555)
+        return not os.access(os.path.join(top, "outdir", "level_0"), os.W_OK)
+
+    def link(target, *name):
+        def place(top):
+            os.makedirs(os.path.join(top, *name[:-1]))
+            os.symlink(target, os.path.join(top, *name))
+            return os.path.exists(target)
+        return place
+
+    def directory(*name):
+        def place(top):
+            os.makedirs(os.path.join(top, *name))
+            return True
+        return place
+
+    def nothing(top):
+        os.makedirs(top)
+        return True
+
+    def empty_reference(top):
+        os.makedirs(os.path.join(top, "outdir", "level_0"))
+        open(os.path.join(top, "EMPTY.fa"), "w").close()
+        os.symlink("/dev/full", os.path.join(top, "outdir", "level_0", "EMPTY.cand"))
+        return os.path.exists("/dev/full")
+
+    group_stat = ("outdir", "groups", "g0", "db_uniq_count.tsv")
+    # Without carriers and with the largest member as representative a level is scanned by the plain rule.
+    plain = [BUILD[0], "--node-carriers=0", "--node-representative=largest"] + BUILD[2:]
+    # U stands for itself at level 0 and X3 for a node there, with carried candidates: the two candidate scans.
+    # name, what is in the way, the options, -r, the Error lines of stderr, whether the build ends before the leaf
+    # sketch, the case
+    builds = [("unwritable_level", read_only_level, BUILD, "db.tsv", could_not + r"outdir/level_0/\w+\.cand ", True,
+               "the directory of level 0 is read-only, so that no candidate file can be created in it"),
+              ("full_candidate", link("/dev/full", "outdir", "level_0", "U.cand"), BUILD, "db.tsv",
+               could_not + r"outdir/level_0/U\.cand ", True, "the writes of a candidate file fail (a link to /dev/full)"),
+              ("full_empty_candidate", empty_reference, BUILD + [os.path.join("variants", "full_empty_candidate", "EMPTY.fa")],
+               "db.tsv", could_not + r"outdir/level_0/EMPTY\.cand ", True,
+               "the writes of the candidate file of a reference without a sequence fail, which shows only when the file "
+               "is closed (a link to /dev/full)"),
+              ("unwritable_node", directory("outdir", "level_0", "X3.cand"), BUILD, "db.tsv",
+               could_not + r"outdir/level_0/X3\.cand ", True,
+               "the candidate file of a node cannot be created (a directory has its name)"),
+              ("unwritable_carried", directory("outdir", "level_0", "X3.carried"), BUILD, "db.tsv",
+               could_not + r"outdir/level_0/X3\.carried ", True,
+               "the carried candidates of a node cannot be written (a directory has the file's name)"),
+              ("lost_candidate", link(os.devnull, "outdir", "level_0", "U.cand"), BUILD, "db.tsv",
+               r"Error: variants/%s/outdir/level_0/U\.cand: not a uniqsketch candidate file$", True,
+               "a candidate file reads back empty (a link to the null device)"),
+              ("unwritable_stat", directory("outdir", "level_0", "db_uniq_count.tsv"), BUILD, "db.tsv",
+               could_not + r"outdir/level_0/db_uniq_count\.tsv ", True,
+               "the stat file of level 0 cannot be written (a directory has its name)"),
+              ("unwritable_stat_plain", directory("outdir", "level_0", "db_uniq_count.tsv"), plain, "db.tsv",
+               could_not + r"outdir/level_0/db_uniq_count\.tsv ", True,
+               "the same for a level scanned without carriers (--node-carriers=0 --node-representative=largest)"),
+              ("unwritable_leaf_stat", nothing, BUILD, os.path.join("outdir", "level_0"), could_not + r"outdir/level_0 ", True,
+               "the stat file of the leaf sketch cannot be written (-r names what the build has made a directory by then)"),
+              ("unwritable_group_stat", link("/dev/full", *group_stat) if os.path.exists("/dev/full") else directory(*group_stat),
+               BUILD, "db.tsv", could_not + r"outdir/groups/g0/db_uniq_count\.tsv ", False,
+               "the stat file of a within-group scan is opened and cannot be written (a link to /dev/full; a directory "
+               "where there is none)"),
+              ("unwritable_carriers", directory("outdir", "sketch_level_0.tsv.carriers.tmp"), BUILD, "db.tsv",
+               could_not + r"outdir/sketch_level_0\.tsv\.carriers\.tmp ", False,
+               "the copy of the level-0 sketch with its carriers column cannot be written (a directory has its name)")]
+    for name, place, options, stat, pattern, early, what in builds:
+        top = os.path.join(vdir, name)
+        level = os.path.join(top, "outdir", "level_0")
+        if os.path.isdir(level):
+            os.chmod(level, 0o755)
+        shutil.rmtree(top, ignore_errors=True)
+        out = os.path.join("variants", name)
+        try:
+            if not place(top):
+                continue
+            rc = run([os.path.join(bindir, "uniqsketch")] + options + ["-t", str(threads), "-o", out + "/sketch_uniq.tsv",
+                      "-f", out + "/outdir", "-r", os.path.join(out, stat), "@list.txt"], work, os.path.join(top, "build.log"))
+        finally:
+            if os.path.isdir(level):
+                os.chmod(level, 0o755)
+        with open(os.path.join(top, "build.log")) as fh:
+            said = re.findall(r"^Error: .*$", fh.read(), re.M)
+        # Nothing but the file in the way is named: the build stopped on it, not on what came of it later.
+        named = bool(said) and all(re.match(pattern % name, line) for line in said)
+        leaf = os.path.exists(os.path.join(top, "sketch_uniq.tsv"))
+        check("INDEX", "-", "%s: the build stops with exit status 1 and names the file%s" %
+              (what, ", before it writes the leaf sketch" if early else ""), rc == 1 and named and not (early and leaf),
+              "exit %d; stderr: %s; leaf sketch %s" %
+              (rc, " | ".join(said)[:300] or "no Error line", "written" if leaf else "not written"))
+
+
 # ---------------------------------------------------------------- INDEX: what the samples rely on
 def loci(positions):
     """Number of loci: runs of signature positions less than LOCUS_GAP apart."""
@@ -806,6 +930,7 @@ def main():
     minhash_size_checks(work, sized)
     tiny = cardinality_memory_check(bindir, work, args.build_threads)
     leaf_size_checks(bindir, work, args.build_threads, reuse, tiny)
+    failed_write_checks(bindir, work, args.build_threads)
     if args.index_digest:
         index_digest(work, os.path.abspath(args.index_digest))
     ix = index_checks(work)

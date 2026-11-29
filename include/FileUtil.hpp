@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -214,6 +215,24 @@ inline bool canWriteFile(const std::string& path) {
 inline bool canWriteDir(const std::string& path) {
     struct stat st;
     return stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode) && access(path.c_str(), W_OK | X_OK) == 0;
+}
+
+/**
+ * Close a file the build has written and stop the build if it could not be opened,
+ * if any write to it failed or if the close did (a full disk or a quota can show
+ * only there). The files the build reads back or hands to the query were closed
+ * without a look. A level's stat file that could not be written was read back as
+ * a level without references: the level's sketch came out empty, nothing was said
+ * and the build ended with exit status 0 (the 16 genomes of test/tree_rules at
+ * -c50 with the stat file of level 1 not writable: a sketch_level_1.tsv of 0
+ * bytes where the build writes 43 526).
+ */
+inline void closeWritten(std::ofstream& out, const std::string& path) {
+    out.close();
+    if (out.fail()) {
+        std::cerr << "Error: could not write " + path + " (disk full or not writable?)\n";
+        exit(EXIT_FAILURE);
+    }
 }
 
 /**

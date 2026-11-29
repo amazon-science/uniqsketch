@@ -298,6 +298,17 @@ public:
 
     bool good() const { return out_.good(); }
 
+    /**
+     * Close the file. False if it could not be opened, if any write to it failed
+     * or if the close did: the file is then not the reference's candidates. A
+     * contig's count is patched in by endContig, so the contig a write failed in
+     * still says 0, with the positions that were written after it.
+     */
+    bool close() {
+        out_.close();
+        return !out_.fail();
+    }
+
 private:
     static constexpr size_t BUF_ENTRIES = size_t(1) << 14;
 
@@ -329,25 +340,52 @@ struct CandidateSet {
     size_t total = 0;
 };
 
-/** Read a candidate file. False, with a message on stderr, if it is not one. */
+/**
+ * Read a candidate file. False, with a message on stderr, if it is not one or is
+ * cut short.
+ *
+ * Every length the file states (of the path, of a contig's name, of its position
+ * list) is held against the bytes the file has left before anything is allocated
+ * for it. A file cut by a write that failed has, for the contig the write failed
+ * in, the count 0 that beginContig wrote and the positions that still reached the
+ * disk. Read on, those positions are the next contig record, and the fourth and
+ * fifth of them its count: 3 + 4 * 2^32 for candidates at 0, 1, 2, ..., which
+ * was allocated and zeroed before any read could fail. On the 16 genomes of
+ * test/tree_rules with every file cut at 100 KB a build on one thread held
+ * 64 GiB, and one whose address space is limited to 16 GB died of an uncaught
+ * std::bad_alloc.
+ */
 inline bool readCandidates(const std::string& path, CandidateSet& out) {
-    std::ifstream in(path, std::ios::binary);
-    auto get32 = [&](uint32_t& v) { return static_cast<bool>(in.read(reinterpret_cast<char*>(&v), sizeof v)); };
-    auto get64 = [&](uint64_t& v) { return static_cast<bool>(in.read(reinterpret_cast<char*>(&v), sizeof v)); };
+    std::ifstream in(path, std::ios::binary | std::ios::ate);      // opened at its end: tellg() is the size
+    const std::streamoff size = in ? static_cast<std::streamoff>(in.tellg()) : -1;
+    in.seekg(0, std::ios::beg);
+    uint64_t left = size > 0 ? static_cast<uint64_t>(size) : 0;    // bytes of the file not read yet
+    auto take = [&](char* to, uint64_t n) {
+        if (n > left || !in.read(to, static_cast<std::streamsize>(n))) return false;
+        left -= n;
+        return true;
+    };
+    auto get32 = [&](uint32_t& v) { return take(reinterpret_cast<char*>(&v), sizeof v); };
+    auto get64 = [&](uint64_t& v) { return take(reinterpret_cast<char*>(&v), sizeof v); };
     auto getStr = [&](std::string& s) {
         uint32_t n = 0;
-        if (!get32(n)) return false;
+        if (!get32(n) || n > left) return false;
         s.resize(n);
-        return n == 0 || static_cast<bool>(in.read(&s[0], n));
+        return n == 0 || take(&s[0], n);
     };
+    // One string, written once: selection reads the files inside a parallel loop,
+    // and this line is the build's last word when the file ends it. Written in
+    // five pieces it came out torn (100 builds in which the candidate files of a
+    // level read back empty, 8 threads: 324 whole lines, 264 that were pieces of
+    // one or several run together).
     auto bad = [&](const char* why) {
-        std::cerr << "Error: " << path << ": " << why << "\n";
+        std::cerr << "Error: " + path + ": " + why + "\n";
         return false;
     };
 
     char magic[8];
     uint32_t version = 0, k = 0;
-    if (!in.read(magic, 8) || std::memcmp(magic, CandidateWriter::MAGIC, 8) != 0)
+    if (!take(magic, 8) || std::memcmp(magic, CandidateWriter::MAGIC, 8) != 0)
         return bad("not a uniqsketch candidate file");
     if (!get32(version) || version != CandidateWriter::FORMAT_VERSION)
         return bad("unsupported candidate file version");
@@ -355,13 +393,13 @@ inline bool readCandidates(const std::string& path, CandidateSet& out) {
     out.k = k;
     out.runs.clear();
     out.total = 0;
-    while (in.peek() != std::char_traits<char>::eof()) {
+    while (left > 0) {
         CandidateRun run;
         uint64_t count = 0;
         if (!getStr(run.name) || !get64(run.seqLen) || !get64(count)) return bad("truncated contig record");
+        if (count > left / sizeof(uint32_t)) return bad("truncated position list");
         run.pos.resize(count);
-        if (count && !in.read(reinterpret_cast<char*>(run.pos.data()),
-                              static_cast<std::streamsize>(count * sizeof(uint32_t))))
+        if (count && !take(reinterpret_cast<char*>(run.pos.data()), count * sizeof(uint32_t)))
             return bad("truncated position list");
         out.total += count;
         out.runs.push_back(std::move(run));
@@ -427,14 +465,22 @@ void checkRef(const UniqSketchConfig& cfg, const std::string& fPath, int refId,
             });
         cand.endContig();
     }, wrapPad(cfg));
+    // A candidate file that could not be written ends the build. It used to be
+    // said and passed over: selection then read a file cut short (readCandidates)
+    // or none, the reference got no signature, and the build went on to exit
+    // status 0 with an index that lacks it (the 16 genomes of test/tree_rules
+    // with the directory of level 1 read-only: nine such lines, an empty
+    // sketch_level_1.tsv, exit status 0).
+    if (!cand.close()) {
+        std::cerr << "Error: could not write " + candPath + " (disk full or not writable?)\n";
+        exit(EXIT_FAILURE);
+    }
     // A reference that contributes nothing is almost always an input problem
     // (not FASTA, empty, sequences shorter than k) or a duplicate of another
     // reference. Either way it gets no signatures and cannot be detected, which
     // used to pass in silence. One message each, built first: this runs inside
     // a parallel loop.
-    if (!cand.good()) {
-        std::cerr << "Error: could not write " + candPath + "\n";
-    } else if (countAll == 0) {
+    if (countAll == 0) {
         std::cerr << "Warning: " + fPath + ": no k-mers of length " + std::to_string(cfg.kmerLen) +
                      " (empty, not FASTA, or every sequence shorter than k); it will get no signatures\n";
     } else if (countUnique == 0) {
@@ -871,7 +917,7 @@ void identifyUniqKmers(const UniqSketchConfig& cfg, const std::vector<std::strin
         tsvOut << candidatePath(cfg.outdir, refFiles[i]) << "\t"
                << refCount[i] << "\t" << i << "\n";
     }
-    tsvOut.close();
+    closeWritten(tsvOut, cfg.refstat);       // buildSketch reads it back
 
     std::cout << "Distinct BF actual fpr: " << std::setprecision(4) << std::fixed
               << std::pow(static_cast<double>(dbFilter.get_pop()) / cfg.m1(), cfg.nhash1) << "\n"
@@ -916,7 +962,7 @@ void identifyGroupUniqKmers(const UniqSketchConfig& cfg,
         tsvOut << candidatePath(cfg.outdir, groups[i][0]) << "\t"
                << refCount[i] << "\t" << i << "\n";
     }
-    tsvOut.close();
+    closeWritten(tsvOut, cfg.refstat);
 }
 
 /**
@@ -1071,6 +1117,47 @@ bool isTwoSafe(const UniqSketchConfig& cfg, const std::string& sig, const BloomF
 }
 
 /**
+ * A reference's candidates as selection takes them: the candidate file `fPath`
+ * read back (readCandidates) and held against this build's k and against the
+ * reference as it is now, with the reference's contigs, split as checkRef split
+ * them. False, with one line on stderr, for a file that cannot be read, a file
+ * written for another k, and a file whose contigs are not the reference's by
+ * number, name and length: a file cut at the end of a contig's record reads as
+ * a candidate file with fewer contigs, and a genome that changed since the
+ * candidates were written is refused rather than mis-read. A file without a
+ * candidate is taken as it is and its reference is not read: `contigs` stays
+ * empty.
+ *
+ * @param contigs  Receives the reference's sequences (with the wrap pad of --circular).
+ */
+inline bool loadCandidates(const UniqSketchConfig& cfg, const std::string& fPath, CandidateSet& cand,
+                           std::vector<std::string>& contigs) {
+    if (!readCandidates(fPath, cand)) return false;
+    if (cand.total == 0) return true;
+    if (cand.k != cfg.kmerLen) {
+        std::cerr << "Error: " + fPath + " was written for k=" + std::to_string(cand.k) +
+                     ", not k=" + std::to_string(cfg.kmerLen) + "\n";
+        return false;
+    }
+    std::vector<std::string> names;
+    std::vector<size_t> trueLens;
+    scanFasta(cand.refPath, [&](const std::string& header, std::string& seq, size_t trueLen) {
+        names.push_back(header);
+        trueLens.push_back(trueLen);
+        contigs.push_back(std::move(seq));
+    }, wrapPad(cfg));
+    bool same = contigs.size() == cand.runs.size();
+    for (size_t r = 0; same && r < cand.runs.size(); r++)
+        same = trueLens[r] == cand.runs[r].seqLen && names[r] == cand.runs[r].name;
+    if (!same) {
+        std::cerr << "Error: " + cand.refPath + " does not match the candidates in " + fPath +
+                     " (changed since the build started?)\n";
+        return false;
+    }
+    return true;
+}
+
+/**
  * Extract the unique k-mer set for a given reference.
  *
  * @param fPath  Path to a reference's candidate file (see CandidateWriter).
@@ -1083,34 +1170,14 @@ bool isTwoSafe(const UniqSketchConfig& cfg, const std::string& sig, const BloomF
  */
 SketchStat getUniqSet(const UniqSketchConfig& cfg, const std::string& fPath, unsigned refId,
                       std::ostream& out, const BloomFilter& dbFilter) {
+    // The candidate file is one this build wrote a moment ago. One that cannot be
+    // read back, is of another k or does not fit its reference (loadCandidates)
+    // ends the build: each was said and passed over, the reference got no
+    // signature and the build its exit status 0.
     CandidateSet cand;
-    if (!readCandidates(fPath, cand)) return {0, 0};
-    if (cand.total == 0) return {0, 0};
-    if (cand.k != cfg.kmerLen) {
-        std::cerr << "Error: " << fPath << " was written for k=" << cand.k
-                  << ", not k=" << cfg.kmerLen << "\n";
-        return {0, 0};
-    }
-
-    // The contigs, split as checkRef split them. A genome that changed since
-    // the candidates were written is refused rather than mis-read.
     std::vector<std::string> contigs;
-    std::vector<std::string> names;
-    std::vector<size_t> trueLens;
-    scanFasta(cand.refPath, [&](const std::string& header, std::string& seq, size_t trueLen) {
-        names.push_back(header);
-        trueLens.push_back(trueLen);
-        contigs.push_back(std::move(seq));
-    }, wrapPad(cfg));
-    bool same = contigs.size() == cand.runs.size();
-    for (size_t r = 0; same && r < cand.runs.size(); r++)
-        same = trueLens[r] == cand.runs[r].seqLen && names[r] == cand.runs[r].name;
-    if (!same) {
-        std::cerr << "Error: " << cand.refPath << " does not match the candidates in " << fPath
-                  << " (changed since the build started?)\n";
-        return {0, 0};
-    }
-    names = std::vector<std::string>();
+    if (!loadCandidates(cfg, fPath, cand, contigs)) exit(EXIT_FAILURE);
+    if (cand.total == 0) return {0, 0};
 
     // Candidates in the order selection walks them: by contig name, as the
     // sketch's contig column compares (byte order, shorter first on a tie),

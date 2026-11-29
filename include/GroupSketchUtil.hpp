@@ -232,6 +232,7 @@ inline void writeGroupSketch(const std::string& path, const std::vector<GroupSig
         for (size_t i = 0; i < s.carriers.size(); i++) out << (i ? "," : "") << s.carriers[i];
         out << "\t" << s.node << "\n";
     }
+    closeWritten(out, path);
 }
 
 /**
@@ -379,6 +380,7 @@ inline size_t buildGroupSketch(const UniqSketchConfig& cfg, const std::vector<Tr
             for (size_t i = 0; i < dl.size(); i++)
                 stat << candidatePath(gcfg[gi].outdir, refFiles[dl[i]]) << "\t"
                      << candCount[gi][i] << "\t" << dl[i] << "\n";
+            closeWritten(stat, gcfg[gi].refstat);
         }
         batchStart = batchEnd;
     }
@@ -705,8 +707,16 @@ inline void reportReachability(const UniqSketchConfig& cfg, const std::vector<Tr
                 out << "\n";
                 ++ln;
             }
-            in.close(); out.close();
-            std::rename(tmp.c_str(), path.c_str());
+            in.close();
+            // The copy takes the sketch's place only if it is whole and the rename
+            // succeeds. Neither was looked at: where the copy could not be written
+            // the sketch kept its six columns, in which the query reads every
+            // signature as the node's own, and the build ended with exit status 0.
+            closeWritten(out, tmp);
+            if (std::rename(tmp.c_str(), path.c_str()) != 0) {
+                std::cerr << "Error: could not replace " + path + " with " + tmp + ", its copy with the carriers column\n";
+                exit(EXIT_FAILURE);
+            }
         }
         std::cerr << "Node carriers: " << withCarriers << " of " << sigSeq.size()
                   << " level signatures have carriers (" << carrierEntries << " carrier entries); "
