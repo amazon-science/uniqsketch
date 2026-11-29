@@ -467,15 +467,28 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
                          "globally unique signatures only\n";
         }
         groupDropped.assign(groupSigs.size(), 0);
-        for (unsigned g = 0; g < groupSigs.size(); g++) {
-            if (leafHash.count(groupSigs[g].seq)) { groupDropped[g] = 1; continue; }
-            index.add(groupSigs[g].seq, groupBase + g, NO_SLOT);
-        }
+        // The screen is a lookup per group signature in the leaf level's map, each
+        // one a memory access that misses the cache (5.6 M lookups on 5 493 genomes,
+        // 1.9 to 2.5 s of the load in one thread with the adding): the lookups run
+        // on the team, the map only read, and the entries are added in the
+        // signatures' order as before.
+        #pragma omp parallel for schedule(static) num_threads(static_cast<int>(cfg.threads))
+        for (unsigned g = 0; g < groupSigs.size(); g++)
+            if (leafHash.count(groupSigs[g].seq)) groupDropped[g] = 1;
+        for (unsigned g = 0; g < groupSigs.size(); g++)
+            if (!groupDropped[g]) index.add(groupSigs[g].seq, groupBase + g, NO_SLOT);
         index.numTargets += static_cast<unsigned>(groupSigs.size());
     }
     const unsigned carriedBase = index.numTargets;
     for (unsigned j = 0; j < carriedSigs.size(); j++) index.add(*carriedSigs[j].seq, carriedBase + j, NO_SLOT);
     index.numTargets += static_cast<unsigned>(carriedSigs.size());
+    // The leaf level's seq -> ref map has screened the group signatures and is not
+    // read again: 7.6 M nodes on 5 493 genomes, 1.3 to 1.5 s to free, which is done
+    // beside the sort like the other levels' maps.
+    {
+        auto* doomed = new SketchHash(std::move(levelHash.back()));
+        freeing.emplace_back([doomed] { delete doomed; });
+    }
     levelHash.clear();
     index.finalize();
     for (std::thread& t : freeing) t.join();
