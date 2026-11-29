@@ -33,7 +33,7 @@ of a uniqsketch --cluster build of the same genomes, queried with reads of a
 member that the clustering left out of it. Nothing is committed but the
 generators and the expectations; the whole run takes a few seconds.
 
-Three stages, so that a failure says what moved:
+Four stages, so that a failure says what moved:
   INDEX  the index holds the structures the samples rely on (read from the index
          files, by name; nothing here depends on the leaf numbering or on which
          k-mers were selected);
