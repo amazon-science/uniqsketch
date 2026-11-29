@@ -20,6 +20,7 @@
 #include "NodeCarrierUtil.hpp"
 #include "ClusterUtil.hpp"
 #include "OptionUtil.hpp"
+#include "SketchLineUtil.hpp"
 
 int main() {
     std::cerr << "START: Test headers compose in one TU... \t";

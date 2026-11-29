@@ -448,8 +448,9 @@ inline size_t buildGroupSketch(const UniqSketchConfig& cfg, const std::vector<Tr
 
 /**
  * Load sketch_group.tsv. Returns an empty vector when the file is absent. Lines
- * with fewer than the eight fields are skipped, as the stream-based parser this
- * replaced skipped them (an istringstream per line cost 0.4 s on 200 k lines).
+ * with fewer than the eight fields (splitSketchLine) are skipped, as the
+ * stream-based parser this replaced skipped them (an istringstream per line cost
+ * 0.4 s on 200 k lines).
  */
 inline std::vector<GroupSignature> loadGroupSketch(const std::string& path, unsigned threads = 1,
                                                    uint64_t minChunk = 64u << 20) {
@@ -481,27 +482,21 @@ inline std::vector<GroupSignature> loadGroupSketch(const std::string& path, unsi
             }
         }
         std::string line;
-        std::vector<std::pair<size_t, size_t>> f(8);
+        SketchField f[SKETCH_COLUMNS];
         while (pos < end && std::getline(in, line)) {
             pos += line.size() + 1;
-            size_t n = 0, i = 0;
-            while (n < 8) {
-                while (i < line.size() && (line[i] == '\t' || line[i] == ' ')) ++i;
-                if (i >= line.size()) break;
-                size_t b = i;
-                while (i < line.size() && line[i] != '\t' && line[i] != ' ') ++i;
-                f[n++] = {b, i - b};
-            }
-            if (n < 8) continue;
+            // The fields point into the line, whose terminator ends the last of
+            // them for strtoul.
+            if (splitSketchLine(line.c_str(), line.c_str() + line.size(), SKETCH_COLUMNS, f) < SKETCH_COLUMNS) continue;
             GroupSignature g;
-            g.seq.assign(line, f[0].first, f[0].second);
-            g.refId = static_cast<unsigned>(std::strtoul(line.c_str() + f[1].first, nullptr, 10));
-            g.refName.assign(line, f[2].first, f[2].second);
-            g.contig.assign(line, f[4].first, f[4].second);
-            g.pos = static_cast<unsigned>(std::strtoul(line.c_str() + f[5].first, nullptr, 10));
-            if (line[f[6].first] != '-') {
-                const char* p = line.c_str() + f[6].first;
-                const char* e = p + f[6].second;
+            g.seq.assign(f[SKETCH_SEQ].begin, f[SKETCH_SEQ].end);
+            g.refId = static_cast<unsigned>(std::strtoul(f[SKETCH_REF_ID].begin, nullptr, 10));
+            g.refName.assign(f[SKETCH_REF_NAME].begin, f[SKETCH_REF_NAME].end);
+            g.contig.assign(f[SKETCH_CONTIG].begin, f[SKETCH_CONTIG].end);
+            g.pos = static_cast<unsigned>(std::strtoul(f[SKETCH_POS].begin, nullptr, 10));
+            if (*f[SKETCH_CARRIERS].begin != '-') {
+                const char* p = f[SKETCH_CARRIERS].begin;
+                const char* e = f[SKETCH_CARRIERS].end;
                 while (p < e) {
                     char* q = nullptr;
                     unsigned long v = std::strtoul(p, &q, 10);
@@ -510,7 +505,7 @@ inline std::vector<GroupSignature> loadGroupSketch(const std::string& path, unsi
                     p = (q < e && *q == ',') ? q + 1 : q;
                 }
             }
-            g.node.assign(line, f[7].first, f[7].second);
+            g.node.assign(f[SKETCH_NODE].begin, f[SKETCH_NODE].end);
             part[c].push_back(std::move(g));
         }
     }

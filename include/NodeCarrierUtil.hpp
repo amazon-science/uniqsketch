@@ -88,6 +88,7 @@
 #include "UniqSketchUtil.hpp"
 #include "TreeSketchUtil.hpp"
 #include "FileUtil.hpp"
+#include "SketchLineUtil.hpp"
 
 /**
  * Carriers recorded in a level sketch: seq -> leaf ids of the genomes outside the node
@@ -98,13 +99,15 @@ inline std::unordered_map<std::string, std::vector<unsigned>> loadLevelCarriers(
     std::unordered_map<std::string, std::vector<unsigned>> out;
     std::ifstream in(path);
     std::string line;
+    SketchField field[SKETCH_COLUMNS];
     while (std::getline(in, line)) {
-        size_t p = 0;
-        for (int f = 0; f < 6 && p != std::string::npos; f++) p = line.find('\t', p + (f ? 1 : 0));
-        if (p == std::string::npos || p + 1 >= line.size() || line[p + 1] == '-') continue;
+        // The fields point into the line, whose terminator ends the last of them
+        // for strtoul.
+        if (splitSketchLine(line.c_str(), line.c_str() + line.size(), SKETCH_CARRIERS + 1, field) <= SKETCH_CARRIERS ||
+            *field[SKETCH_CARRIERS].begin == '-') continue;
         std::vector<unsigned> c;
-        const char* s = line.c_str() + p + 1;
-        const char* end = line.c_str() + line.size();
+        const char* s = field[SKETCH_CARRIERS].begin;
+        const char* end = field[SKETCH_CARRIERS].end;
         while (s < end) {
             char* q = nullptr;
             unsigned long v = std::strtoul(s, &q, 10);
@@ -112,7 +115,7 @@ inline std::unordered_map<std::string, std::vector<unsigned>> loadLevelCarriers(
             c.push_back(static_cast<unsigned>(v));
             s = (q < end && *q == ',') ? q + 1 : q;
         }
-        if (!c.empty()) out.emplace(line.substr(0, line.find('\t')), std::move(c));
+        if (!c.empty()) out.emplace(std::string(field[SKETCH_SEQ].begin, field[SKETCH_SEQ].end), std::move(c));
     }
     return out;
 }
@@ -132,7 +135,8 @@ inline unsigned defaultNodeCarriers(size_t leaves) {
  * such strain's 146 signatures took 15 494 hits from 304 reads at 99 % abundance),
  * and the number of signatures says nothing about how often they are seen; the
  * number of loci does. The leaf sketch is read once more for the positions, which
- * loadSketch does not keep (hand-split, as there; 22 M lines at 5 493 genomes).
+ * loadSketch does not keep (split by splitSketchLine, as there; 22 M lines at
+ * 5 493 genomes).
  */
 inline std::vector<unsigned> countSignatureLoci(std::vector<std::vector<std::pair<uint64_t, uint32_t>>> pos,
                                                 size_t nLeaves,
@@ -145,21 +149,15 @@ inline std::vector<unsigned> countSignatureLoci(const std::string& leafSketch, s
     const std::hash<std::string> hs;
     std::ifstream in(leafSketch);
     std::string line;
-    std::vector<std::pair<size_t, size_t>> field(6);
+    SketchField field[SKETCH_COLUMNS];
     while (std::getline(in, line)) {
-        size_t n = 0, i = 0;
-        while (n < 6) {
-            while (i < line.size() && (line[i] == '\t' || line[i] == ' ')) ++i;
-            if (i >= line.size()) break;
-            size_t b = i;
-            while (i < line.size() && line[i] != '\t' && line[i] != ' ') ++i;
-            field[n++] = {b, i - b};
-        }
-        if (n < 6) continue;
-        const unsigned long refId = std::strtoul(line.c_str() + field[1].first, nullptr, 10);
+        // The fields point into the line, whose terminator ends the last of them
+        // for strtoul.
+        if (splitSketchLine(line.c_str(), line.c_str() + line.size(), SKETCH_POS + 1, field) <= SKETCH_POS) continue;
+        const unsigned long refId = std::strtoul(field[SKETCH_REF_ID].begin, nullptr, 10);
         if (refId >= nLeaves) continue;
-        pos[refId].push_back({hs(line.substr(field[4].first, field[4].second)),
-                              static_cast<uint32_t>(std::strtoul(line.c_str() + field[5].first, nullptr, 10))});
+        pos[refId].push_back({hs(std::string(field[SKETCH_CONTIG].begin, field[SKETCH_CONTIG].end)),
+                              static_cast<uint32_t>(std::strtoul(field[SKETCH_POS].begin, nullptr, 10))});
     }
     return countSignatureLoci(std::move(pos), nLeaves, extra, gap);
 }

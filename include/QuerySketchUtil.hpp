@@ -26,6 +26,7 @@
 #include "BloomFilter.hpp"
 #include "ntHashIterator.hpp"
 #include "FileUtil.hpp"
+#include "SketchLineUtil.hpp"
 
 #include "kseq_gz.h"
 
@@ -111,9 +112,9 @@ using SignaturePositions = std::vector<std::vector<std::pair<uint64_t, uint32_t>
  * Parse the lines of a sketch file that start in [begin, end) into `part`.
  * Fields: seq, refId, refName, numRef, contig, pos, and in a level sketch of an
  * index with node carriers a seventh, the carriers (NodeCarrierUtil.hpp), read when
- * `withCarriers`. Split on whitespace by hand: an istringstream per line cost 1.2 us,
- * which on a 120-genome tree index (1.5 M signatures over five files) was 1.8 s of
- * the query.
+ * `withCarriers`. Split by splitSketchLine (SketchLineUtil.hpp): an istringstream
+ * per line cost 1.2 us, which on a 120-genome tree index (1.5 M signatures over
+ * five files) was 1.8 s of the query.
  */
 inline void parseSketchRange(const std::string& fPath, uint64_t begin, uint64_t end, bool withCarriers,
                              bool withPositions, SketchPart& part) {
@@ -129,33 +130,28 @@ inline void parseSketchRange(const std::string& fPath, uint64_t begin, uint64_t 
             pos += skip.size() + 1;
         }
     }
-    const size_t want = withCarriers ? 7 : 6;
-    std::vector<std::pair<size_t, size_t>> field(want);
+    const size_t want = withCarriers ? SKETCH_CARRIERS + 1 : SKETCH_POS + 1;
+    SketchField field[SKETCH_COLUMNS];
     std::string line;
     while (pos < end && std::getline(in, line)) {
         pos += line.size() + 1;
-        size_t n = 0, i = 0;
-        while (n < want) {
-            while (i < line.size() && (line[i] == '\t' || line[i] == ' ')) ++i;
-            if (i >= line.size()) break;
-            size_t b = i;
-            while (i < line.size() && line[i] != '\t' && line[i] != ' ') ++i;
-            field[n++] = {b, i - b};
-        }
+        // The fields point into the line, whose terminator ends the last of them
+        // for strtoul.
+        const size_t n = splitSketchLine(line.c_str(), line.c_str() + line.size(), want, field);
         auto number = [&](size_t f, unsigned& out) {
             char* e = nullptr;
-            unsigned long v = std::strtoul(line.c_str() + field[f].first, &e, 10);
-            if (e != line.c_str() + field[f].first + field[f].second) return false;
+            unsigned long v = std::strtoul(field[f].begin, &e, 10);
+            if (e != field[f].end) return false;
             out = static_cast<unsigned>(v);
             return true;
         };
         unsigned refId = 0, refNum = 0, p = 0;
-        if (n < 6 || !number(1, refId) || !number(3, refNum) || !number(5, p)) {
+        if (n <= SKETCH_POS || !number(SKETCH_REF_ID, refId) || !number(SKETCH_NUM_REF, refNum) || !number(SKETCH_POS, p)) {
             part.badLine = line;
             part.bad = true;
             return;
         }
-        std::string uniqSeq = line.substr(field[0].first, field[0].second);
+        std::string uniqSeq(field[SKETCH_SEQ].begin, field[SKETCH_SEQ].end);
         if (part.init) {
             part.kmerLen = static_cast<unsigned>(uniqSeq.length());
             part.refNum = refNum;
@@ -164,15 +160,15 @@ inline void parseSketchRange(const std::string& fPath, uint64_t begin, uint64_t 
             part.init = false;
         }
         if (refId >= part.sig.size()) { part.sig.resize(refId + 1); part.ref.resize(refId + 1); }
-        part.ref[refId].assign(line, field[2].first, field[2].second);
+        part.ref[refId].assign(field[SKETCH_REF_NAME].begin, field[SKETCH_REF_NAME].end);
         if (withPositions) {
             if (part.pos.size() < part.sig.size()) part.pos.resize(part.sig.size());
-            part.pos[refId].push_back({hs(line.substr(field[4].first, field[4].second)), p});
+            part.pos[refId].push_back({hs(std::string(field[SKETCH_CONTIG].begin, field[SKETCH_CONTIG].end)), p});
         }
-        if (withCarriers && n == 7 && line[field[6].first] != '-') {
+        if (withCarriers && n > SKETCH_CARRIERS && *field[SKETCH_CARRIERS].begin != '-') {
             std::vector<unsigned> c;
-            const char* q = line.c_str() + field[6].first;
-            const char* e = q + field[6].second;
+            const char* q = field[SKETCH_CARRIERS].begin;
+            const char* e = field[SKETCH_CARRIERS].end;
             while (q < e) {
                 char* r = nullptr;
                 unsigned long v = std::strtoul(q, &r, 10);

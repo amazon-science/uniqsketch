@@ -1342,6 +1342,72 @@ void testParallelSortPaths() {
 #endif
 }
 
+void testSketchLineSplit() {
+    std::cerr << "START: Test the split of a sketch line... \t";
+
+    /*
+    splitSketchLine is where the query's readers of a sketch find the fields of a line
+    (the build's own passes over the sketches it writes split by hand, GroupSketchUtil.hpp).
+    A line as uniqsketch writes it gives its fields; the readers ask for six, seven or
+    eight of them and judge a shorter line themselves, so the number found is what a
+    malformed line is told by: a line cut inside a field or after one, an empty line,
+    a line of blanks, a line with one field. A run of blanks separates as one tab
+    does, blanks before the first field and after the last are passed over, and any
+    other byte (a carriage return, a NUL, a byte above 127) is part of its field.
+    Nothing at the line's end or after it is read: the lines here lie in a buffer
+    that goes on with a field of another line.
+    */
+    auto split = [](const std::string& text, size_t want) {
+        const std::string buffer = text + "\tNEXT\tLINE";            // what follows the line in its buffer
+        SketchField field[SKETCH_COLUMNS];
+        const size_t n = splitSketchLine(buffer.data(), buffer.data() + text.size(), want, field);
+        assert(n <= want);
+        std::vector<std::string> got;
+        for (size_t i = 0; i < n; i++) {
+            assert(field[i].begin >= buffer.data() && field[i].end <= buffer.data() + text.size());
+            assert(field[i].size() == static_cast<size_t>(field[i].end - field[i].begin) && field[i].size() > 0);
+            got.emplace_back(field[i].begin, field[i].end);
+        }
+        return got;
+    };
+    typedef std::vector<std::string> Fields;
+    const std::string leaf = "ACGTACGTAC\t3\tref_three\t8\tcontig_1\t157342";
+    const Fields six = {"ACGTACGTAC", "3", "ref_three", "8", "contig_1", "157342"};
+    Fields seven = six, eight = six;
+    seven.push_back("0,4,7");
+    eight.push_back("-");
+    eight.push_back("cluster_L1_ref");
+    assert(SKETCH_SEQ == 0 && SKETCH_REF_ID == 1 && SKETCH_REF_NAME == 2 && SKETCH_NUM_REF == 3 && SKETCH_CONTIG == 4 &&
+           SKETCH_POS == 5 && SKETCH_CARRIERS == 6 && SKETCH_NODE == 7 && SKETCH_COLUMNS == 8);
+
+    // The three kinds of line, each asked for its fields, for fewer and for more.
+    assert(split(leaf, 6) == six && split(leaf, 7) == six && split(leaf, 8) == six);
+    assert(split(leaf + "\t0,4,7", 7) == seven && split(leaf + "\t0,4,7", 6) == six && split(leaf + "\t0,4,7", 8) == seven);
+    assert(split(leaf + "\t-\tcluster_L1_ref", 8) == eight && split(leaf + "\t-\tcluster_L1_ref", 6) == six);
+    assert(split(leaf, 2) == Fields({"ACGTACGTAC", "3"}) && split(leaf, 0).empty());
+
+    // Lines that are cut or empty: the number of fields says so.
+    assert(split("", 6).empty() && split("\t", 6).empty() && split(" \t \t", 6).empty());
+    assert(split("ACGTACGTAC", 6) == Fields({"ACGTACGTAC"}));
+    assert(split("ACGTACGTAC\t3\tref_three\t8\tcontig_1", 6).size() == 5);
+    assert(split("ACGTACGTAC\t3\tref_three\t8\tcontig_1\t", 6).size() == 5);
+    assert(split("ACGTAC", 6) == Fields({"ACGTAC"}) && split(leaf.substr(0, 12), 6) == Fields({"ACGTACGTAC", "3"}));
+    assert(split(leaf + "\t-", 8).size() == 7);                       // a within-group line without its node
+
+    // Blanks: runs, spaces, before the first field and after the last.
+    assert(split("ACGTACGTAC\t\t3 ref_three \t 8\tcontig_1  157342", 6) == six);
+    assert(split(" \t" + leaf, 6) == six && split(leaf + "\t", 6) == six && split(leaf + " \t ", 7) == six);
+    assert(split(leaf + "\t\t0,4,7\t", 7) == seven);
+
+    // Any other byte belongs to its field.
+    assert(split(leaf + "\r", 6).back() == "157342\r" && split(leaf + "\t-\r", 7).back() == "-\r");
+    assert(split(std::string("AC\0GT\t3", 7), 6) == Fields({std::string("AC\0GT", 5), "3"}));
+    assert(split("\xef\xbb\xbf" + leaf, 6).front() == "\xef\xbb\xbf" "ACGTACGTAC");
+    assert(split("ACGT\vAC\t3\n4", 6) == Fields({"ACGT\vAC", "3\n4"}));
+
+    std::cerr << "PASSED: Test the split of a sketch line\n";
+}
+
 int main() {
     QuerySketchConfig cfg;
     cfg.ref = "expected_out_uniqsketch.txt";
@@ -1376,6 +1442,7 @@ int main() {
     testSolidReadPass(cfg);
     testFlatBreadthFloor(cfg);
     testParallelSortPaths();
+    testSketchLineSplit();
 
     std::cerr << "QuerySketch: All tests PASSED!\n\n";
     return 0;
