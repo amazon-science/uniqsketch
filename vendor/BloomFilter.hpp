@@ -54,9 +54,10 @@ public:
      * @param fPath  Path to the stored Bloom filter file.
      */
     BloomFilter(size_t filterSize, unsigned hashNum, unsigned kmerSize, const char* fPath)
-        : m_filter(nullptr), m_size(filterSize), m_hashNum(hashNum), m_kmerSize(kmerSize) {
+        : m_filter(nullptr), m_size(filterSize), m_heldBytes(0), m_hashNum(hashNum), m_kmerSize(kmerSize) {
         size_t bytes = (m_size + CHAR_BIT - 1) / CHAR_BIT;
         m_filter = new unsigned char[bytes];
+        m_heldBytes = bytes;
         std::ifstream file(fPath, std::ios::in | std::ios::binary);
         file.seekg(0, std::ios::beg);
         file.read(reinterpret_cast<char*>(m_filter), bytes);
@@ -71,9 +72,34 @@ public:
      * @param kmerSize  K-mer size used to build the filter.
      */
     BloomFilter(size_t filterSize, unsigned hashNum, unsigned kmerSize)
-        : m_filter(nullptr), m_size(filterSize), m_hashNum(hashNum), m_kmerSize(kmerSize) {
+        : m_filter(nullptr), m_size(filterSize), m_heldBytes(0), m_hashNum(hashNum), m_kmerSize(kmerSize) {
         size_t bytes = (m_size + CHAR_BIT - 1) / CHAR_BIT;
         m_filter = new unsigned char[bytes]();
+        m_heldBytes = bytes;
+    }
+
+    /**
+     * Make this the empty filter of filterSize bits, with the hash count and k-mer
+     * size it has: the blocked filter's reset() for this layout, so that a caller
+     * which keeps a filter and resets it (GroupScanner's group-private pair)
+     * compiles against either class. A hash value's bit is hVal % filterSize, so
+     * with the size of a constructed filter and every bit of it cleared this is
+     * bit for bit that filter. The array is kept when the new filter fits in it
+     * and replaced only to grow, the old one released first.
+     *
+     * @param filterSize  Bit size of the Bloom filter.
+     */
+    void reset(size_t filterSize) {
+        const size_t bytes = (filterSize + CHAR_BIT - 1) / CHAR_BIT;
+        if (bytes > m_heldBytes) {
+            delete[] m_filter;
+            m_filter = nullptr;
+            m_size = m_heldBytes = 0;
+            m_filter = new unsigned char[bytes];
+            m_heldBytes = bytes;
+        }
+        m_size = filterSize;
+        std::memset(m_filter, 0, bytes);
     }
 
     // Non-copyable
@@ -244,6 +270,7 @@ public:
     unsigned char* getFilter() { return m_filter; }
     size_t sizeBits() const { return m_size; }
     size_t sizeBytes() const { return (m_size + CHAR_BIT - 1) / CHAR_BIT; }
+    size_t heldBytes() const { return m_heldBytes; }   // the array: sizeBytes(), or more after a reset() to a smaller filter
 
     // Same partition interface as the blocked filter, so callers compile against
     // either class. A k-mer's bits are spread over the whole filter here, so
@@ -280,6 +307,7 @@ private:
 
     unsigned char* m_filter;
     size_t m_size;
+    size_t m_heldBytes;         // bytes of the array: those of m_size bits, or more after a reset() to a smaller filter
     unsigned m_hashNum;
     unsigned m_kmerSize;
 };

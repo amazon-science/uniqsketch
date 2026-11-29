@@ -70,16 +70,45 @@ public:
      * whole number of 512-bit blocks and then to a multiple of PARTITIONS blocks.
      */
     BlockedBloomFilter(size_t filterSize, unsigned hashNum, unsigned kmerSize)
-        : m_filter(nullptr), m_hashNum(hashNum), m_kmerSize(kmerSize) {
-        m_blocks = (filterSize + BLOCK_BITS - 1) / BLOCK_BITS;
-        m_blocks = (m_blocks + PARTITIONS - 1) / PARTITIONS * PARTITIONS;
-        if (m_blocks == 0) m_blocks = PARTITIONS;
+        : m_filter(nullptr), m_size(0), m_blocks(0), m_heldBlocks(0), m_hashNum(hashNum), m_kmerSize(kmerSize) {
+        reset(filterSize);
+    }
+
+    /**
+     * Make this the empty filter of (at least) filterSize bits, with the hash
+     * count and k-mer size it has, in the memory the object holds when the filter
+     * fits in it. The constructor is this call on an object that holds none, so
+     * the block count, which is what maps a k-mer to its block, is the one a
+     * filter constructed with this size has; exactly those blocks are cleared,
+     * and the filter is bit for bit the constructed one.
+     *
+     * The memory is released and taken anew only to grow, the old one first so
+     * that the two are never held together, and is given back by the destructor
+     * alone. Blocks held beyond the filter's are not part of it: block(),
+     * sizeBytes(), storeFilter and get_pop go by the block count.
+     *
+     * For a caller that needs one empty filter after another, of sizes that vary
+     * (GroupScanner's group-private pair): a new filter each time is a munmap of
+     * the old one and a page fault for every page of the new.
+     */
+    void reset(size_t filterSize) {
+        size_t blocks = (filterSize + BLOCK_BITS - 1) / BLOCK_BITS;
+        blocks = (blocks + PARTITIONS - 1) / PARTITIONS * PARTITIONS;
+        if (blocks == 0) blocks = PARTITIONS;
+        if (blocks > m_heldBlocks) {
+            std::free(m_filter);
+            m_filter = nullptr;
+            m_size = m_blocks = m_heldBlocks = 0;
+            void* p = nullptr;
+            if (posix_memalign(&p, BLOCK_BYTES, blocks * BLOCK_BYTES) != 0 || !p)
+                throw std::bad_alloc();
+            m_filter = static_cast<uint64_t*>(p);
+            m_heldBlocks = blocks;
+        }
+        m_blocks = blocks;
         m_size = m_blocks * BLOCK_BITS;
         const size_t bytes = m_blocks * BLOCK_BYTES;
-        void* p = nullptr;
-        if (posix_memalign(&p, BLOCK_BYTES, bytes) != 0 || !p)
-            throw std::bad_alloc();
-        m_filter = static_cast<uint64_t*>(p);
+        char* const p = reinterpret_cast<char*>(m_filter);
         // Zeroing a gigabyte-scale filter (a tree level's distinct filter, a
         // group's "seen" filter) on one thread held every other thread at the
         // start of each phase. Clear it in parallel when no parallel region is
@@ -96,7 +125,7 @@ public:
 #endif
         #pragma omp parallel for schedule(static) if(par)
         for (size_t c = 0; c < chunks; c++) {
-            std::memset(reinterpret_cast<char*>(p) + c * CHUNK, 0, std::min(CHUNK, bytes - c * CHUNK));
+            std::memset(p + c * CHUNK, 0, std::min(CHUNK, bytes - c * CHUNK));
         }
     }
 
@@ -238,8 +267,9 @@ public:
     unsigned getKmerSize() const { return m_kmerSize; }
     unsigned char* getFilter() { return reinterpret_cast<unsigned char*>(m_filter); }
     size_t sizeBits() const { return m_size; }
-    size_t sizeBytes() const { return m_blocks * BLOCK_BYTES; }   // the allocation, not the request
+    size_t sizeBytes() const { return m_blocks * BLOCK_BYTES; }   // the filter's blocks, not the request
     size_t blockCount() const { return m_blocks; }
+    size_t heldBytes() const { return m_heldBlocks * BLOCK_BYTES; }   // the memory held: sizeBytes(), or more after a reset() to a smaller filter
 
     /**
      * Partition of a k-mer: the leading PARTITION_BITS of h0, i.e. the high 64
@@ -278,6 +308,7 @@ private:
     uint64_t* m_filter;
     size_t m_size;
     size_t m_blocks;
+    size_t m_heldBlocks;        // blocks of memory held: m_blocks, or more after a reset() to a smaller filter
     unsigned m_hashNum;
     unsigned m_kmerSize;
 };

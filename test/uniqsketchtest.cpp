@@ -301,6 +301,179 @@ void testGroupScanIdentical() {
     std::cerr << "PASSED: Test group scan identical to serial on any thread count\n";
 }
 
+// The scanner's pair of group-private filters, kept from group to group and from
+// one load to the next (GroupScanner::loadGroup) where every group had a pair of
+// its own: the distinct and solid filters must still be those of the serial scan,
+// which constructs a pair per group (loadBFfaGroup).
+//
+// What a pair that kept bits of the group before it would do is made certain
+// here, not left to a false positive. Groups A and B have files of the same
+// sizes, so their filters have the same sizes and a k-mer falls on the same bits
+// in both, and B's representative holds a stretch of A's. Through a seen filter
+// with A's bits that stretch would not be B's to admit: it would miss the solid
+// filter, where a k-mer of two groups belongs, and in a load of B that follows a
+// load of A, into other filters, it would miss the distinct filter. Through a
+// representative's filter with A's bits it would be a repeat inside B's
+// representative, and that load would put all of it in the solid filter, where
+// only the part D holds as well belongs. C is larger than both (the pair has to
+// take more memory) and D smaller (the pair is emptied at a smaller size,
+// another block count).
+//
+// That the pair is kept is checked on the memory the scanner holds: after the
+// four groups it is that of C's pair, the largest, not that of D's, the last,
+// and it is still C's after a second load of smaller groups. A scanner refers
+// to its configuration, and a pair per group had the configuration's hash count
+// and k-mer length at each group; the kept pair has to follow them, so a load
+// after either has changed must give the serial scan's filters for the new
+// value and leave the scanner with a pair made for it (B's memory, not C's).
+//
+// The filters of these groups are 1.6 MB at most, below the size from which a
+// filter is cleared by several threads (eight chunks of 4 MB or more), so that
+// clearing is checked on a filter of its own at the end: 40 MB of a filter that
+// held 64 MB.
+void testGroupScanFiltersReused() {
+    std::cerr << "START: Test group scan with the group filters kept between groups... \t";
+    uint64_t s = 0xD1B54A32D192ED03ull;
+    auto rnd = [&s]() { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return s; };
+    auto dna = [&](size_t n) {
+        std::string d(n, 'A');
+        for (char& c : d) c = "ACGT"[rnd() & 3];
+        return d;
+    };
+    auto write = [](const std::string& path, const std::string& seq) {
+        std::ofstream out(path);
+        out << ">" << path << "\n" << seq << "\n";
+    };
+    const std::string stretch = dna(10000);
+    const std::vector<std::string> A = {"rgroup_a_rep.fa", "rgroup_a_mem.fa"};
+    const std::vector<std::string> B = {"rgroup_b_rep.fa", "rgroup_b_mem.fa"};
+    const std::vector<std::string> C = {"rgroup_c_rep.fa", "rgroup_c_m1.fa", "rgroup_c_m2.fa"};
+    const std::vector<std::string> D = {"rgroup_d_rep.fa", "rgroup_d_mem.fa"};
+    write(A[0], stretch + dna(20000));
+    write(A[1], dna(25000));
+    write(B[0], dna(20000) + stretch);
+    write(B[1], dna(25000));
+    write(C[0], dna(65000) + stretch);
+    write(C[1], dna(60000));
+    write(C[2], stretch + dna(50000));
+    write(D[0], dna(5000) + stretch.substr(0, 2500));
+    write(D[1], dna(4000));
+    assert(uncompressedSize(A[0]) == uncompressedSize(B[0]) && uncompressedSize(A[1]) == uncompressedSize(B[1]));
+
+    UniqSketchConfig cfg;
+    cfg.kmerLen = 31;
+    cfg.dbfSize = 350000;
+    cfg.sbfSize = 50000;
+    const unsigned nh = std::max(cfg.nhash1, cfg.nhash2);
+    const size_t dbBytes = BloomFilter(cfg.m1(), cfg.nhash1, cfg.kmerLen).sizeBytes();
+    auto bitsOf = [&](BloomFilter& db, BloomFilter& sb) {
+        std::string bits(reinterpret_cast<const char*>(db.getFilter()), db.sizeBytes());
+        bits.append(reinterpret_cast<const char*>(sb.getFilter()), sb.sizeBytes());
+        return bits;
+    };
+    // The serial scan's filters, and whether they hold the whole stretch.
+    struct Serial { std::string bits; bool stretchDistinct, stretchSolid; };
+    auto serial = [&](const std::vector<std::vector<std::string>>& gs) {
+        BloomFilter db(cfg.m1(), cfg.nhash1, cfg.kmerLen);
+        BloomFilter sb(cfg.m2(), cfg.nhash2, cfg.kmerLen);
+        for (const auto& g : gs) loadBFfaGroup(cfg, g, db, sb);
+        Serial r{bitsOf(db, sb), true, true};
+        for (ntHashIterator itr(stretch, nh, cfg.kmerLen); itr != itr.end(); ++itr) {
+            r.stretchDistinct = r.stretchDistinct && db.contains(*itr);
+            r.stretchSolid = r.stretchSolid && sb.contains(*itr);
+        }
+        return r;
+    };
+    auto scanned = [&](GroupScanner& scanner, const std::vector<std::vector<std::string>>& gs) {
+        BloomFilter db(cfg.m1(), cfg.nhash1, cfg.kmerLen);
+        BloomFilter sb(cfg.m2(), cfg.nhash2, cfg.kmerLen);
+        scanner.load(gs, db, sb);
+        return bitsOf(db, sb);
+    };
+    auto same = [&](const std::string& got, const std::string& want) {
+        // Standard filter: the groups go one per thread, each with a pair of its
+        // own, and only the distinct filter is the same in any order
+        // (testGroupScanIdentical).
+        return BloomFilter::kPartitioned ? got == want : got.compare(0, dbBytes, want, 0, dbBytes) == 0;
+    };
+    const std::vector<std::vector<std::string>> all = {A, B, C, D}, first = {C, A}, second = {B, D};
+    const Serial wantAll = serial(all), wantFirst = serial(first), wantSecond = serial(second);
+    // What a kept bit would change is there to change: the stretch is solid after
+    // the four groups; B and D alone put all of it in the distinct filter and not
+    // all of it in the solid one.
+    assert(wantAll.stretchSolid && wantSecond.stretchDistinct && !wantSecond.stretchSolid);
+    // The memory of a group's pair, as loadGroup sizes it; none is the scanner's
+    // with the standard filter, whose groups have pairs of their own.
+    auto pairBytes = [&](const std::vector<std::string>& g) {
+        if (!BloomFilter::kPartitioned) return size_t(0);
+        size_t bases = 0;
+        for (const std::string& f : g) bases += uncompressedSize(f);
+        return BloomFilter(seenFilterBits(cfg, bases), cfg.nhash1, cfg.kmerLen).sizeBytes() +
+               BloomFilter(uncompressedSize(g[0]) * 64, cfg.nhash1, cfg.kmerLen).sizeBytes();
+    };
+    assert(!BloomFilter::kPartitioned || (pairBytes(C) > pairBytes(B) && pairBytes(B) > pairBytes(D)));
+#ifdef _OPENMP
+    const int savedThreads = omp_get_max_threads();
+    omp_set_num_threads(8);
+#endif
+    {
+        GroupScanner one(cfg);
+        assert(one.pairBytesHeld() == 0);
+        assert(same(scanned(one, all), wantAll.bits));
+        assert(one.pairBytesHeld() == pairBytes(C));          // the largest pair's, after D's group
+        GroupScanner two(cfg, 15000);                         // several flushes within a group
+        assert(same(scanned(two, first), wantFirst.bits));
+        assert(same(scanned(two, second), wantSecond.bits));  // B after A, in a load of its own
+        assert(two.pairBytesHeld() == pairBytes(C));          // kept from one load to the next
+        // Two hashes where the loads before had five. With two, a group's filters
+        // take some k-mers for seen already that they would not with five (64 bits
+        // per k-mer: eight k-mers to a block of 512 bits, 16 of them set), and a
+        // pair left with five hashes gives other filters than the serial scan's.
+        const UniqSketchConfig was = cfg;
+        cfg.nhash1 = 2;
+        assert(same(scanned(two, second), serial(second).bits));
+        assert(two.pairBytesHeld() == pairBytes(B));          // made for this configuration, at B's sizes
+        // Then another k-mer length. No result depends on the one a group filter
+        // was made with (the scanner hands the filters hash values), so that the
+        // pair is made anew shows in its memory alone: B's again after C's.
+        assert(same(scanned(two, first), serial(first).bits));
+        assert(two.pairBytesHeld() == pairBytes(C));
+        cfg.kmerLen = 25;
+        assert(same(scanned(two, second), serial(second).bits));
+        assert(two.pairBytesHeld() == pairBytes(B));
+        cfg = was;
+    }
+    for (const auto& g : all)
+        for (const std::string& f : g) std::remove(f.c_str());
+
+    // A filter cleared by several threads (ten chunks of 4 MB, eight threads): 40 MB
+    // of one that held 64 MB, with bits all over it, against a constructed one:
+    // empty and in the memory it had, the same answers to the same inserts, and
+    // bit for bit the same after them.
+    {
+        std::vector<uint64_t> h(cfg.nhash1);
+        BloomFilter reused(size_t(64) << 23, cfg.nhash1, cfg.kmerLen);
+        for (int i = 0; i < 100000; i++) {
+            for (auto& v : h) v = rnd();
+            reused.insert(h.data());
+        }
+        const unsigned char* const at = reused.getFilter();
+        reused.reset(size_t(40) << 23);
+        assert(reused.getFilter() == at && reused.heldBytes() == size_t(64) << 20);
+        BloomFilter built(size_t(40) << 23, cfg.nhash1, cfg.kmerLen);
+        assert(reused.sizeBytes() == built.sizeBytes() && reused.get_pop() == 0);
+        for (int i = 0; i < 100000; i++) {
+            for (auto& v : h) v = rnd();
+            assert(reused.insert_make_change(h.data()) == built.insert_make_change(h.data()));
+        }
+        assert(std::equal(reused.getFilter(), reused.getFilter() + reused.sizeBytes(), built.getFilter()));
+    }
+#ifdef _OPENMP
+    omp_set_num_threads(savedThreads);
+#endif
+    std::cerr << "PASSED: Test group scan with the group filters kept between groups\n";
+}
+
 // Write `content` to `path` gzip-compressed.
 static void writeGzip(const std::string& path, const std::string& content) {
     gzFile g = gzopen(path.c_str(), "wb");
@@ -1107,6 +1280,7 @@ int main() {
     testIdentifyUniqKmers(cfg, refFiles);
     testGroupRepeatExclusion(cfg);
     testGroupScanIdentical();
+    testGroupScanFiltersReused();
     testKmerLookAhead();
     testKmerHashLoop();
     testScanFastaCaseFold();

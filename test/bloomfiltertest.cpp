@@ -272,6 +272,126 @@ void testBlockedLocalityAndSizing() {
     std::cerr << "PASSED: Test blocked filter locality, sizing, recall\n";
 }
 
+// reset(): the empty filter of a size, in the memory the object already holds.
+// GroupScanner keeps one pair of group-private filters and resets it for every
+// group at that group's sizes, where it constructed a pair per group, so a reset
+// filter has to be the constructed one of the same size: the same size, every
+// bit clear, and under the same inserts the same answer to every
+// insert_make_change and contains and the same bits at the end.
+//
+// The filters are thin (six bits per element, five hashes), so that many inserts
+// are answered "already there" by bits other k-mers set. The answers then depend
+// on which bits are set: a filter that kept a bit of what it held before, or put
+// a k-mer in another block or on another bit than the constructed one does,
+// would answer differently. The object is full of bits before every reset. The
+// sizes go down to another block count, back to the first, to one bit over a
+// whole number of bytes, up beyond the memory first taken (the object has to
+// take more), down again, to the smallest filter there is, up within the memory
+// held, over blocks that the reset before did not clear, and to the whole of
+// the memory held.
+//
+// The memory is checked too, being what the keeping is for (a filter constructed
+// per group was a munmap of the old one and a page fault for every page of the
+// new): the object holds the bytes of the largest filter it has been, at one
+// address for as long as the filters fit, and a reset clears the bytes of the
+// new filter and no others, so that a small group after a large one does not pay
+// for the large one's filter. The bytes it has to leave alone hold bits each time.
+template <typename Filter>
+static void checkResetIsConstructed() {
+    const unsigned NHASH = 5, K = 32;
+    uint64_t s = 0x2545F4914F6CDD1Dull;
+    auto next = [&s]() { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return s; };
+    Filter reused(300000, NHASH, K);
+    {
+        uint64_t h[NHASH];
+        for (int i = 0; i < 50000; i++) {
+            for (auto& v : h) v = next();
+            reused.insert(h);
+        }
+    }
+    for (size_t bits : {size_t(200000), size_t(300000), size_t(131073), size_t(2000000), size_t(700001),
+                        size_t(1), size_t(300000), size_t(2000000)}) {
+        assert(reused.get_pop() > 0);                     // what the reset has to clear
+        Filter built(bits, NHASH, K);
+        assert(built.heldBytes() == built.sizeBytes());
+        const size_t heldBefore = reused.heldBytes();
+        const unsigned char* const at = reused.getFilter();
+        const bool fits = built.sizeBytes() <= heldBefore;
+        // The bytes held beyond the new filter (none when it takes all of them or more).
+        const std::vector<unsigned char> beyond(at + std::min(built.sizeBytes(), heldBefore), at + heldBefore);
+        reused.reset(bits);
+        assert(reused.heldBytes() == std::max(heldBefore, built.sizeBytes()));
+        if (fits) {
+            assert(reused.getFilter() == at);
+            assert(std::equal(beyond.begin(), beyond.end(), at + built.sizeBytes()));
+            assert(beyond.empty() || std::any_of(beyond.begin(), beyond.end(), [](unsigned char b) { return b != 0; }));
+        }
+        assert(reused.sizeBits() == built.sizeBits() && reused.sizeBytes() == built.sizeBytes());
+        assert(reused.getHashNum() == NHASH && reused.getKmerSize() == K);
+        assert(reused.get_pop() == 0);
+        const unsigned char* bytes = reused.getFilter();
+        assert(std::all_of(bytes, bytes + reused.sizeBytes(), [](unsigned char b) { return b == 0; }));
+
+        const size_t n = std::max<size_t>(built.sizeBits() / 6, 64);
+        std::vector<uint64_t> hashes(n * NHASH);
+        for (auto& v : hashes) v = next();
+        size_t alreadyThere = 0;
+        for (size_t i = 0; i < n; i++) {
+            const uint64_t* h = &hashes[i * NHASH];
+            // Both forms of the insert: the scanner's replay uses the exclusive one.
+            const bool a = i % 2 ? reused.insert_make_change_exclusive(h) : reused.insert_make_change(h);
+            const bool b = i % 2 ? built.insert_make_change_exclusive(h) : built.insert_make_change(h);
+            assert(a == b);
+            alreadyThere += !a;
+        }
+        assert(alreadyThere > 0);                         // answers that came from other k-mers' bits
+        size_t found = 0;
+        uint64_t h[NHASH];
+        for (size_t i = 0; i < n; i++) {                  // k-mers that were not inserted
+            for (auto& v : h) v = next();
+            const bool a = reused.contains(h);
+            assert(a == built.contains(h));
+            found += a;
+        }
+        assert(found > 0);
+        for (size_t i = 0; i < n; i++) assert(reused.contains(&hashes[i * NHASH]));
+        assert(reused.get_pop() == built.get_pop());
+        assert(std::equal(bytes, bytes + reused.sizeBytes(), built.getFilter()));
+    }
+
+    // A filter read from a file holds its bytes as a constructed one does.
+    const char* path = "test_bf_reset.bin";
+    reused.storeFilter(path);
+    Filter loaded(reused.sizeBits(), NHASH, K, path);
+    std::remove(path);
+    assert(loaded.heldBytes() == loaded.sizeBytes() && loaded.get_pop() == reused.get_pop());
+}
+
+void testResetIsConstructed() {
+    std::cerr << "START: Test reset filter is the constructed one... \t";
+
+    checkResetIsConstructed<BlockedBloomFilter>();
+    checkResetIsConstructed<StandardBloomFilter>();
+
+    // The blocked filter's block count, which maps a k-mer to its block, is the
+    // constructed filter's at every size, not the one of the memory held, which
+    // stays the 6.4 MB first taken, where it was.
+    BlockedBloomFilter f(512 * 100000 + 1, 5, 32);
+    assert(f.blockCount() == 100096);
+    const unsigned char* const at = f.getFilter();
+    f.reset(1000);
+    assert(f.blockCount() == BlockedBloomFilter::PARTITIONS && f.sizeBits() == BlockedBloomFilter::PARTITIONS * 512);
+    f.reset(512 * 1000);
+    assert(f.blockCount() == 1024 && f.sizeBytes() == 1024 * 64);
+    f.reset(512 * 100000 + 1);
+    assert(f.blockCount() == 100096);
+    f.reset(0);
+    assert(f.blockCount() == BlockedBloomFilter::PARTITIONS);
+    assert(f.heldBytes() == 100096 * 64 && f.getFilter() == at);
+
+    std::cerr << "PASSED: Test reset filter is the constructed one\n";
+}
+
 int main() {
     initialize();
     testInsertContain();
@@ -281,6 +401,7 @@ int main() {
     testGetPop();
     testStoreLoad();
     testBlockedLocalityAndSizing();
+    testResetIsConstructed();
 
     std::cerr << "BloomFilter: All tests PASSED!\n\n";
     return 0;
