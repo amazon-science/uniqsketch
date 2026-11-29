@@ -1,8 +1,12 @@
 #ifndef TREESKETCHUTIL_HPP_
 #define TREESKETCHUTIL_HPP_
 
+#include <sys/stat.h>
+
 #include <algorithm>
+#include <cerrno>
 #include <climits>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <functional>
@@ -596,6 +600,163 @@ inline void recordMinhashSize(const std::string& buildParamsPath, unsigned sketc
     std::ofstream out(buildParamsPath, std::ios::app);
     out << "minhash_size\t" << sketchSize << "\n";
     closeWritten(out, buildParamsPath);
+}
+
+/**
+ * The format of a tree index: the number of the layout that uniqsketch --tree
+ * writes (the leaf sketch and the files of <outdir>) and the highest one that
+ * querysketch --tree reads. build_params.tsv names it in a line
+ * `index_format<TAB>N`, and a file without that line is format 1, the present
+ * layout: every index built so far is format 1 as it stands, and the file of a
+ * build is the one it always was (recordIndexFormat).
+ *
+ * The number is here so that a change of layout can be refused by a querysketch
+ * that does not know it. Without it nothing could: build_params.tsv had no such
+ * key and loadTreeBuildParams passes over a key it does not know, so a query
+ * reads of a later layout what it understands and returns 0. Measured in review
+ * with the querysketch of b7a7892 on copies of two stored indexes from which the
+ * level-sketch lines that repeat a leaf signature of the same reference were
+ * taken out, as a layout that keeps such a signature once would have them: on
+ * the 1 000-genome index 19 of 20 tables changed, 27 strain rows by up to 60.7 %
+ * of their hits and 77.7 % of their reads, with no row gained or lost and no
+ * message; on the 5 493-genome index a strain row went from 2 257 hits on 245
+ * reads to 1 718 on 87.
+ *
+ * A change of layout that a querysketch of the format before would misread takes
+ * the next number: uniqsketch then writes the line, and a querysketch that asks
+ * (indexFormatDefect) refuses the index unless it reads that format. One older
+ * than the key passes over the line like any other it does not know.
+ */
+static constexpr unsigned TREE_INDEX_FORMAT = 1;
+
+/**
+ * Append to build_params.tsv the line that names the index's format,
+ * `index_format<TAB>N`, after those writeTreeBuildParams wrote. Returns whether
+ * the line was written: the file opened, and the write and the close went
+ * through (a full disk may show only at the close).
+ */
+inline bool appendIndexFormat(const std::string& buildParamsPath, unsigned format) {
+    std::ofstream out(buildParamsPath, std::ios::app);
+    out << "index_format\t" << format << "\n";
+    out.close();
+    return !out.fail();
+}
+
+/**
+ * Record in build_params.tsv that the index is of format `format`
+ * (appendIndexFormat). The build calls this only for a format above 1. Format 1
+ * is the file without the line, so the build_params.tsv of a build, which is
+ * compared byte for byte with those of earlier builds (cmp_index.sh), is the one
+ * it always was.
+ *
+ * A line that cannot be written ends the build, with exit status 1 and a message
+ * naming the file, as a line that the file's other writers cannot write does
+ * (closeWritten in writeTreeBuildParams, recordMinhashSize and recordTreeFile):
+ * an index of a later layout that lacks this one is read as format 1 by every
+ * querysketch, with exit status 0.
+ */
+inline void recordIndexFormat(const std::string& buildParamsPath, unsigned format) {
+    if (appendIndexFormat(buildParamsPath, format)) return;
+    std::cerr << "Error: could not write the index's format (index_format) to " << buildParamsPath << "\n";
+    exit(EXIT_FAILURE);
+}
+
+/**
+ * Is the tree index whose build_params.tsv is `buildParamsPath` of a format this
+ * binary reads? Returns an empty string, or why it is not or cannot be said to
+ * be: the value in the file that says so, with the highest format read
+ * (TREE_INDEX_FORMAT), or what kept the file from being read. The query asks
+ * this before it reads any other file of the index and stops with the answer.
+ *
+ * A directory without the file (an index older than build_params.tsv) and a
+ * file without an `index_format` line are format 1. The value of such a line,
+ * the text after the tab, must be a plain integer from 1 to TREE_INDEX_FORMAT,
+ * digits and nothing else. Read as the other numbers of the file are, by
+ * std::stoul into an unsigned, `1.0` and `1x` would be format 1, 4294967297
+ * would be format 1 as well, and `x` would leave the default. Every such line
+ * is held to this, so a file that names two formats is refused for the one this
+ * binary does not read, wherever it stands. A carriage return before the line
+ * end is part of the line ending, as it is for the other keys of the file
+ * (loadTreeBuildParams): in a file saved with CRLF line endings the line is
+ * read as its number.
+ *
+ * A file that is there and cannot be opened, or cannot be read to its end, is
+ * refused with the system's reason: its index may be of any format. Taken as no
+ * file, which is how the query took it before, it made an index of a later
+ * layout one of format 1. "There" is a name in the directory (lstat), so a link
+ * to nothing is refused as well, and a directory whose names cannot be looked
+ * up is left to the query's next file. The file is read through a C stream,
+ * whose error flag tells a read that failed from the end of the file; a
+ * std::ifstream may give both as the end of the file.
+ *
+ * This is apart from loadTreeBuildParams, whose record is advisory: there a
+ * malformed value leaves a default and a key that is not known is passed over,
+ * `index_format` among them. The format is not advisory: it decides whether the
+ * rest of the index means what this binary takes it to mean.
+ */
+inline std::string indexFormatDefect(const std::string& buildParamsPath) {
+    const std::string key = "index_format\t";
+    const std::string highest = "this binary reads index formats up to " + std::to_string(TREE_INDEX_FORMAT);
+    const std::string needed = "; the index's format is read from it";
+    std::FILE* in = std::fopen(buildParamsPath.c_str(), "rb");
+    if (!in) {
+        const int why = errno;
+        struct stat entry;
+        if (lstat(buildParamsPath.c_str(), &entry) != 0) return std::string();       // no such file: format 1
+        return std::string("the file is there and cannot be opened (") + std::strerror(why) + ")" + needed;
+    }
+    // The whole file. A read that gives less than was asked for is the last: the
+    // end of the file, or a read that failed, and then errno is its reason.
+    std::string text;
+    char buf[4096];
+    size_t got;
+    int why;
+    do {
+        got = std::fread(buf, 1, sizeof buf, in);
+        why = errno;
+        text.append(buf, got);
+    } while (got == sizeof buf);
+    const bool failed = std::ferror(in) != 0;
+    std::fclose(in);
+    if (failed) return std::string("the file cannot be read to its end (") + std::strerror(why) + ")" + needed;
+
+    std::istringstream lines(text);
+    std::string line;
+    while (std::getline(lines, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.compare(0, key.size(), key) != 0) continue;
+        const std::string value = line.substr(key.size());
+        // The first digit that counts: none in an empty value, none in zeros.
+        const size_t first = value.find_first_not_of('0');
+        if (first == std::string::npos || value.find_first_not_of("0123456789") != std::string::npos) {
+            // The value as the message shows it: every byte that is not a printing
+            // ASCII character as an escape, and a backslash doubled, so that the
+            // value is printing ASCII whatever the file holds. Shown as it is, a
+            // carriage return in the value sends a terminal back to the start of
+            // the line, where the rest of the message overwrites the file name and
+            // the value; a byte from 0x80 on can be a control character to a
+            // terminal as well (0x9b, or c2 9b in UTF-8).
+            std::string shown;
+            for (const char c : value) {
+                const unsigned char u = static_cast<unsigned char>(c);
+                if (c == '\\') shown += "\\\\";
+                else if (c == '\r') shown += "\\r";
+                else if (c == '\t') shown += "\\t";
+                else if (u >= 0x20 && u < 0x7f) shown += c;
+                else {
+                    shown += "\\x";
+                    shown += "0123456789abcdef"[u >> 4];
+                    shown += "0123456789abcdef"[u & 15];
+                }
+            }
+            return "index_format `" + shown + "' is not a plain positive integer (" + highest + "; damaged index?)";
+        }
+        // More than ten digits is above any unsigned, and too long for std::stoull from twenty on.
+        if (value.size() - first > 10 || std::stoull(value) > TREE_INDEX_FORMAT)
+            return "index_format " + value + ": " + highest +
+                   " (use the querysketch of the uniqsketch version that built the index)";
+    }
+    return std::string();
 }
 
 /**

@@ -615,6 +615,15 @@ int main(int argc, char** argv) {
             bp.thresholds += std::to_string(treeThresholds[i]);
         }
         writeTreeBuildParams(treeBuildParamsPath(cfg.outdir), bp);
+        // The format of the index, from the second one on: format 1 is the file
+        // without the line, so the file of this build is the one it always was. The
+        // test is on the constant, here and not inside the function: at format 1 the
+        // call is compiled out and this tool is the binary it was (g++ 7.3.1 and GCC
+        // 10.5); with the test inside the function it was another file under both.
+        // A line that cannot be written ends the build inside the function, before
+        // any sketch is written. With that message and exit here, under the same
+        // condition, the tool was another file as well (GCC 10.5: 80 bytes of text).
+        if (TREE_INDEX_FORMAT > 1) recordIndexFormat(treeBuildParamsPath(cfg.outdir), TREE_INDEX_FORMAT);
         if (treeFileGiven) recordTreeFile(treeBuildParamsPath(cfg.outdir), treeFileArg);
         // A line for the sketch size only when the tree was clustered from sketches of
         // another size than the default: the file of a default build is compared byte

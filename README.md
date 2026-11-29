@@ -404,6 +404,11 @@ homopolymer filter, thresholds, Bloom filter layout) to `<outdir>/build_params.t
 full-resolution leaf sketch to `-o`. Query it with `querysketch --tree=DIR`
 (pointing at that output directory) together with `--ref` set to the leaf sketch;
 the query narrows candidates from the coarsest level down to individual references.
+The layout of these files has a number, the index's format. The present layout is
+format 1, and `build_params.tsv` names a format in a line `index_format` only from
+format 2 on: an index without the line is format 1, so the file of a build is the one
+it always was, and `querysketch --tree` refuses an index of a format it does not read
+(see [querysketch](#querysketch-1)).
 A tree build into the directory of an earlier tree index first removes that index's
 level sketches, `sketch_group.tsv` and `node_representatives.tsv`, or stops if it may
 not (see the end of the paragraph on `--tree-file` below).
@@ -720,6 +725,20 @@ abundance, both with `count` â‰¤ 20 where genuine single-read calls carried 24â€
 Flat indexes keep `--rcutoff=2`: they are usually built without a margin, and at a
 sibling's coverage of thousands, single-error reads on margin-1 signatures are
 routine.
+
+**The index's format.** Before it reads anything else of a tree index,
+`querysketch --tree` asks `build_params.tsv` for the index's format: an index without
+the file, or with a file that has no `index_format` line, is format 1, the layout
+this version writes and reads, and a line whose value is not a plain integer from 1 to
+the highest format the binary reads (1) ends the query with exit status 1 and a
+message naming the file, the value and that format. An index of a later layout would
+otherwise be read as far as this version understands it, with exit status 0 and wrong
+rows: on a copy of the 1 000-genome index without the level-sketch lines that repeat a
+leaf signature, a `querysketch` without the check gave other numbers in 19 of 20
+tables, strain rows down by up to 61 % of their hits, and said nothing. A
+`build_params.tsv` that is there and cannot be opened, or cannot be read to its end,
+ends the query in the same way, with the system's reason: its index may be of any
+format, and what the query takes from the build is in that file too.
 
 **`--solid`** discards the first occurrence of every k-mer in the sample and queries
 only k-mers seen at least twice. A sequencing error creates a k-mer that almost
