@@ -74,7 +74,8 @@ each rule, are under [uniqsketch](#uniqsketch-1) and [querysketch](#querysketch-
 
 ![The tree index and its query](docs/img/tree_workflow.png)
 
-*The tree workflow, one coarse level shown; the default build has four, plus the
+*The tree workflow, one coarse level shown; a build has one for each `--tree` threshold
+(four in the E. coli validation index; there is no default list), plus the
 within-group and carried signatures described below. Near-identical references share a
 group (L0₄) and are told apart within it, where their few distinguishing k-mers are
 not diluted by the rest of the index.*
@@ -120,7 +121,8 @@ make test
 ```
 Both run the seven unit suites and the tree query's rule-stack test (`test/tree_rules/`), which builds a
 small synthetic tree index with the freshly built binaries and checks 153 queries against
-`test/tree_rules/expected.tsv`; that test needs `python3` and takes a few seconds.
+`test/tree_rules/expected.tsv`; that test needs `python3` and takes about 12 s on the validation
+machine (g++ 7.3.1, four OpenMP threads, idle).
 
 ## Quick Start
 
@@ -138,7 +140,7 @@ uniqsketch --sensitive -k81 -o sketch_index.tsv ref_1.fa ref_2.fa ref_3.fa
 ```bash
 uniqsketch --cluster=2000 --sensitive -k81 -o sketch_index.tsv @refs.txt
 ```
-References with fewer than 2000 unique k-mers between them are merged into clusters, and only one representative per cluster is indexed. Note that the other members of a cluster then disappear from the output: a sample containing one of them is reported under the representative's name. Use `--tree` (example 3) if you need results at individual-reference resolution. A `clusters.tsv` file is written to the output directory mapping each reference to its cluster representative. Clustering uses a near-linear MinHash strategy by default; add `--exact` for the exact O(n^2) method on small reference sets.
+References with fewer than 2000 unique k-mers between them are merged into clusters, and only one representative per cluster is indexed. Note that the other members of a cluster then disappear from the output: a sample containing one of them is reported under the representative's name, or not at all when its genome carries too few of the representative's signatures (see [Choosing parameters](#choosing-parameters)). Use `--tree` (example 3) if you need results at individual-reference resolution. A `clusters.tsv` file is written to the output directory mapping each reference to its cluster representative. Clustering uses a near-linear MinHash strategy by default; add `--exact` for the exact O(n^2) method on small reference sets.
 
 3. Build a hierarchical (multi-resolution) tree index and query it. The full-resolution leaf sketch goes to `-o`; the tree structure and per-level sketches go to the output directory (`-f`):
 ```bash
@@ -184,7 +186,11 @@ Reading this table:
   sorted by descending `count`.
 * `reads` is the number of distinct reads that contributed at least one hit.
 * `sigs_hit` / `sigs_total` is how many of the reference's signatures were observed
-  at least once, out of how many it has.
+  at least once, out of those in use for the sample. In a flat query that is how many
+  it has. In a tree query within-group and carried signatures are in use or set aside
+  sample by sample, so `sigs_total` differs between samples and can exceed `-c`: over
+  the 280 mixtures of the 120-genome *E. coli* sweep one reference takes 49 values
+  from 4 238 to 5 102 at `-c5000`.
 * `resolution` is `strain` for an individually resolved reference. With a `--tree`
   index it may also be `family` — see [querysketch](#querysketch-1) below.
 * `members` is `-` on a strain row. On a family row it lists every reference the
@@ -195,12 +201,15 @@ The first three columns are unchanged from earlier versions; the rest are append
 so existing parsers keep working.
 
 Two consequences worth knowing. First, `abundance` is a *relative* figure: it sums
-to 1.0 across the rows in the file, so it answers "of the material I could identify,
-what fraction is this reference?" — not "what fraction of the sample is this
-reference?" Reads from organisms absent from your index, and reads filtered out by
-the thresholds below, are not in the denominator. Second, references failing any
-reporting threshold are omitted entirely rather than listed with a zero, so an
-absent row means "not called", which is not the same as "not present".
+to 1.0 across the rows that clear the hit, read and breadth thresholds, which are the
+rows in the file unless `-a` removes some of them afterwards (the abundances are not
+rescaled then: on one sample of the test fixture two rows left of four by `-a 0.2`
+summed to 0.74), so it answers "of the material I could identify, what fraction is
+this reference?" — not "what fraction of the sample is this reference?" Reads from
+organisms absent from your index, and reads filtered out by the thresholds below, are
+not in the denominator. Second, references failing any reporting threshold are omitted
+entirely rather than listed with a zero, so an absent row means "not called", which is
+not the same as "not present".
 
 **Judging a call.** `abundance` says how much; the remaining columns say how much to
 trust it, which the abundance figure alone hides — two references can share an
@@ -230,8 +239,9 @@ together:
   few signatures — the pattern of a repeat or a cross-mapping rather than genuine
   presence. Support spread across most of a reference's signatures is what a real
   detection looks like. The tree query applies this as a rule (`--tree-breadth`,
-  see [querysketch](#querysketch-1)) and withholds such rows; in a flat query they
-  are reported and this column is how to see them.
+  see [querysketch](#querysketch-1)) and withholds such rows, and so does a flat query
+  (`--breadth`, 0.5 by default); with the floor at 0 they are reported and this column
+  is how to see them.
 * Every call has already cleared `--hit` (on `count`) and `--rcutoff` (on `reads`).
   These columns let you see how far above those floors a call sits: `reads=3` is one
   read above the flat-index cutoff; `reads=1` is the floor on a strict-margin tree
@@ -555,11 +565,11 @@ records for each one its *carriers*: the other genomes of the index that contain
 it. `querysketch --tree` uses a within-group signature only when none of its
 carriers is a candidate for the sample (see [querysketch](#querysketch-1)); the
 globally unique signatures stay in use throughout, so the extra set can add
-evidence but never remove any. Building it costs about 20 % more time on the
-120-genome *E. coli* index (153 s against about 125 s at 32 threads; the group
-builds run as one parallel job list, so many small groups keep the machine busy)
-and about 150 MB more candidate scratch under `<outdir>/groups/`. Query time is
-unchanged.
+evidence but never remove any. Building it took about 4 s of the 36 s of a 120-genome
+*E. coli* build at 32 threads (one build at `b7a7892`, whose within-group phases print
+0.1, 2.3, 0.9 and 0.8 s; the group builds run as one parallel job list, so many small
+groups keep the machine busy) and about 150 MB more candidate scratch under
+`<outdir>/groups/`. Query time is unchanged.
 
 **Node signatures with carriers.** The same idea, one level up, for the nodes. A
 node's signatures are its representative's k-mers that no genome outside the node
@@ -580,17 +590,21 @@ when they fall short of `-c` is the remainder selected from the second, under th
 same margin, entropy and spread rules, and each such signature is recorded with
 its carriers in the level sketch's seventh column. Filling a shortfall rather than
 widening every pool is deliberate: every unreachable reference of the 5 493-genome
-index sits under nodes that end below quota (the strict margin consumes most of a
-dense lineage's core: on 120 genomes one node's 297 000 carried candidates yielded
-3 200 signatures), while a node already at quota from its own k-mers gains nothing
-from signatures that stop counting whenever one of a few outside genomes is present.
+index sits under nodes that end below quota (what the strict margin leaves of a
+dense lineage's core lies in few places: on 120 genomes one node's 293 778 carried
+candidates hold 125 940 that pass it, in 304 loci, and yielded 2 864 signatures of
+the 4 335 the node was short; on 5 493 genomes none of the K-12 node's 914 is
+selected), while a node already at quota from its own k-mers gains nothing from
+signatures that stop counting whenever one of a few outside genomes is present.
 `querysketch --tree` counts a carried signature for its node only when every one of
 its carriers is absent, see [querysketch](#querysketch-1). The counting pass over the
 genomes costs 32 to 64 bytes of memory per distinct k-mer of the index (2 GB on 120
-genomes, 16 GB on 5 493) and, with the member scans and the second selection, about
-40 % more build time (83 → 110 s on 120 genomes, 7.8 → 10.7 min on 1 000, 43 → 61 min
-on 5 493); `--node-carriers=0` turns the whole thing off and produces today's index
-byte for byte.
+genomes, 16 GB on 5 493) and, with the member scans and the second selection, took
+about 40 % more build time when it was added (83 → 110 s on 120 genomes, 7.8 → 10.7
+min on 1 000, 43 → 61 min on 5 493; the build has been shortened since, to 36 s on the
+120 genomes and to 20 min on the 5 493 at 32 threads with the carriers, and the share
+was not measured again); `--node-carriers=0` turns the whole thing off and produces
+today's index byte for byte.
 
 The distinction from `--cluster` matters: clustering is used here only to *guide*
 the search, and the final scoring runs against the leaf sketch, so **the output
@@ -712,19 +726,19 @@ signature is two or more substitutions from every k-mer of every other reference
 so a read from another organism needs two coincident sequencing errors to hit one.
 A single read that does hit is then ordinarily a real read, and at the detection
 floor it is often all the evidence a sample holds: a member at 0.01% in 3 million
-read pairs contributes ~300 reads, of which 0–4 land on its distinguishing loci.
-`querysketch --tree` therefore reads the index's `build_params.tsv` and, when the
-index was built with `--min-margin=2 --strict-margin` (the `--tree` default),
-lowers the read cutoff to 0 so single-read calls are reported. An explicit
-`--rcutoff` always wins, and indexes built without a strict margin or by an earlier
-version keep the cutoff at 2, with a note on stderr saying so. A carriage return
-before a line feed in `build_params.tsv` is part of the line ending: a copy of the
-file saved with CRLF line endings is read as the file. On the 8-genome test
-set this took strain-level detection of close members at 0.01% from 3 of 28
-mixtures to 16 of 28, which is every mixture whose reads carried any evidence at
-all, at the price of 2 single-read false calls in 280 mixtures (both below 0.1%
-abundance, both with `count` ≤ 20 where genuine single-read calls carried 24–71).
-Flat indexes keep `--rcutoff=2`: they are usually built without a margin, and at a
+reads (1.5 million pairs) contributes ~300 reads, of which 0–4 land on its
+distinguishing loci. `querysketch --tree` therefore reads the index's
+`build_params.tsv` and, when the index was built with `--min-margin=2 --strict-margin`
+(the `--tree` default), lowers the read cutoff to 0 so single-read calls are reported.
+An explicit `--rcutoff` always wins, and indexes built without a strict margin or by
+an earlier version keep the cutoff at 2, with a note on stderr saying so. A carriage
+return before a line feed in `build_params.tsv` is part of the line ending: a copy of
+the file saved with CRLF line endings is read as the file. On the 8-genome test set
+this took strain-level detection of close members at 0.01% from 3 of 28 mixtures to 16
+of 28, which is every mixture whose reads carried any evidence at all, at the price of
+2 false calls in 280 mixtures, one on one read and one on two (both below 0.1%
+abundance, both with `count` ≤ 20 where genuine single-read calls carried 24–71). Flat
+indexes keep `--rcutoff=2`: they are usually built without a margin, and at a
 sibling's coverage of thousands, single-error reads on margin-1 signatures are
 routine.
 
@@ -767,13 +781,13 @@ resolve. Each row's `resolution` column says which:
 * `family` — a group of near-identical references that the coarse level detected
   confidently but none of whose members could be told apart at the leaf level. The
   `ref` column carries the group's node name from the index's `tree_index.tsv`
-  (e.g. `cluster_L1_AWS_Ec377`); the `members` column lists the references it
+  (e.g. `cluster_L1_AWS_Ec112`); the `members` column lists the references it
   stands for.
 
 Family rows exist because the coarse level is far more sensitive than the leaf
 level for near-identical strains. A cluster representative competes only with
 distant genomes, so its signatures are drawn from a pool orders of magnitude larger
-than any member's (94,406 vs 151 candidates in the 8-genome test set), and it stays
+than any member's (94 321 vs 151 candidates in the 8-genome test set), and it stays
 detectable at abundances where no individual member has enough unique sequence to
 be separated. Rather than report nothing, the query reports the family. A family
 row is a reliable presence flag, and its abundance is that of the group as a whole,
@@ -781,8 +795,8 @@ since the representative's signatures are shared by every member; read it as "on
 or more of these is here, at about this level". On the 8-genome test set a close
 member at 0.01% that could not be resolved was reported as its family at
 0.009–0.012%; on 120 *E. coli* genomes, a member of a 4-strain family at 0.01% was
-reported as that family in 13 of the 28 mixtures where it could not be resolved,
-at 0.006–0.013%. A family row is not emitted when a member reported as a strain can
+reported as that family in 11 of the 17 mixtures where it could not be resolved,
+at 0.003–0.012%. A family row is not emitted when a member reported as a strain can
 account for the group's evidence: the build records how many of a node's signatures
 each member's genome carries (`<outdir>/ancestor_signatures.tsv`), and the row is
 dropped unless the node's distinct signatures hit exceed what its resolved members
@@ -843,8 +857,11 @@ aside and why.
 `--tree-prune=N` controls how eagerly sub-trees are dropped during the walk. A
 sub-tree stays in play if its representative gathers at least N hits and one read
 at the coarse level; the default of 1 is deliberately permissive, because a sub-tree
-pruned here can never be recovered at a finer level. Raise it to speed up queries
-against very large reference sets at some cost in sensitivity at the detection floor.
+pruned here can never be recovered at a finer level. Raising it cannot shorten the
+load of the index or the search of the reads, since the option is read after them, and
+did not shorten a query on the 120-genome index (one mixture, three rounds on a loaded
+machine: 10.8 to 12.9 s at the default, 11.2 to 12.1 s at 50); it can cost sensitivity
+at the detection floor.
 
 **A leaf with evidence of its own is never lost to pruning.** A node's signatures
 are its representative's k-mers, and in a dense reference set (hundreds of close
@@ -898,18 +915,18 @@ signatures for its count. Reads of a present genome fall all over it, so with
 λ = `count`/`sigs_total` hits per signature about `sigs_total`·(1−e^−λ) distinct
 signatures should be hit; the ratio of `sigs_hit` to that expectation is near 1 for
 presence and far below it when the sample carries one locus of the genome in some
-other organism (a mobile element, a plasmid). In the validation sweeps the ratio of
-1 978 true strain rows never fell below 0.73; a human gut metagenome with no
-*Escherichia* in it covered a 785-bp insertion of one *E. coli* genome at 137×,
-hit its 80 signatures there 2 732 times, and scored 0.035. Withheld calls are listed
-on stderr with their numbers; `--tree-breadth=0` reports them. A read-limited call
-is not affected: at λ ≪ 1 the expectation is the count itself and distinct reads
-hit distinct signatures, so the ratio is about 1 however few reads there are.
-A family row is held to the same floor, judged against the signatures a member
-carries rather than the node's total: a node's signatures are its representative's,
-a member carries part of them (`ancestor_signatures.tsv` records how many), and a
-present member can hit only that part, so the expectation is computed for the
-member the row fits best (the one carrying the fewest). This needs the
+other organism (a mobile element, a plasmid). Over the 2 029 true strain rows of the
+four stored validation sweeps the lowest ratio is 0.645, and four rows are below 0.73;
+a human gut metagenome with no *Escherichia* in it covered a 785-bp insertion of one
+*E. coli* genome at 137×, hit its 80 signatures there 2 732 times, and scored 0.035.
+Withheld calls are listed on stderr with their numbers; `--tree-breadth=0` reports
+them. A read-limited call is not affected: at λ ≪ 1 the expectation is the count
+itself and distinct reads hit distinct signatures, so the ratio is about 1 however few
+reads there are. A family row is held to the same floor, judged against the signatures
+a member carries rather than the node's total: a node's signatures are its
+representative's, a member carries part of them (`ancestor_signatures.tsv` records how
+many), and a present member can hit only that part, so the expectation is computed for
+the member the row fits best (the one carrying the fewest). This needs the
 representative to be the member the others carry (the default since 2.0, see "Which
 member stands for a cluster" under [uniqsketch](#uniqsketch-1)): with the largest
 member as representative a member carried a median 61 % of its node's signatures on
@@ -1017,19 +1034,27 @@ into `-c` windows of equal length and the first usable candidate of each window 
 taken, so a higher count also buys robustness against uneven coverage. Windows that
 have nothing to offer (no unique k-mer, or none that passes the margin) do not pass
 their place on; what remains of the quota goes to the windows that did supply, each
-in proportion to its candidates and capped at a common level chosen so the shares
-add up to `-c`. A reference with unique sequence everywhere therefore ends up with
-one signature per window, and one whose unique sequence is confined to a few loci
-gets all of it, up to `-c`; the cap only comes into play for a reference that
-reaches `-c`, so below the quota a locus rich in candidates (a plasmid, an
-insertion) still supplies in proportion to them, which is why the query has a
-[breadth floor](#querysketch-1). A reference can end up with fewer than `-c`
-signatures; `sigs_total` in the query output says how many it has.
+its share of all the reference's candidates (rounded up), capped at a common level
+when the shares exceed `-c`. A reference with unique sequence everywhere therefore
+ends up with one signature per window, and one with fewer candidates than `-c`
+keeps the usable ones. A reference with more candidates than `-c` usually ends
+below it, so `-c` is a ceiling and not a count: the candidates of the windows that
+supplied nothing are part of the total, so the shares add up to `-c` times the
+supplying windows' part of the candidates (a median 0.80, 0.58 and 0.47 of `-c` over
+the references of the 120-, 1 000- and 5 493-genome *E. coli* indexes at `-c5000`;
+0.80, 0.60 and 0.46 over all the selections of those tree builds), and a stretch of a
+window's candidates that all fail the margin gives nothing (about 0.8 of the shares
+become signatures). At `-c5000` no reference of the first two indexes and one of the
+third holds 5 000 signatures (median 3 108, 1 952 and 1 231), although 112, 835 and
+3 469 have 5 000 candidates or more. Below the quota a locus rich in candidates (a
+plasmid, an insertion) supplies in proportion to them, which is why the query has a
+[breadth floor](#querysketch-1). `sigs_total` in the output of a flat query, and
+`reachability.tsv` of a tree index, say how many signatures a reference has.
 
 The detection floor this sets is easy to estimate. A reference at abundance *a* in
 *N* reads of length *L* has coverage *a·N·L/G* for genome size *G*, and each
 signature is hit by roughly coverage × (L−k+1)/L × P(error-free k-mer) reads: about
-0.1 hits per signature for a 170 kb genome at 0.01% in 3 million read pairs of
+0.1 hits per signature for a 170 kb genome at 0.01% in 3 million reads of
 151 bp with k=81. With `-h 10` that needs ~100 signatures to reach the threshold on
 average and ~500 to reach it reliably. On the 8-genome test set at 0.01%, `-c50`
 detected 7 of 28 distant contaminants, the default 100 detected 20 (measured on a
@@ -1051,24 +1076,34 @@ other and indexes a single representative per cluster. This makes the index smal
 and the query cheaper, and it stops near-identical references from splitting each
 other's abundance. The cost is easy to understate: **the members of a cluster stop
 existing as far as the output is concerned.** If the organism in your sample is a
-cluster member that is not the representative, its abundance is reported correctly
-but attributed to the representative's name. In an 8-genome test set where four
-near-identical references clustered under one representative, samples containing
-each of the three non-representative members were all reported as the
-representative, at the correct ~90% abundance. That is a confident wrong
-identification rather than a missing one, which is worse if strain identity is what
-you care about. Check `clusters.tsv` to see exactly which references were folded
-together, and only use `--cluster` when resolution within a cluster genuinely does
-not matter to you.
+cluster member that is not the representative, it is reported under the
+representative's name, and only as far as its genome carries the representative's
+signatures. In an 8-genome test set where four near-identical references clustered
+under one representative, samples containing each of the three non-representative
+members were all reported as the representative, at the correct ~90% abundance. That
+is a confident wrong identification rather than a missing one, which is worse if
+strain identity is what you care about. On 120 *E. coli* genomes at `--cluster=1000000
+-c5000` (61 members behind their representatives) a member carries a median 70 % of
+its representative's signatures, 21 of the 61 carry under half, and every one carries
+signatures of other representatives (60 to 1 944, median 734): of seven such members
+sampled alone as error-free reads tiled at 20x, four got no row, their hits being
+withheld by the breadth floor, and three were reported under their representative.
+Check `clusters.tsv` to see exactly which references were folded together, and only
+use `--cluster` when resolution within a cluster genuinely does not matter to you.
 
 `--tree=T1,T2,...` is the option to reach for when you want both. It clusters
 internally to build a hierarchy and uses it to narrow the search coarse-to-fine, but
 the final query runs against the full-resolution leaf sketch, so **results come back
 as individual references, not representatives.** On the same test set, tree mode
 resolved all three non-representative members to their own names at the correct
-abundance. At matched signature count its accuracy and low-abundance sensitivity
-track a flat index closely, so the hierarchy is about keeping queries tractable as
-the reference set grows rather than about accuracy.
+abundance. On the 120-genome *E. coli* set, at matched signature count and margin, the
+tree query was the more sensitive of the two at the detection floor: on its 280
+mixtures a flat index built with `-c5000 --min-margin=2 --strict-margin` reports the
+0.01 % contaminant as a strain in 27 of 56 mixtures (35 with `--rcutoff=0`) and the
+0.1 % one in 50 (56), where the tree query reports 39, with 11 more as family rows,
+and 56; from 1 % up both report 56 of 56, and neither has a false row. On the 8-phage
+set a flat index of the same `-c500` and margin reports 44 of 56 at 0.01 % with
+`--rcutoff=0`, as many strain rows as the tree query, which adds 7 family rows.
 
 In short: flat for full resolution on a reference set small enough to query
 directly, `--tree` for full resolution with the search narrowed, and `--cluster`
@@ -1092,7 +1127,7 @@ FASTQ when gzipped and 0.5 s when plain, however many threads hash; with the
 hashing beside it, the read pass over two such files took 4.1–4.2 s gzipped and
 1.5 s plain at 32 threads on a 120-genome index. Linking against
 [zlib-ng](https://github.com/zlib-ng/zlib-ng) in compat mode (or `LD_PRELOAD`ing
-it) decompresses 1.5× faster and took a 3 M-pair gzipped query from 5.4 s to
+it) decompresses 1.5× faster and took a gzipped query of 3 M reads from 5.4 s to
 4.0 s at 32 threads; the output is the same. Threads waiting for input sleep, so a
 32-thread query no longer costs 32 threads of CPU.
 
@@ -1106,12 +1141,15 @@ smaller `-k`. Near-empty or truncated input files produce the same error.
 
 **`Warning: <file>: no k-mers of length 81 ...` or `... no unique k-mers ...`
 during a build.** The first means the file yielded nothing to index: it is empty,
-not FASTA, or every sequence in it is shorter than `k`. The second means every
-k-mer of that reference also occurs in another reference, which is what a
+holds header lines only, or every sequence in it is shorter than `k` or has no `k`
+bases A, C, G, T in a row. A file that is not FASTA is refused before that, with
+`Error: <file>: sequence precedes the first header line ...` and exit status 1, when
+its first line with text is neither a header line nor a comment line. The second means
+every k-mer of that reference also occurs in another reference, which is what a
 duplicate genome under two names looks like. In both cases the reference gets no
-signatures and can never be reported; fix the input or drop the file. Two
-references whose file names differ only in directory or extension (`a/x.fa` and
-`b/x.fa`) are refused outright, because the reference is named by its base name.
+signatures and can never be reported; fix the input or drop the file. Two references
+whose file names differ only in directory or extension (`a/x.fa` and `b/x.fa`) are
+refused outright, because the reference is named by its base name.
 
 **No references reported (output has only the header).** Nothing cleared the
 reporting thresholds. Confirm the sample really should contain something in your

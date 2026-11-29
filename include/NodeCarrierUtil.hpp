@@ -40,16 +40,20 @@
  * pool), signatures that stop counting whenever one of about five outside genomes is
  * present, for nodes that members already reach. Every unreachable leaf of the
  * 5 493-genome index sits under nodes that end below quota after the margin filter
- * (the 896-leaf level-0 node selected 2 413 of 5 000; the K-12 node's pool is 1 407),
- * and on such a node filling and widening select the same signatures, since the
- * strict margin consumes nearly all of a dense lineage's carried core (on the
- * 120-genome index one node's 297 000 carried candidates yielded 3 223 signatures; on
- * the 5 493-genome one the K-12 node's 833 yielded none, every K-12 core k-mer having a
+ * (in the build this was decided on, the 896-leaf level-0 node selected 2 413 of 5 000
+ * and the K-12 node's pool was 1 407; at b7a7892 that node selects 1 437 from its own
+ * pool and 282 from the carried one, and the K-12 node's own pool is 2 345), and on
+ * such a node filling and widening select the same signatures, since what the strict
+ * margin leaves of a dense lineage's carried core lies in few loci (at b7a7892, on the
+ * 120-genome index, one node's 293 778 carried candidates hold 125 940 that pass it, in
+ * 304 loci and 477 of the fill's 4 335 windows, and yielded 2 864 signatures; on
+ * the 5 493-genome one the K-12 node's 914 yielded none, every K-12 core k-mer having a
  * substitution neighbour among the 150 K-12 genomes, so that node stays
- * representative-private and its members are reached through the level-2 node's
- * 1 860 filled signatures). What filling cannot reach is a node at quota whose
- * signatures its members do not carry; neither index has one, and the reachability
- * report would show it (a leaf carrying none of a node's signatures).
+ * representative-private and its members are reached through the filled signatures
+ * of the level-2 node above it, 1 860 in that earlier build and 799 at b7a7892). What
+ * filling cannot reach is a node at quota whose signatures its members do not carry;
+ * neither index has one, and the reachability report would show it (a leaf carrying none
+ * of a node's signatures).
  *
  * Counting the outside carriers of a k-mer needs, for each of a representative's
  * k-mers, the number of genomes of the index that contain it. An exact table over
@@ -166,7 +170,8 @@ public:
                    !c.compare_exchange_weak(v, static_cast<uint16_t>(v + 1), std::memory_order_relaxed)) {}
         }
     }
-    /** Genomes containing the k-mer, or more (never fewer). */
+    /** Genomes containing the k-mer, or more; fewer by one for each genome whose own seen
+     *  filter took the k-mer for one already counted (a false positive of that filter). */
     unsigned count(const uint64_t* hVal) const {
         uint16_t m = UINT16_MAX;
         for (unsigned h = 0; h < HASHES; h++)

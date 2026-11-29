@@ -178,8 +178,8 @@ recompute shown earlier is correct and likely fast enough.
 Note: `seedTab`, `msTab31l`, `msTab33r`, and `cpOff` have internal linkage in the
 header, so this must live in a translation unit that includes `nthash.hpp`
 (e.g. `UniqSketchUtil.hpp`). Correctness of the tables was verified against the
-vendored `nthash.hpp` (`NTF64` at line 224, canonical `NTC64` = `fhVal + rhVal` at
-line 264, `NTMC64` expansion at line 361, `NTE64` at line 341).
+vendored `nthash.hpp` (`NTF64` at line 242, canonical `NTC64` = `fhVal + rhVal` at
+line 282, `NTMC64` expansion at line 379, `NTE64` at line 359).
 
 ## Method B — pigeonhole blocking (exact, when the true margin matters)
 
