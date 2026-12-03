@@ -2902,6 +2902,237 @@ void testCarriedPoolNodeOfTwo() {
     std::cerr << "PASSED: Test carried pool of a node of two\n";
 }
 
+// A carriage count at the counter's ceiling is not a count. The counter holds the
+// number of genomes that contain a k-mer in 16 bits and stops at 65535, so a count
+// that reads 65535 says that many genomes or more, and no k-mer enters a carried
+// pool on it (carriedByFewOutside). Taken for 65535 it passed "at most cap genomes
+// outside the node" for every node of 65535 - cap members or more, 65485 at the
+// default cap of 50: in an index of more than 65535 references such a node took the
+// k-mers that more genomes hold than the counter counts, whatever the number
+// outside it.
+//
+// No index of that size is built here. The rule is asked at that boundary; then the
+// two scans that apply it are given a counter in which k-mers have been counted up
+// to the ceiling, with a cap that puts a node of two or three members at the same
+// boundary (65535 - 2 = 65533, 65535 - 3 = 65532). The node of two is that of the
+// test above: of R's k-mers that B carries outside the node, M carries those
+// starting in [250, 380), three genomes each. The ten starting in [250, 260) are
+// counted up to 65535 and the ten in [260, 270) up to 65534.
+void testSaturatedCarriage() {
+    std::cerr << "START: Test a carriage count at the counter's ceiling is not a count... \t";
+    const unsigned k = 21;
+    const unsigned ceiling = CarriageCounter::SATURATED;
+    assert(ceiling == 65535);
+
+    // The rule, for a node of 65485 members and for one of 65484, at the default cap.
+    const unsigned half = 32743, cap = 50;
+    assert(carriedByFewOutside(65484, 65534, half, cap));                  // 50 genomes outside
+    assert(!carriedByFewOutside(65483, 65534, half, cap));                 // 51
+    assert(!carriedByFewOutside(65485, ceiling, half, cap));               // 65535 or more: not "50 outside"
+    assert(!carriedByFewOutside(65535, ceiling, half, cap));               // and not "none outside"
+    assert(!carriedByFewOutside(65485, ceiling, half, 4000000000u));       // whatever the cap
+    assert(!carriedByFewOutside(65484, ceiling, half, cap));               // 51 at the least, as before
+    assert(carriageUncounted(65485, ceiling, half, cap) && carriageUncounted(65535, ceiling, half, cap));
+    assert(!carriageUncounted(65484, ceiling, half, cap));                 // the cap keeps it out, not the ceiling
+    assert(!carriageUncounted(65484, 65534, half, cap) && !carriageUncounted(65483, 65534, half, cap));
+    assert(!carriageUncounted(100, ceiling, half, 4000000000u));           // too few of the members hold it
+    // Below the ceiling the rule is the one it was: half the members, no more than the cap outside, and a count
+    // below the members' (a genome's seen filter took the k-mer for one already counted) admits nothing.
+    assert(carriedByFewOutside(3, 4, 3, 1) && carriedByFewOutside(3, 3, 3, 0));
+    assert(!carriedByFewOutside(2, 3, 3, 1) && !carriedByFewOutside(3, 5, 3, 1) && !carriedByFewOutside(3, 2, 3, 1));
+
+    std::string r = randDNA(1200, 6161);                                   // the genomes of the test above
+    for (auto [i, j] : {std::pair<int, int>{99, 249}, {100, 250}})
+        if (r[i] == r[j]) r[j] = (r[j] == 'A') ? 'C' : 'A';
+    writeFasta("sat_R.fa", r);
+    writeFasta("sat_M.fa", r.substr(0, 100) + r.substr(250));
+    writeFasta("sat_B.fa", randDNA(1200, 7272) + r.substr(100, 300));
+    writeFasta("sat_C.fa", randDNA(1200, 8383));
+    const std::vector<std::string> refs = {"sat_R.fa", "sat_M.fa", "sat_B.fa", "sat_C.fa"};
+    const std::vector<std::vector<std::string>> groups = {{refs[0], refs[1]}, {refs[2]}, {refs[3]}};
+
+    UniqSketchConfig cfg;
+    cfg.kmerLen = k;
+    cfg.threads = 4;
+    cfg.numRef = groups.size();
+    size_t total = 0;
+    getCardinality(total, cfg.dbfSize, cfg.sbfSize, cfg.kmerLen, cfg.threads, refs);
+    assert(resolveBloomSizes(total, cfg.dbfSize, cfg.sbfSize));
+    CarriageCounter cc(cfg.dbfSize);
+    countCarriage(cfg, refs, cc);
+    // The hash values of R's k-mer at `pos`, as the scans have them.
+    auto hashes = [&](size_t pos) {
+        const std::string kmer = r.substr(pos, k);
+        ntHashIterator itr(kmer, std::max<unsigned>(cfg.nhash2, CarriageCounter::HASHES), k);
+        return std::vector<uint64_t>(*itr, *itr + std::max<unsigned>(cfg.nhash2, CarriageCounter::HASHES));
+    };
+    auto carriage = [&](size_t pos) { return cc.count(hashes(pos).data()); };
+    assert(carriage(250) == 3 && carriage(269) == 3 && carriage(379) == 3);
+
+    // The counter: 65534 genomes are a count, the next one is the ceiling, and it stays there.
+    for (size_t pos = 250; pos < 270; pos++) {
+        const std::vector<uint64_t> h = hashes(pos);
+        for (unsigned genome = 3; genome < 65534; genome++) cc.add(h.data());
+        assert(cc.count(h.data()) == 65534);
+        if (pos >= 260) continue;
+        cc.add(h.data());
+        assert(cc.count(h.data()) == ceiling);
+        for (unsigned more = 0; more < 5000; more++) cc.add(h.data());
+        assert(cc.count(h.data()) == ceiling);
+    }
+    assert(carriage(259) == ceiling && carriage(260) == 65534 && carriage(270) == 3 && carriage(249) == 2);
+
+    // The level scan (identifyGroupUniqKmersCarried, checkRefCarried) with `cap` outside carriers allowed: the
+    // positions of the node's carried candidates, and what the scan says, taken from std::cerr and given back
+    // to it. The scan's line is for the k-mers that the ceiling alone kept out.
+    auto scan = [&](const std::string& dir, unsigned allowed, std::string& said) {
+        UniqSketchConfig lvl = cfg;
+        lvl.outdir = dir;
+        lvl.refstat = dir + "/db_uniq_count.tsv";
+        mkdir(dir.c_str(), 0777);
+        BloomFilter dbf(lvl.m1(), lvl.nhash1, lvl.kmerLen);
+        std::ostringstream captured;
+        std::streambuf* const was = std::cerr.rdbuf(captured.rdbuf());
+        identifyGroupUniqKmersCarried(lvl, groups, dbf, &cc, allowed);
+        std::cerr.rdbuf(was);
+        std::cerr << captured.str();
+        said = captured.str();
+        CandidateSet cand, carried;
+        const bool candOk = readCandidates(candidatePath(dir, refs[0]), cand);
+        assert(candOk && cand.total == 900);                    // 1180 less the 280 that B carries, whatever the cap
+        std::vector<uint32_t> pool;
+        const std::string carriedPath = carriedCandidatePath(candidatePath(dir, refs[0]));
+        if (fileExists(carriedPath)) {
+            const bool carriedOk = readCandidates(carriedPath, carried);
+            assert(carriedOk && carried.runs.size() == 1);
+            pool = carried.runs[0].pos;
+        }
+        const int removed = system(("rm -rf " + dir).c_str());
+        assert(removed == 0);
+        return pool;
+    };
+    auto from = [](uint32_t first, uint32_t end) {
+        std::vector<uint32_t> positions(end - first);
+        std::iota(positions.begin(), positions.end(), first);
+        return positions;
+    };
+    const std::string line = "Node carriers: 10 k-mer(s) of 1 node(s) are held by 65535 genomes or more, where the count of "
+                             "the genomes that hold a k-mer stops; how many of them are outside the node is not known, so "
+                             "the k-mers are left out of its carried pool\n";
+    std::string said;
+    // 65533 allowed outside a node of two: the count of 65534 is 65532 outside and is taken; the ceiling would be
+    // 65533 and is not. The ten k-mers are named.
+    assert(scan("sat_boundary", 65533, said) == from(260, 380));
+    assert(said.find(line) != std::string::npos && said.find(line) == said.rfind(line));
+    // 65532 allowed: the ceiling is above the cap as the number it reads, the pool is the same and nothing is
+    // said, as in every index without a node of 65535 - cap members.
+    assert(scan("sat_below", 65532, said) == from(260, 380));
+    assert(said.find("genomes or more") == std::string::npos);
+    assert(scan("sat_cap1", 1, said) == from(270, 380));
+    assert(said.find("genomes or more") == std::string::npos);
+
+    // Three nodes in one level, two of them with k-mers at the ceiling: the line gives the k-mers of both and
+    // the number of nodes that have any, which is not the number of nodes of the level. A second and a third
+    // pair are made as R and M are, and one genome outside them holds of each what B holds of R. In a counter
+    // of their own, wide enough that no two k-mers of the test share four counters, the ten k-mers starting in
+    // [250, 260) are counted up to the ceiling for the first and the second pair and to 65534 for the third,
+    // whose pool is therefore whole. The scan is run with the three nodes in one batch and in a batch each.
+    {
+        auto pairOf = [&](uint64_t seed, const std::string& rep, const std::string& member) {
+            std::string g = randDNA(1200, seed);
+            for (auto [i, j] : {std::pair<int, int>{99, 249}, {100, 250}})
+                if (g[i] == g[j]) g[j] = (g[j] == 'A') ? 'C' : 'A';
+            writeFasta(rep, g);
+            writeFasta(member, g.substr(0, 100) + g.substr(250));
+            return g;
+        };
+        const std::string r2 = pairOf(9494, "sat_R2.fa", "sat_M2.fa"), r3 = pairOf(5151, "sat_R3.fa", "sat_M3.fa");
+        writeFasta("sat_B2.fa", randDNA(1200, 2727) + r2.substr(100, 300) + r3.substr(100, 300));
+        const std::vector<std::string> all = {refs[0], refs[1], "sat_R2.fa", "sat_M2.fa", "sat_R3.fa", "sat_M3.fa",
+                                              refs[2], "sat_B2.fa", refs[3]};
+        const std::vector<std::vector<std::string>> three = {{all[0], all[1]}, {all[2], all[3]}, {all[4], all[5]},
+                                                             {all[6]}, {all[7]}, {all[8]}};
+        UniqSketchConfig lvl = cfg;
+        lvl.numRef = three.size();
+        size_t kmers = 0;
+        getCardinality(kmers, lvl.dbfSize, lvl.sbfSize, lvl.kmerLen, lvl.threads, all);
+        assert(resolveBloomSizes(kmers, lvl.dbfSize, lvl.sbfSize));
+        CarriageCounter wide(size_t(1) << 18);
+        countCarriage(lvl, all, wide);
+        auto countUp = [&](const std::string& genome, unsigned to) {
+            for (size_t pos = 250; pos < 260; pos++) {
+                const std::string kmer = genome.substr(pos, k);
+                ntHashIterator itr(kmer, CarriageCounter::HASHES, k);
+                assert(wide.count(*itr) == 3);
+                for (unsigned held = 3; held < to; held++) wide.add(*itr);
+                assert(wide.count(*itr) == to);
+            }
+        };
+        countUp(r, ceiling);
+        countUp(r2, ceiling);
+        countUp(r3, 65534);
+        const std::string both = "Node carriers: 20 k-mer(s) of 2 node(s) are held by 65535 genomes or more, where the "
+                                 "count of the genomes that hold a k-mer stops; how many of them are outside the node "
+                                 "is not known, so the k-mers are left out of its carried pool\n";
+        for (const size_t budget : {size_t(150) * 1000 * 1000, size_t(1)}) {
+            lvl.outdir = "sat_three";
+            lvl.refstat = lvl.outdir + "/db_uniq_count.tsv";
+            mkdir(lvl.outdir.c_str(), 0777);
+            BloomFilter dbf(lvl.m1(), lvl.nhash1, lvl.kmerLen);
+            std::ostringstream captured;
+            std::streambuf* const was = std::cerr.rdbuf(captured.rdbuf());
+            identifyGroupUniqKmersCarried(lvl, three, dbf, &wide, 65533, nullptr, nullptr, nullptr, budget);
+            std::cerr.rdbuf(was);
+            std::cerr << captured.str();
+            said = captured.str();
+            assert(said.find(both) != std::string::npos && said.find(both) == said.rfind(both));
+            assert(said.find("Node carriers: ") == said.rfind("Node carriers: "));           // and no other count
+            auto pool = [&](const std::string& rep) {
+                CandidateSet carried;
+                const bool carriedOk = readCandidates(carriedCandidatePath(candidatePath(lvl.outdir, rep)), carried);
+                assert(carriedOk && carried.runs.size() == 1);
+                return carried.runs[0].pos;
+            };
+            assert(pool(all[0]) == from(260, 380) && pool(all[2]) == from(260, 380) && pool(all[4]) == from(250, 380));
+            const int removed = system("rm -rf sat_three");
+            assert(removed == 0);
+        }
+        for (const char* f : {"sat_R2.fa", "sat_M2.fa", "sat_R3.fa", "sat_M3.fa", "sat_B2.fa"}) std::remove(f);
+    }
+
+    // The choice of a representative (chooseNodeRepresentative) on the samples of a node of three, 65532 allowed
+    // outside it. The three members hold the same four sampled k-mers, all of them in other groups as well, so
+    // no member has a node-unique k-mer and the choice is by the carried pool: 4 x 64 candidates, above the
+    // floor of 200, when the four are counted, and none, so no choice, when their count is the ceiling.
+    {
+        UniqSketchConfig choice = cfg;
+        choice.sketchnum = 5000;
+        BloomFilter solid(size_t(1) << 16, choice.nhash2, k);
+        const std::vector<std::string> trio = {"sat_m0", "sat_m1", "sat_m2"};
+        auto sampled = [&](size_t first) {
+            GenomeSamples samples;
+            std::vector<uint64_t> sample;
+            for (size_t pos = first; pos < first + 4; pos++) {
+                const std::vector<uint64_t> h = hashes(pos);
+                solid.insert(h.data());
+                sample.push_back(h[0]);
+            }
+            std::sort(sample.begin(), sample.end());
+            for (const std::string& member : trio) samples.byPath.emplace(member, sample);
+            return samples;
+        };
+        assert(sampled(250).scale() == 64.0);
+        const RepresentativeChoice counted = chooseNodeRepresentative(choice, trio, sampled(260), solid, &cc, 65532);
+        assert(counted.decided && counted.rule == RepresentativeChoice::Rule::Fill);
+        assert(counted.poolUnique == 0 && counted.poolCarried == 256 && counted.fill == 256);
+        const RepresentativeChoice atCeiling = chooseNodeRepresentative(choice, trio, sampled(250), solid, &cc, 65532);
+        assert(!atCeiling.decided && atCeiling.rule == RepresentativeChoice::Rule::None);
+    }
+
+    for (const std::string& f : refs) std::remove(f.c_str());
+    std::cerr << "PASSED: Test a carriage count at the counter's ceiling is not a count\n";
+}
+
 // findCarriers lists the carriers of a signature in leaf order, whatever order the
 // genome scans end in. The scans run side by side, a genome a thread, and the lists
 // go into the index (the last column but one of sketch_group.tsv), which is the same
@@ -3120,6 +3351,7 @@ int main() {
     testBuildParamsLineEndings();
     testIndexFormat();
     testCarriedPoolNodeOfTwo();
+    testSaturatedCarriage();
     testCarrierListOrder();
     testClusterReferencesExact();
     std::cerr << "TreeSketch: All tests PASSED!\n\n";
