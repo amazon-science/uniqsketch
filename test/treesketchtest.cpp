@@ -2504,6 +2504,165 @@ void testMinhashSketchSize() {
     std::cerr << "PASSED: Test MinHash sketch size\n";
 }
 
+// A tree build warns of references that are smaller than a threshold
+// (smallReferencesWarning). A threshold is a number of k-mers and the estimate of a
+// pair on one common sketch hash is the k-mer positions of its smaller genome less
+// one part in the hashes of the smaller sketch, so a reference for which that is
+// below a threshold is below it from every reference it shares one sketch hash
+// with. A and C are unrelated genomes of 1000 bases, 980 k-mers of 21; B is
+// unrelated but for its first 21 bases, which are A's: one k-mer in common of 980,
+// and since a genome of fewer than 2000 distinct k-mers is sketched whole, one
+// sketch hash of 980. The estimate of A and B is 979. Under a threshold of 980,
+// which is their k-mer positions, they are one node and the build says once how
+// many references are below each threshold; C shares no hash and stays alone.
+// Under a threshold of 979 nothing merges and nothing is said: the stderr of the
+// tree step is its one line, as for every set that holds no such reference. So
+// the line is written exactly where the merge is made, and it is on stderr when
+// the tree is made, before the tree file is written.
+void testSmallReferencesWarning() {
+    std::cerr << "START: Test the tree step warns of references smaller than a threshold... \t";
+    const std::string what = "), a reference being taken at its k-mer positions less one part in the hashes of its MinHash "
+                             "sketch, the most it is estimated at from another: at such a level a reference is merged with "
+                             "every reference that shares one hash of its sketch, however little else the two share, so its "
+                             "node need not be a group of relatives; thresholds below the smallest reference by more than "
+                             "one part in the sketch size, or a tree given with --tree-file, avoid it";
+    const std::vector<unsigned> validated = {1000000, 300000, 100000, 10000};
+    const std::vector<size_t> full3(3, 2000), full4(4, 2000);                               // sketches of the default size
+    // With 2000 hashes a reference is below a threshold up to one part in 1999 above it: 1000500 positions
+    // are estimated at 999999.75 on one common hash and 1000501 at 1000000.7495.
+    assert(smallReferencesWarning({5000000, 4600000, 1000501}, full3, validated).empty());
+    assert(smallReferencesWarning({5000000, 4600000, 1000500}, full3, validated) ==
+           "Warning: 1 of 3 references are smaller than a --tree threshold (1 below 1000000" + what);
+    assert(smallReferencesWarning({5000000, 4600000, 1000000}, full3, validated) ==          // at a threshold is below it
+           "Warning: 1 of 3 references are smaller than a --tree threshold (1 below 1000000" + what);
+    assert(smallReferencesWarning({300150, 300151, 100000}, full3, validated) ==              // and at a finer one
+           "Warning: 3 of 3 references are smaller than a --tree threshold (3 below 1000000, 2 below 300000, 1 below "
+           "100000" + what);
+    assert(smallReferencesWarning({987412, 190577, 4000000, 999999}, full4, validated) ==
+           "Warning: 3 of 4 references are smaller than a --tree threshold (3 below 1000000, 1 below 300000" + what);
+    assert(smallReferencesWarning({50, 5000, 1}, {50, 2000, 1}, validated) ==
+           "Warning: 3 of 3 references are smaller than a --tree threshold (3 below 1000000, 3 below 300000, 3 below "
+           "100000, 3 below 10000" + what);
+    // The part is one in the hashes of the reference's own sketch: 10100 positions are below 10000 with a
+    // sketch of 100 hashes (9999) and are not with one of 101 (10000) or of 2000 (10094.95).
+    assert(smallReferencesWarning({10100, 5000000}, {100, 2000}, validated) ==
+           "Warning: 1 of 2 references are smaller than a --tree threshold (1 below 1000000, 1 below 300000, 1 below "
+           "100000, 1 below 10000" + what);
+    assert(smallReferencesWarning({10100, 5000000}, {101, 2000}, validated) ==
+           "Warning: 1 of 2 references are smaller than a --tree threshold (1 below 1000000, 1 below 300000, 1 below "
+           "100000" + what);
+    assert(smallReferencesWarning({10100, 5000000}, {2000, 2000}, {10000}).empty());
+    // A sketch of one hash: every pair that shares it is estimated at 0, below every threshold but 0.
+    assert(smallReferencesWarning({5000000, 5000000}, {1, 2000}, {300}) ==
+           "Warning: 1 of 2 references are smaller than a --tree threshold (1 below 300" + what);
+    // A reference without a k-mer shares no sketch hash with any other and is not one of them.
+    assert(smallReferencesWarning({0, 5000000, 0}, {0, 2000, 0}, validated).empty());
+    assert(smallReferencesWarning({0, 5000, 4600000}, {0, 2000, 2000}, validated) ==
+           "Warning: 1 of 3 references are smaller than a --tree threshold (1 below 1000000, 1 below 300000, 1 below "
+           "100000, 1 below 10000" + what);
+    assert(smallReferencesWarning({50, 5000}, {50, 2000}, {100, 10000}) ==                    // in the order of the list
+           "Warning: 2 of 2 references are smaller than a --tree threshold (1 below 100, 2 below 10000" + what);
+    assert(smallReferencesWarning({50, 5000}, {50, 2000}, {}).empty() && smallReferencesWarning({}, {}, validated).empty());
+    assert(smallReferencesWarning({50}, {50}, {0}).empty());                                 // nothing is below no k-mer
+    // Neither a reference without a position nor one without a hash is counted, whatever the other number says:
+    // not beside two references that are above every threshold, and not as the second one that a merge takes.
+    assert(smallReferencesWarning({0, 50}, {5, 0}, validated).empty());
+    assert(smallReferencesWarning({0, 50, 5000000, 4600000}, {5, 0, 2000, 2000}, validated).empty());
+    assert(smallReferencesWarning({0, 5000}, {5, 2000}, validated).empty() && smallReferencesWarning({50, 5000}, {0, 2000}, validated).empty());
+    // A merge takes two references that have a sketch hash each. Nothing is said of a single reference, however
+    // small, nor of one whose only companions have no k-mer; with a second one it is said of the same numbers.
+    assert(smallReferencesWarning({50}, {50}, validated).empty() && smallReferencesWarning({5000000}, {1}, {300}).empty());
+    assert(smallReferencesWarning({0, 50, 0}, {0, 50, 0}, validated).empty());
+    assert(smallReferencesWarning({0, 50, 5000000}, {0, 50, 2000}, {300}) ==
+           "Warning: 1 of 3 references are smaller than a --tree threshold (1 below 300" + what);
+    // A threshold that the list holds more than once is named once, where it comes first.
+    assert(smallReferencesWarning({50, 5000}, {50, 2000}, {10000, 10000}) ==
+           "Warning: 2 of 2 references are smaller than a --tree threshold (2 below 10000" + what);
+    assert(smallReferencesWarning({50, 5000}, {50, 2000}, {10000, 100, 10000, 100, 100}) ==
+           "Warning: 2 of 2 references are smaller than a --tree threshold (2 below 10000, 1 below 100" + what);
+
+    const unsigned k = 21;
+    const std::string a = randDNA(1000, 4711);
+    writeFasta("sm_A.fa", a);
+    // B: A's first k bases, then a base that is not A's next one, so that the two have one k-mer in common and
+    // not two, then bases of its own.
+    writeFasta("sm_B.fa", a.substr(0, k) + (a[k] == 'A' ? 'C' : 'A') + randDNA(1000 - k - 1, 4712));
+    writeFasta("sm_C.fa", randDNA(1000, 4713));
+    std::vector<std::string> refs = {"sm_A.fa", "sm_B.fa", "sm_C.fa"};
+    // The tree's nodes as their members' names, and what the tree step wrote to stderr, given back to it. When
+    // the tree is made, before its file is written: what stderr holds by then, and whether the file is there.
+    std::string saidBeforeTree;
+    bool fileBeforeTree = true;
+    auto built = [&](const std::vector<unsigned>& thresholds, std::string& said) {
+        std::ostringstream captured;
+        std::streambuf* const was = std::cerr.rdbuf(captured.rdbuf());
+        std::remove("sm_tree.tsv");
+        const std::vector<TreeNode> tree = buildHierarchicalTree(refs, thresholds, k, 1, 16, 100000, "sm_tree.tsv",
+                                                                 MINHASH_SKETCH_SIZE, [&] {
+            saidBeforeTree = captured.str();
+            fileBeforeTree = fileExists("sm_tree.tsv");
+        });
+        std::cerr.rdbuf(was);
+        std::cerr << captured.str();
+        said = captured.str();
+        std::string nodes;
+        for (const TreeNode& n : tree) {
+            if (n.isLeaf) continue;
+            nodes += "(";
+            for (unsigned c : n.children) nodes += tree[c].name + " ";
+            nodes += ")";
+        }
+        return nodes;
+    };
+    std::string said;
+    const std::string line = "Warning: 3 of 3 references are smaller than a --tree threshold (3 below 2000" + what + "\n";
+    const std::string nodes = built({2000}, said);
+    assert(nodes == "(sm_A sm_B )" || nodes == "(sm_B sm_A )");
+    assert(said == line + "Hierarchical tree built: 3 leaves, 1 internal nodes, 1 levels\n");
+    assert(saidBeforeTree == line && !fileBeforeTree && fileExists("sm_tree.tsv"));           // said before the tree is written
+    assert(built({900}, said).empty());
+    assert(said == "Hierarchical tree built: 3 leaves, 0 internal nodes, 1 levels\n");
+    assert(!built({2000, 900}, said).empty());                                                // said once for the build
+    assert(said == line + "Hierarchical tree built: 3 leaves, 1 internal nodes, 2 levels\n");
+    assert(!built({2000, 990}, said).empty());                                                // with every threshold of the build
+    assert(said == "Warning: 3 of 3 references are smaller than a --tree threshold (3 below 2000, 3 below 990" + what +
+                   "\nHierarchical tree built: 3 leaves, 1 internal nodes, 2 levels\n");
+    // The boundary is the merge's: at 980, the genomes' k-mer positions, A and B are estimated at 979 and are
+    // one node, and the three are named; at 979 nothing merges and nothing is said.
+    assert(!built({980}, said).empty());
+    assert(said == "Warning: 3 of 3 references are smaller than a --tree threshold (3 below 980" + what +
+                   "\nHierarchical tree built: 3 leaves, 1 internal nodes, 1 levels\n");
+    assert(built({979}, said).empty());
+    assert(said == "Hierarchical tree built: 3 leaves, 0 internal nodes, 1 levels\n");
+    // A threshold given twice is two levels and one count in the line.
+    assert(!built({2000, 2000}, said).empty());
+    assert(said == line + "Hierarchical tree built: 3 leaves, 1 internal nodes, 2 levels\n");
+    // One reference has none to be merged with: its tree step says nothing of its size, under any threshold.
+    refs = {"sm_A.fa"};
+    assert(built({2000}, said).empty());
+    assert(said == "Hierarchical tree built: 1 leaves, 0 internal nodes, 1 levels\n");
+
+    // The part is one in the hashes of the reference's own sketch, which the tree step hands over. R is 500
+    // bases seven times over: 3480 k-mer positions and 500 distinct k-mers, so a sketch of 500 hashes. Q has
+    // R's first k-mer and is unrelated otherwise: 3480 positions, a sketch of 2000 hashes, that k-mer's among
+    // them. The pair is estimated at 3480 x (1 - 1/500) = 3473.04. Under a threshold of 3474 the two are one
+    // node and R alone is named: Q, taken at 3480 x (1 - 1/2000) = 3478.26, is not below it. Under 3473
+    // nothing merges and nothing is said.
+    std::string r;
+    for (int i = 0; i < 7; i++) r += randDNA(500, 4714);
+    writeFasta("sm_R.fa", r);
+    writeFasta("sm_Q.fa", r.substr(0, k) + (r[k] == 'A' ? 'C' : 'A') + randDNA(3500 - k - 1, 4715));
+    refs = {"sm_R.fa", "sm_Q.fa"};
+    assert(built({3474}, said) == "(sm_R sm_Q )" || built({3474}, said) == "(sm_Q sm_R )");
+    assert(said == "Warning: 1 of 2 references are smaller than a --tree threshold (1 below 3474" + what +
+                   "\nHierarchical tree built: 2 leaves, 1 internal nodes, 1 levels\n");
+    assert(built({3473}, said).empty());
+    assert(said == "Hierarchical tree built: 2 leaves, 0 internal nodes, 1 levels\n");
+
+    for (const char* f : {"sm_A.fa", "sm_B.fa", "sm_C.fa", "sm_R.fa", "sm_Q.fa", "sm_tree.tsv"}) std::remove(f);
+    std::cerr << "PASSED: Test the tree step warns of references smaller than a threshold\n";
+}
+
 // recordMinhashSize adds its line to a build_params.tsv and takes nothing from it:
 // the file is the one writeTreeBuildParams wrote plus that line, and it loads to
 // the same record.
@@ -4069,6 +4228,7 @@ int main() {
     testRecordTreeFile();
     testParseMinhashSize();
     testMinhashSketchSize();
+    testSmallReferencesWarning();
     testRecordMinhashSize();
     testRecordEntropyThreshold();
     testBuildParamsLineEndings();

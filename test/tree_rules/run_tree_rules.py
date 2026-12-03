@@ -626,6 +626,45 @@ def leaf_size_checks(bindir, work, threads, reuse, tiny):
             os.path.join(work, "variants", TINY_TREE, "build.log"), TINY_FLAT, TINY_TREE, node_level=True, total=kmers)
 
 
+def small_reference_check(work, tiny):
+    """INDEX: a tree build says, once, how many references are smaller than each --tree threshold, and only then.
+
+    A threshold is a number of k-mers, and a reference whose k-mer positions, less one part in the hashes of its
+    MinHash sketch, are fewer than a threshold is below it from every reference that shares one hash of that
+    sketch: the level joins it with all of them. The three genomes of tiny_build have 220 k-mer positions each,
+    fewer than each of the fixture's three thresholds, so their tree build has to name the three for every
+    threshold, in one line on stderr.
+    The line comes from the tree step, which is called from uniqsketch's main(): a build that lost the call passed
+    every other check. The flat build of the same genomes, which clusters nothing, says nothing of it, and neither
+    does the build of the fixture's index, whose smallest genome has more positions than the largest threshold
+    (the validated sets are of that kind, and their build logs are what they were).
+    """
+    def said(log):
+        if not os.path.exists(log):
+            return None
+        with open(log) as fh:
+            return [line.rstrip("\n") for line in fh if "smaller than a --tree threshold" in line]
+
+    thresholds = BUILD[0].split("=")[1].split(",")
+    want = "Warning: 3 of 3 references are smaller than a --tree threshold (%s), a reference being taken at its k-mer " \
+           "positions less one part in the hashes of its MinHash sketch, the most it is estimated at from another: at such " \
+           "a level a reference is merged with every reference that shares one hash of its sketch, however little else " \
+           "the two share, so its node need not be a group of relatives; thresholds below the smallest reference by more " \
+           "than one part in the sketch size, or a tree given with --tree-file, avoid it" % \
+           ", ".join("3 below %s" % t for t in thresholds)
+    tree = said(os.path.join(work, "variants", TINY_TREE, "build.log"))
+    flat = said(os.path.join(work, "variants", TINY_FLAT, "build.log"))
+    index = said(os.path.join(work, "idx", "build.log"))
+    check("INDEX", "-", "the tree build of three genomes of %d bases says once that the three are smaller than each of the "
+          "thresholds %s and what follows; their flat build and the build of the index, whose genomes are all above the "
+          "largest threshold by more than one part in their sketches, say nothing of it" % (TINY, ", ".join(thresholds)),
+          tiny.get(TINY_TREE, 1) == 0 and tree == [want] and flat == [] and index == [],
+          "tree build: exit %d, %s; flat build: %s; index: %s" %
+          (tiny.get(TINY_TREE, 1), "no log" if tree is None else "%d such line(s)%s" % (len(tree), "" if tree == [want] else
+                                                                                         ": " + " | ".join(tree)[:300]),
+           "no log" if flat is None else "%d such line(s)" % len(flat), "no log" if index is None else "%d such line(s)" % len(index)))
+
+
 def build_cluster(bindir, work, threads):
     """A flat index of the genomes with uniqsketch --cluster=1500; its exit status.
 
@@ -3332,6 +3371,7 @@ def main():
     minhash_size_checks(work, sized)
     tiny = cardinality_memory_check(bindir, work, args.build_threads)
     leaf_size_checks(bindir, work, args.build_threads, reuse, tiny)
+    small_reference_check(work, tiny)
     failed_write_checks(bindir, work, args.build_threads)
     written_file_checks(bindir, work, args.build_threads)
     used_directory_check(work, used)

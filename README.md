@@ -574,6 +574,27 @@ before (none of the 120), and 5 of the 232 groups of the 1 000-genome tree are s
 in the 5 493-genome tree. The estimate of a pair follows the k-mers its larger genome
 has and the smaller lacks (see the MinHash sketch size, below).
 
+**References smaller than a threshold.** A threshold is a number of k-mers, the same
+for every genome, and the estimate of a pair that shares one hash of the MinHash
+sketches is the k-mer positions of its smaller genome less one part in the hashes of
+the smaller sketch: 999500 for a genome of 1000000 positions with the default 2000
+hashes. A reference for which that number is below a threshold, one with fewer k-mer
+positions than the threshold or with up to one part in 1999 more, is therefore below
+the threshold from every reference with which it shares one hash of its sketch, and
+the level merges it with all of them, however little else the genomes have in common;
+where it shares no hash it stays alone, because such a pair is not compared. The build
+says so in one line on stderr, with the number of such references for each threshold:
+`Warning: 8 of 300 references are smaller than a --tree threshold (8 below 1000000, 1
+below 300000), ...` on 300 genomes of 300 species with the thresholds of the *E. coli*
+validation trees. Four of those eight are in three of that tree's six nodes, each of
+which joins different species, and one of them three families through a genome of
+641374 k-mers that shares a single sketch hash with each of the other two. The line
+changes nothing in the index and is not written when no reference is that small, which
+is the case of the validation sets, nor when fewer than two references have a k-mer:
+there is none to be merged with. A threshold given twice is counted once. Thresholds
+below the smallest reference by more than one part in the sketch size, or a tree of
+one's own given with `--tree-file`, keep such nodes out of an index.
+
 **More than 20 000 references.** Up to 20 000 references a level takes its groups in the
 order of a hash table of the C++ runtime, and the tree of a set is the one it always
 was. Above 20 000 the pairs of references are counted directly, each reference against

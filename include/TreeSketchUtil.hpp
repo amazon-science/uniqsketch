@@ -71,6 +71,77 @@ inline void writeTreeIndex(const std::vector<TreeNode>& tree, const std::string&
 }
 
 /**
+ * What a tree build says of references that are smaller than its thresholds: one
+ * line, or an empty string when no reference is.
+ *
+ * A threshold is a number of k-mers, the same for every genome, and the estimate
+ * of a pair is the k-mer positions of its smaller genome times the share of the
+ * sketch hashes the two do not have in common, the common ones counted against
+ * the smaller of the two sketches (buildHierarchicalTree). A reference of p k-mer
+ * positions whose sketch holds s hashes is therefore estimated at p x (1 - 1/s)
+ * from a reference that is no smaller and shares one hash with it, and at no more
+ * than that from any reference it shares a hash with. Where that number is below
+ * a threshold the level joins the reference with all of them: the threshold says
+ * nothing for it. That is every reference with fewer positions than the threshold
+ * and those with up to one part in s more: with 2000 hashes a reference of
+ * 1000000 positions is estimated at 999500, and one of 1000500 is the largest
+ * below a threshold of 1000000. A pair without a common hash is not compared, so
+ * such a reference stays alone where it shares none. On 300 genomes of 300 species
+ * with the thresholds validated on E. coli (1000000, 300000, 100000, 10000) eight
+ * genomes are below the first and one of them below the second, and four of the
+ * eight are in nodes that join different species, one node three families.
+ *
+ * The line is a warning and changes nothing: the tree is the one it was. It
+ * gives the number of such references, then for each threshold that has any how
+ * many are below it, in the order of `thresholds`, a threshold that the list holds
+ * more than once where it comes first. The test is the arithmetic of the merge on
+ * one common hash, so a reference is counted at a threshold exactly when a
+ * reference that is no smaller, with no smaller a sketch, is merged with it there
+ * on one common hash. A reference without a k-mer is not counted: it has no sketch
+ * hash to share, merges with nothing, and the build names it when it comes to scan
+ * it. And where fewer than two references have a sketch hash nothing is said: a
+ * single reference, or one beside references without a k-mer, has none to be
+ * merged with.
+ *
+ * @param kmerCount     K-mer positions of every reference (clusterMinhashSketch).
+ * @param sketchHashes  The hashes in the sketch of every reference, in that order.
+ * @param thresholds    The thresholds of --tree.
+ */
+inline std::string smallReferencesWarning(const std::vector<size_t>& kmerCount, const std::vector<size_t>& sketchHashes,
+                                          const std::vector<unsigned>& thresholds) {
+    const size_t references = std::min(kmerCount.size(), sketchHashes.size());
+    // A merge takes two references that have a sketch hash each.
+    size_t sketched = 0;
+    for (size_t i = 0; i < references; i++) sketched += kmerCount[i] != 0 && sketchHashes[i] != 0;
+    if (sketched < 2) return std::string();
+    // Is reference i below t on one common hash? The estimate as the merge candidates compute it.
+    auto below = [&](size_t i, unsigned t) {
+        if (kmerCount[i] == 0 || sketchHashes[i] == 0) return false;
+        const double overlap = 1.0 / static_cast<double>(sketchHashes[i]);
+        return static_cast<double>(kmerCount[i]) * (1.0 - overlap) < static_cast<double>(t);
+    };
+    unsigned largest = 0;
+    for (unsigned t : thresholds) largest = std::max(largest, t);
+    size_t small = 0;
+    for (size_t i = 0; i < references; i++) small += below(i, largest);
+    if (small == 0) return std::string();
+    std::string each;
+    for (size_t j = 0; j < thresholds.size(); j++) {
+        const unsigned t = thresholds[j];
+        if (std::find(thresholds.begin(), thresholds.begin() + j, t) != thresholds.begin() + j) continue;   // named above
+        size_t count = 0;
+        for (size_t i = 0; i < references; i++) count += below(i, t);
+        if (count) each += (each.empty() ? "" : ", ") + std::to_string(count) + " below " + std::to_string(t);
+    }
+    return "Warning: " + std::to_string(small) + " of " + std::to_string(references) + " references are smaller than a --tree "
+           "threshold (" + each + "), a reference being taken at its k-mer positions less one part in the hashes of its "
+           "MinHash sketch, the most it is estimated at from another: at such a level a reference is merged with every "
+           "reference that shares one hash of its sketch, however little else the two share, so its node need not be a "
+           "group of relatives; thresholds below the smallest reference by more than one part in the sketch size, or a "
+           "tree given with --tree-file, avoid it";
+}
+
+/**
  * Build a hierarchical clustering tree from reference files.
  * Uses multiple thresholds to create levels of increasing resolution.
  *
@@ -121,6 +192,16 @@ inline std::vector<TreeNode> buildHierarchicalTree(
             std::cerr << "Warning: " << whole << " of " << n << " references have fewer than " << sketchSize
                       << " distinct k-mers and are sketched whole (--minhash-size); the distance "
                          "estimates of their pairs mean something else (see README)\n";
+    }
+    // References smaller than a threshold, which the levels will join with whatever
+    // shares a sketch hash with them (smallReferencesWarning). Nothing is said when
+    // there is none, so the stderr of a build of the validated sets is what it was.
+    // Said here, before the tree is made: a build that stops later has said it.
+    {
+        std::vector<size_t> sketchHashes(n);
+        for (size_t i = 0; i < n; i++) sketchHashes[i] = sketches[i].size();
+        const std::string small = smallReferencesWarning(kmerCount, sketchHashes, thresholds);
+        if (!small.empty()) std::cerr << small << "\n";
     }
 
     // Candidate distinguishing-k-mer estimates: only pairs that share sketch hashes
