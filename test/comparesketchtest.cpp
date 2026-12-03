@@ -2,6 +2,10 @@
 // MinSizeRel, a packager's CPPFLAGS) every check compiled away, calls made inside
 // an assert were not made at all, and the suite still printed PASSED and exited 0.
 #undef NDEBUG
+// Before any header: the readers of this suite end a run when they are refused
+// memory, as those of comparesketch do (MemoryUtil.hpp); testNoMemoryForReference
+// asks them.
+#define UNIQSKETCH_READERS_END_FOR_MEMORY
 #include <algorithm>
 #include <cassert>
 #include <cctype>
@@ -809,6 +813,131 @@ void testReferenceDefects() {
     std::cerr << "PASSED: Test a reference that cannot be compared is named\n";
 }
 
+// A filter that the machine has no memory for ends the comparison with one line and
+// exit status 1 (filterOrEnd, MemoryUtil.hpp). Every thread of the comparison asks
+// for a filter of its own inside an OpenMP region, which an exception cannot leave:
+// with -b 2147483647, 2147483647 bits for each of the 5000000 elements of the
+// default, the run ended with "terminate called after throwing an instance of
+// 'std::bad_alloc'" and exit status 134. The option is one the tool takes
+// (unusableOptions has nothing to say of it); what refuses the filter is the
+// machine. The comparison is run in a child process that may have 768 MB of
+// address space, on one thread and on four, which all ask at once: one line, the
+// same but for the number of threads it names. Where that limit cannot be had
+// (addressSpaceCanBeLimited) the check is left out. main() runs this test first, while
+// the process has one thread (exitStatusOf).
+void testNoMemoryForFilter() {
+    std::cerr << "START: Test a filter the machine has no memory for ends the comparison with one line... \t";
+    const std::string ref = "cmp_mem.fa", err = "cmp_mem_stderr.txt";
+    { std::ofstream o(ref); o << ">m\nACGTTGCAAGGCTTAACCGGATATCGCGTTAGCAGTCAGGATCCATGCAAGTTCGAGGCTAACGTTACGGATCCAAGGTTCAGTCAATGCGGCTAAT\n"; }
+    CompareSketchConfig cfg;
+    cfg.kmerLen = 31;
+    cfg.bits = 2147483647;
+    cfg.outfile = "cmp_mem.tsv";
+    assert(unusableOptions(cfg).empty());
+    bool leftOut = false;
+    for (unsigned threads : {1u, 4u}) {
+        cfg.threads = threads;
+        const int status = exitStatusOf([&] {
+            if (!addressSpaceLimited(768)) _exit(CHECK_LEFT_OUT);
+#ifdef _OPENMP
+            omp_set_num_threads(static_cast<int>(threads));
+#endif
+            identifyDifference(cfg, {ref}, {ref});
+        }, err);
+        if (!addressSpaceCanBeLimited()) {
+            assert(status == CHECK_LEFT_OUT);
+            leftOut = true;
+            continue;
+        }
+        std::ifstream in(err);
+        std::vector<std::string> errors;
+        for (std::string line; std::getline(in, line);)
+            if (line.compare(0, 6, "Error:") == 0) errors.push_back(line);
+        assert(status == EXIT_FAILURE && errors.size() == 1);
+        assert(errors[0] == "Error: not enough memory for the Bloom filter that each thread has (1280000000 MB: 2147483647 bits "
+                            "per element, -b or --fpr, for 5000000 elements, -g, --auto or --auto-gsize; threads, -t: " +
+                            std::to_string(threads) + "); fewer bits per element, fewer elements or fewer threads need less");
+    }
+    // The size it names is the one the comparison asks for: the bits of -b for each element, in whole MB.
+    cfg.bits = 16;
+    cfg.threads = 2;
+    assert(filterOfComparison(cfg, cfg.bits * cfg.dbfSize) ==
+           "the Bloom filter that each thread has (10 MB: 16 bits per element, -b or --fpr, for 5000000 elements, -g, --auto "
+           "or --auto-gsize; threads, -t: 2); fewer bits per element, fewer elements or fewer threads need less");
+    for (const std::string& f : {ref, err, cfg.outfile}) std::remove(f.c_str());
+    std::cerr << "PASSED: Test a filter the machine has no memory for ends the comparison with one line"
+              << (leftOut ? " (left out: no limit of address space here)" : "") << "\n";
+}
+
+// A request for memory that is not a filter's ends the comparison with its general
+// line, and what it takes back is taken back. The record of a reference is read by
+// kseq into one string, which doubles as it grows. A record of 140 MB, a header line
+// and 140 MB without a line end (a hole in the file, which takes no room on the
+// disk), in a process that may have 256 MB of address space: at 128 MB kseq asks
+// realloc for 256 MB and is refused. kseq.h does not look at what realloc gives it
+// and wrote the next bytes through a null pointer, a segmentation fault in the
+// middle of a comparison (comparesketch -t 8 on eight phage genomes under 88 MB).
+// With the suite's readers, which are the tool's (vendor/kseq_gz.h), the request is
+// std::bad_alloc: exit status 1, the general line, and the table without the rows
+// written so far. Where the limit cannot be had the check is left out.
+//
+// Then what the comparison takes back (emptyTable), in each state of the table:
+// before the comparison has opened one nothing is touched; the rows of a regular
+// file go and the file stays; what cannot be emptied (a directory) and what is
+// empty by nature (/dev/null) stay as they are.
+void testNoMemoryForReference() {
+    std::cerr << "START: Test a reference there is no memory to read ends the comparison with its general line... \t";
+    const std::string ref = "cmp_mem_long.fa", table = "cmp_mem_rows.tsv", err = "cmp_mem_stderr.txt";
+    const std::string rows = "ref1\tref2\tuniq_ref1\tall_ref1\tsimilarity\nA\tB\t1\t2\t0.5\n";
+    auto sizeOf = [](const std::string& path) {
+        struct stat st;
+        return stat(path.c_str(), &st) == 0 ? static_cast<long>(st.st_size) : -1L;
+    };
+    { std::ofstream o(ref); o << ">long\n"; }
+    const bool stretched = truncate(ref.c_str(), 140 << 20) == 0;
+    assert(stretched);
+    { std::ofstream o(table); o << rows; }
+    const int status = exitStatusOf([&] {
+        if (!addressSpaceLimited(256)) _exit(CHECK_LEFT_OUT);
+        endOnMemoryFailure("the test; nothing would need less", emptyTable);
+        comparisonTable() = table;
+        BloomFilter filter(1 << 16, 3, 31);
+        std::string defect, warning;
+        insertReference(ref, filter, defect, warning);
+        _exit(97);
+    }, err);
+    const bool limited = addressSpaceCanBeLimited();
+    assert(status == (limited ? EXIT_FAILURE : CHECK_LEFT_OUT));
+    if (limited) {
+        std::ifstream in(err);
+        const std::string said((std::istreambuf_iterator<char>(in)), {});
+        assert(said == "Error: not enough memory for the test; nothing would need less\n");
+        assert(sizeOf(table) == 0);
+    }
+    assert(comparisonTable().empty());                  // the child's table was the child's
+
+    { std::ofstream o(table); o << rows; }
+    emptyTable();                                       // no comparison has opened a table: nothing is touched
+    assert(sizeOf(table) == static_cast<long>(rows.size()));
+    comparisonTable() = table;
+    emptyTable();                                       // the rows written are taken back; the file stays
+    assert(sizeOf(table) == 0);
+    const int madeDir = mkdir("cmp_mem_dir", 0777);
+    assert(madeDir == 0);
+    comparisonTable() = "cmp_mem_dir";
+    emptyTable();                                       // what cannot be emptied stays as it is
+    assert(sizeOf("cmp_mem_dir") >= 0);
+    rmdir("cmp_mem_dir");
+    comparisonTable() = "/dev/null";
+    emptyTable();
+    assert(sizeOf("/dev/null") == 0);
+    comparisonTable().clear();
+
+    for (const std::string& f : {ref, table, err}) std::remove(f.c_str());
+    std::cerr << "PASSED: Test a reference there is no memory to read ends the comparison with its general line"
+              << (limited ? "" : " (the request under a limit of address space was left out)") << "\n";
+}
+
 int main() {
 #ifdef _OPENMP
     // One thread, unless a test asks for more: identifyDifference takes the number
@@ -821,6 +950,8 @@ int main() {
     cfg.nhash = 3;
     cfg.dbfSize = 100;
 
+    testNoMemoryForFilter();        // first: it forks, and has to while the process has one thread
+    testNoMemoryForReference();     // and this one
     testLoadBloomFilter(cfg);
     testCheckBloomFilterIdentical(cfg);
     testCheckBloomFilterDifferent(cfg);

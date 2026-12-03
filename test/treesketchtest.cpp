@@ -2,9 +2,13 @@
 // MinSizeRel, a packager's CPPFLAGS) every check compiled away, calls made inside
 // an assert were not made at all, and the suite still printed PASSED and exited 0.
 #undef NDEBUG
+// Before any header: the readers of this suite end a run when they are refused
+// memory, as those of uniqsketch do (MemoryUtil.hpp); testNoMemoryEnding asks them.
+#define UNIQSKETCH_READERS_END_FOR_MEMORY
 #include <cassert>
 #include <cerrno>
 #include <cmath>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +29,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <utime.h>
 
 #include "TestUtil.hpp"
 #include "SketchPairsUtil.hpp"   // before TreeSketchUtil.hpp, as in uniqsketch
@@ -2818,6 +2823,721 @@ void testRecordIndexFormatExit() {
     std::cerr << "PASSED: Test recordIndexFormat exit\n";
 }
 
+// A request for memory that fails ends a build or a comparison with one line and
+// exit status 1 (MemoryUtil.hpp), where it ended them with an abort, "terminate
+// called after throwing an instance of 'std::bad_alloc'" and exit status 134. Each
+// ending is taken in a child process (exitStatusOf), so main() runs this test
+// before any that leaves an OpenMP team behind, as it does the one above.
+//
+// First the general ending, std::terminate's handler once a tool has called
+// endOnMemoryFailure: std::bad_alloc that nothing catches, thrown on the calling
+// thread, thrown by the four threads of an OpenMP region at once (no exception can
+// leave a region, and the region is where most requests are made), and
+// std::length_error beside it. What the tool takes back is taken back once, before
+// the line, and the line is written once. Another exception is not an ending for
+// want of memory: it goes on to the handler that was there before the tool's, and
+// the process ends by a signal, as before. Then endForMemory called
+// by four threads at once, as the threads of a comparison call it for their
+// filters: one line. Then the two requests of a build that name themselves, in a
+// process that may have 768 MB of address space (left out where that limit cannot
+// be had, addressSpaceCanBeLimited): the carriage counter of 3000000000 distinct k-mers,
+// 131072 MB, and a filter of 4294967295 bits for each of a million k-mers; the
+// filter of the repeated k-mers of a level, which the level scan asks for and names
+// itself. Last the requests that are not made through operator new, in the same
+// 768 MB: zlib's buffers behind a GzLineReader, which end the run with their name
+// and size where the reader took "out of memory" for a defect of the file; zlib's
+// buffers under kseq, where kseq_read gave -3 and the readers took the file to have
+// ended; and a string of kseq that has to grow, where kseq wrote through the null
+// pointer realloc gave it. The last two are std::bad_alloc now and get the general
+// line (vendor/kseq_gz.h).
+//
+// Then the exception that std::terminate's handler is not given in hand
+// (terminateForMemory): one that is still on its way when std::terminate is
+// called, which is what the code of a region does with an exception that cannot
+// leave it once it has destroyed what was alive there, and how a request refused
+// inside the parallel loop of sampleGenomes ended a tree build by an abort with
+// nothing taken back. Here a destructor calls std::terminate on the way of the
+// exception (EndsOnTheWay), which is the same to the handler and which every
+// compiler does alike; and a region does it (inRegionPastADestructor). The
+// exception is thrown by operator new's handler, as operator new calls it, and,
+// under the limit, by the requests that call it: operator new, a Bloom filter, a
+// string of kseq. Each ends the run with the general line. What is not a refusal
+// is still not one: another exception on the same way, and a std::terminate
+// without any exception on a thread that was refused before.
+//
+// Last zlib that is refused its record of a file it is to open, which gives no
+// file: a GzLineReader, with nothing left, ends the run with the file's name where
+// it read the file as one without a line; kseq_init given no file and ENOMEM is
+// std::bad_alloc, and given no file for another reason it is the reader of a file
+// without a record that it was.
+//
+// And uncompressedSize, which sizes a filter or a batch by a reference before the
+// reference is read, of a gzip file whose trailer it does not take: one in two
+// members, the second empty, as bgzip ends its files. Refused the memory to open or
+// to count that file with, it gave the file's compressed bytes and nothing was
+// said. Each of its three requests that are no exception is refused in a child
+// that has used up 64 MB, and each ends the run: the C library's for the stream,
+// with nothing left (the general line); zlib's for its record of the file, with
+// nothing left but what a stream gives back when it is closed; zlib's for its
+// buffers, with nothing left but that, the record of a file zlib has opened and 2
+// MB, which hold the megabyte the function reads into and not the three of zlib
+// (the lines of a line reader). What is no refusal is the size it was: a stream or
+// a file of zlib's that cannot be opened because the process may open no more
+// files, and a member that zlib cannot inflate.
+static void memoryTakenBack() { std::cerr << "taken back\n"; }
+static void memoryTakenBackInVain() { endForMemory("what the take-back asked for"); }
+
+// What addressSpaceUsedUp leaves. The C library keeps freed blocks of up to 1032
+// bytes in lists of their exact size (its per-thread cache) and gives them to no
+// request of another size, so a block that this process freed before it forked can
+// still be had by a request of that very size: the record of a stream, zlib's
+// record of a file. Every such size is asked for until nothing comes.
+static void exactSizesUsedUp() {
+    static void* volatile kept;         // volatile: the requests are made whether their blocks are used or not
+    for (size_t size = 1032; size >= 24; size -= 16)
+        while ((kept = std::malloc(size)) != nullptr) {}
+}
+
+// std::terminate, called while an exception is on its way: by the destructor of an
+// object the exception passes, when a handler further up has made the runtime
+// unwind towards it.
+struct EndsOnTheWay {
+    ~EndsOnTheWay() {
+        if (std::uncaught_exceptions() > 0) std::terminate();
+    }
+};
+
+// The same in a region, as the loop of sampleGenomes has it: an object with a
+// destructor alive across a call of `fails`, in a function of its own that the
+// compiler puts into the body of the region, which is its one caller. Its
+// destructor is run by code of the region, and since the exception cannot go on
+// from there that code calls std::terminate (GCC; a compiler that ends the run
+// before it destroys anything has the exception in hand, and the ending is the
+// same). The region is reached through a pointer the compiler cannot see through:
+// one that sees nothing but a region in a try block drops the handler, and with no
+// handler anywhere the runtime does not unwind.
+static volatile int regionObjectsEnded = 0;
+struct AliveInRegion {
+    ~AliveInRegion() { regionObjectsEnded = regionObjectsEnded + 1; }
+};
+static void pastADestructor(const std::function<void()>& fails) {
+    AliveInRegion alive;
+    fails();
+}
+static void inRegionPastADestructor(const std::function<void()>& fails) {
+    #pragma omp parallel num_threads(1)
+    { pastADestructor(fails); }
+}
+static void (*volatile regionPastADestructor)(const std::function<void()>&) = inRegionPastADestructor;
+
+void testNoMemoryEnding() {
+    std::cerr << "START: Test a request for memory that fails ends the run with one line... \t";
+    const std::string err = "mem_stderr.txt";
+    auto said = [&] {
+        std::ifstream in(err);
+        return std::string((std::istreambuf_iterator<char>(in)), {});
+    };
+    const std::string general = "taken back\nError: not enough memory for the test; nothing would need less\n";
+    auto handled = [&](const std::function<void()>& fails) {
+        return exitStatusOf([&] {
+            endOnMemoryFailure("the test; nothing would need less", memoryTakenBack);
+            fails();
+        }, err);
+    };
+
+    assert(megabytes(0) == "0 MB" && megabytes(1) == "1 MB" && megabytes(size_t(1) << 20) == "1 MB");
+    assert(megabytes((size_t(1) << 20) + 1) == "2 MB" && megabytes(size_t(32) << 30) == "32768 MB");
+    assert(CarriageCounter::bytesFor(0) == 32 && CarriageCounter::bytesFor(1) == 32 && CarriageCounter::bytesFor(2) == 64);
+    assert(CarriageCounter::bytesFor(1038819878) == size_t(32) << 30);         // 300 genomes of 300 species
+    assert(CarriageCounter::bytesFor(size_t(1) << 30) == size_t(32) << 30 && CarriageCounter::bytesFor((size_t(1) << 30) + 1) == size_t(64) << 30);
+
+    assert(handled([] { throw std::bad_alloc(); }) == EXIT_FAILURE && said() == general);
+    // The status is taken outside the assert: a #pragma among the arguments of a macro is not portable.
+    const int inRegion = handled([] {
+        #pragma omp parallel num_threads(4)
+        { throw std::bad_alloc(); }
+    });
+    assert(inRegion == EXIT_FAILURE && said() == general);
+    assert(handled([] { throw std::length_error("a container that long"); }) == EXIT_FAILURE && said() == general);
+    assert(handled([] { throw std::runtime_error("not a request for memory"); }) == -1);
+    assert(said().find("not enough memory") == std::string::npos && said().find("taken back") == std::string::npos);
+    // It is handed to the handler that was there before the tool's. The runtime's, here: stderr holds what it
+    // holds when the same exception ends a process that has no handler of a tool (the exception's name and
+    // what() from a libstdc++ that is built to say them, nothing from one that is not).
+    const std::string withTheTools = said();
+    assert(exitStatusOf([] { throw std::runtime_error("not a request for memory"); }, err) == -1);
+    assert(said() == withTheTools);
+    // And a handler of the test's own, set before the tool's, which says that it was called.
+    const int handedOn = exitStatusOf([] {
+        std::set_terminate([] {
+            std::cerr << "the handler before\n";
+            std::abort();
+        });
+        endOnMemoryFailure("the test; nothing would need less", memoryTakenBack);
+        throw std::runtime_error("not a request for memory");
+    }, err);
+    assert(handedOn == -1 && said() == "the handler before\n");
+    // Without the handler a std::bad_alloc that nothing catches is the abort it was.
+    assert(exitStatusOf([] { throw std::bad_alloc(); }, err) == -1 && said().find("not enough memory") == std::string::npos);
+
+    const int named = handled([] {
+        #pragma omp parallel num_threads(4)
+        { endForMemory("a thing that is named; a smaller one needs less"); }
+    });
+    assert(named == EXIT_FAILURE);
+    assert(said() == "taken back\nError: not enough memory for a thing that is named; a smaller one needs less\n");
+    // A request that fails in what the tool takes back brings the thread that is ending the run to endForMemory
+    // a second time. That is an abort and not a wait for its own end: the child has set an alarm, and it is not
+    // the alarm that ends it. No line is written, the take-back being called before the line.
+    const int twice = endingSignalOf([] {
+        alarm(10);
+        endOnMemoryFailure("the test; nothing would need less", memoryTakenBackInVain);
+        throw std::bad_alloc();
+    }, err);
+    assert(twice == SIGABRT && said().find("not enough memory") == std::string::npos);
+
+    const int counter = exitStatusOf([] {
+        if (!addressSpaceLimited(768)) _exit(CHECK_LEFT_OUT);
+        makeCarriageCounter(3000000000);
+    }, err);
+    const bool limited = addressSpaceCanBeLimited();
+    assert(counter == (limited ? EXIT_FAILURE : CHECK_LEFT_OUT));
+    assert(!limited ||
+           said() == "Error: not enough memory for the count of the genomes that hold each k-mer, which carried node "
+                     "signatures need (131072 MB: 16 counters of 16 bits for each of 3000000000 distinct k-mers, rounded "
+                     "up to a power of two); --node-carriers=0 builds without it and without those signatures, and fewer "
+                     "references need less\n");
+    UniqSketchConfig level;
+    level.bits = 4294967295u;
+    level.dbfSize = 1000000;
+    level.levelLabel = "Tree level 2";
+    assert(filterOfBuild(level, "distinct", level.dbfSize) ==
+           "the Bloom filter of the distinct k-mers of tree level 2 (512000000 MB: 4294967295 bits, -b, for each of 1000000 "
+           "k-mers); fewer bits per element (-b) or fewer references need less");
+    level.levelLabel.clear();
+    level.bits = 128;
+    assert(filterOfBuild(level, "repeated", 3) == "the Bloom filter of the repeated k-mers (1 MB: 128 bits, -b, for each of 3 "
+                                                  "k-mers); fewer bits per element (-b) or fewer references need less");
+    const int filter = exitStatusOf([] {
+        if (!addressSpaceLimited(768)) _exit(CHECK_LEFT_OUT);
+        BloomFilter none = filterOrEnd<BloomFilter>(size_t(4294967295u) * 1000000, 5, 81, "a filter that is named");
+        (void)none;
+    }, err);
+    assert(filter == (limited ? EXIT_FAILURE : CHECK_LEFT_OUT));
+    assert(!limited || said() == "Error: not enough memory for a filter that is named\n");
+    // A filter the process has room for is the filter: the same bits as one constructed.
+    BloomFilter made = filterOrEnd<BloomFilter>(100000, 5, 21, "a small filter"), plain(100000, 5, 21);
+    assert(made.sizeBytes() == plain.sizeBytes() && made.getHashNum() == 5 && made.getKmerSize() == 21);
+    assert(std::equal(made.getFilter(), made.getFilter() + made.sizeBytes(), plain.getFilter()));
+
+    // The level scan asks for the filter of the repeated k-mers itself, first of all, and names it.
+    writeFasta("mem_ref.fa", randDNA(300, 7171));
+    const int repeated = exitStatusOf([] {
+        if (!addressSpaceLimited(768)) _exit(CHECK_LEFT_OUT);
+        endOnMemoryFailure("the test; nothing would need less", memoryTakenBack);
+        UniqSketchConfig scan;
+        scan.kmerLen = 21;
+        scan.bits = 128;
+        scan.sbfSize = size_t(1) << 36;
+        scan.levelLabel = "Tree level 1";
+        BloomFilter distinct(1024, scan.nhash1, scan.kmerLen);
+        identifyGroupUniqKmersCarried(scan, {{"mem_ref.fa"}}, distinct, nullptr, 0);
+    }, err);
+    assert(repeated == (limited ? EXIT_FAILURE : CHECK_LEFT_OUT));
+    assert(!limited ||
+           said() == "taken back\nError: not enough memory for the Bloom filter of the repeated k-mers of tree level 1 "
+                     "(1048576 MB: 128 bits, -b, for each of 68719476736 k-mers); fewer bits per element (-b) or fewer "
+                     "references need less\n");
+
+    // zlib behind a GzLineReader: buffers of 256 MB and of twice that, which the process has no room for. The
+    // reader gave "out of memory" as the file's error, which scanFasta wrote as "(truncated or corrupt file?)".
+    const int reader = exitStatusOf([] {
+        if (!addressSpaceLimited(768)) _exit(CHECK_LEFT_OUT);
+        endOnMemoryFailure("the test; nothing would need less", memoryTakenBack);
+        GzLineReader lines("mem_ref.fa", 256u << 20);
+        std::string line;
+        lines.getline(line);
+        _exit(lines.failed() ? 97 : 96);
+    }, err);
+    assert(reader == (limited ? EXIT_FAILURE : CHECK_LEFT_OUT));
+    assert(!limited || said() == "taken back\nError: not enough memory for zlib's buffers for reading mem_ref.fa "
+                                 "(786432 kB), in the test; nothing would need less\n");
+    // zlib under kseq, with the same buffers: kseq_read gave -3, "error reading stream", and a reader that loops
+    // while records come took the file to have ended.
+    const int kseqZlib = exitStatusOf([] {
+        if (!addressSpaceLimited(768)) _exit(CHECK_LEFT_OUT);
+        endOnMemoryFailure("the test; nothing would need less", memoryTakenBack);
+        gzFile fp = gzopen("mem_ref.fa", "r");
+        if (!fp) _exit(98);
+        gzbuffer(fp, 256u << 20);
+        kseq_t* record = kseq_init(fp);
+        _exit(kseq_read(record) == -3 ? 97 : 96);
+    }, err);
+    assert(kseqZlib == (limited ? EXIT_FAILURE : CHECK_LEFT_OUT));
+    assert(!limited || said() == general);
+    // kseq's own requests: a string of 512 MB that has to take one more line asks realloc for 1024 MB. kseq
+    // wrote the line through the null pointer it got. The 512 MB are asked for and not written to.
+    const int kseqGrows = exitStatusOf([] {
+        if (!addressSpaceLimited(768)) _exit(CHECK_LEFT_OUT);
+        endOnMemoryFailure("the test; nothing would need less", memoryTakenBack);
+        gzFile fp = gzopen("mem_ref.fa", "r");
+        kstring_t text;
+        text.l = text.m = size_t(512) << 20;
+        text.s = static_cast<char*>(std::malloc(text.m));
+        if (!fp || !text.s) _exit(98);
+        kseq_checked::ks_getuntil2(kseq_checked::ks_init(fp), KS_SEP_LINE, &text, nullptr, 1);
+        _exit(97);
+    }, err);
+    assert(kseqGrows == (limited ? EXIT_FAILURE : CHECK_LEFT_OUT));
+    assert(!limited || said() == general);
+    // kseq's first requests, with nothing left. Every block from 1 MB down to `least` bytes that the process can
+    // have is taken and not written to; then kseq asks for its record (calloc, with not 16 bytes to be had) or
+    // for the 16 kB of its stream's buffer (malloc, with not 4 kB to be had). kseq wrote through the null pointer.
+    // The ending asks for nothing itself: the take-back's line and the tool's are written, the status is 1.
+    for (const size_t least : {size_t(16), size_t(4096)}) {
+        const int usedUp = exitStatusOf([least] {
+            if (!addressSpaceLimited(64)) _exit(CHECK_LEFT_OUT);
+            endOnMemoryFailure("the test; nothing would need less", memoryTakenBack);
+            gzFile fp = gzopen("mem_ref.fa", "r");
+            if (!fp) _exit(98);
+            if (!addressSpaceUsedUp(64, least)) _exit(98);
+            kseq_init(fp);
+            _exit(97);
+        }, err);
+        assert(usedUp == (limited ? EXIT_FAILURE : CHECK_LEFT_OUT));
+        assert(!limited || said() == general);
+    }
+
+    // The exception that is on its way and not in hand when std::terminate is called. The run ended by an abort,
+    // "terminate called without an active exception", with nothing taken back. A handler further up is what
+    // makes the runtime unwind; it throws the exception on, should it come there.
+    auto onItsWay = [&](const std::function<void()>& fails, size_t megabytes = 0) {
+        return waitStatusOf([&] {
+            if (megabytes && !addressSpaceLimited(megabytes)) _exit(CHECK_LEFT_OUT);
+            endOnMemoryFailure("the test; nothing would need less", memoryTakenBack);
+            try {
+                EndsOnTheWay ends;
+                fails();
+            } catch (...) {
+                throw;
+            }
+            _exit(97);
+        }, err);
+    };
+    auto exited = [](int status, int with) { return WIFEXITED(status) && WEXITSTATUS(status) == with; };
+    auto aborted = [](int status) { return WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT; };
+    // Thrown by operator new's handler, as operator new calls it when it is refused.
+    auto refusedByHandler = [] {
+        if (const std::new_handler handler = std::get_new_handler()) handler();
+    };
+    assert(exited(onItsWay(refusedByHandler), EXIT_FAILURE) && said() == general);
+    // And in a region, past an object with a destructor.
+    const int inRegionOnItsWay = waitStatusOf([&] {
+        endOnMemoryFailure("the test; nothing would need less", memoryTakenBack);
+        try {
+            regionPastADestructor(refusedByHandler);
+        } catch (...) {
+            throw;
+        }
+        _exit(97);
+    }, err);
+    assert(exited(inRegionOnItsWay, EXIT_FAILURE) && said() == general);
+    // Another exception on the same way is no refusal: the abort it was, nothing taken back.
+    assert(aborted(onItsWay([] { throw std::runtime_error("not a request for memory"); })));
+    assert(said().find("not enough memory") == std::string::npos && said().find("taken back") == std::string::npos);
+    // Neither is a std::terminate that has no exception at all, on a thread that was refused before and went on.
+    const int noException = waitStatusOf([&] {
+        endOnMemoryFailure("the test; nothing would need less", memoryTakenBack);
+        try {
+            refusedByHandler();
+        } catch (const std::bad_alloc&) {
+        }
+        std::terminate();
+    }, err);
+    assert(aborted(noException) && said().find("not enough memory") == std::string::npos);
+    // The requests that call the handler, each refused by the limit: operator new, the Bloom filter (the
+    // blocked one asks posix_memalign and throws itself), and kseq, whose string of 512 MB asks realloc.
+    const int byNew = onItsWay([] {
+        static void* volatile kept;
+        kept = ::operator new(size_t(2) << 30);
+    }, 768);
+    assert(limited ? exited(byNew, EXIT_FAILURE) && said() == general : exited(byNew, CHECK_LEFT_OUT));
+    const int byFilter = onItsWay([] {
+        BloomFilter none(size_t(4294967295u) * 1000000, 5, 81);
+        (void)none;
+    }, 768);
+    assert(limited ? exited(byFilter, EXIT_FAILURE) && said() == general : exited(byFilter, CHECK_LEFT_OUT));
+    const int byKseq = onItsWay([] {
+        gzFile fp = gzopen("mem_ref.fa", "r");
+        kstring_t text;
+        text.l = text.m = size_t(512) << 20;
+        text.s = static_cast<char*>(std::malloc(text.m));
+        if (!fp || !text.s) _exit(98);
+        kseq_checked::ks_getuntil2(kseq_checked::ks_init(fp), KS_SEP_LINE, &text, nullptr, 1);
+    }, 768);
+    assert(limited ? exited(byKseq, EXIT_FAILURE) && said() == general : exited(byKseq, CHECK_LEFT_OUT));
+
+    // zlib refused its record of the file it is to open: gzopen gives no file and errno is ENOMEM. With
+    // nothing left, that is the first request of a GzLineReader, which read the file as one without a line.
+    const int unopened = exitStatusOf([] {
+        if (!addressSpaceLimited(64)) _exit(CHECK_LEFT_OUT);
+        endOnMemoryFailure("the test; nothing would need less", memoryTakenBack);
+        const std::string path = "mem_ref.fa";
+        if (!addressSpaceUsedUp(64, 16)) _exit(98);
+        GzLineReader lines(path);
+        _exit(lines ? 97 : 96);
+    }, err);
+    assert(unopened == (limited ? EXIT_FAILURE : CHECK_LEFT_OUT));
+    assert(!limited || said() == "taken back\nError: not enough memory for zlib to open mem_ref.fa, in the test; nothing "
+                                 "would need less\n");
+    // kseq is given the file by its reader. No file and ENOMEM, as gzopen leaves them: std::bad_alloc, the
+    // general line. No file for any other reason is the reader's to tell: kseq reads no record from it.
+    const int noFile = handled([] {
+        errno = ENOMEM;
+        kseq_init(nullptr);
+        _exit(97);
+    });
+    assert(noFile == EXIT_FAILURE && said() == general);
+    const int notOpened = handled([] {
+        gzFile fp = gzopen("mem_no_such_file.fa", "r");
+        if (fp || errno == ENOMEM) _exit(98);
+        kseq_t* record = kseq_init(fp);
+        _exit(kseq_read(record) < 0 ? 0 : 97);
+    });
+    assert(notOpened == 0 && said().empty());
+    // So it is with a line reader: a path that cannot be opened is a reader without a file, which gives no
+    // line and no error, and the run goes on.
+    const int lineNotOpened = handled([] {
+        GzLineReader lines("mem_no_such_file.fa");
+        std::string line;
+        _exit(!lines && !lines.getline(line) && !lines.failed() ? 0 : 97);
+    });
+    assert(lineNotOpened == 0 && said().empty());
+
+    // uncompressedSize of a gzip file in two members, the second empty: its last four bytes state 0, which is
+    // not taken, and the file is counted through zlib. With room for it the count is its text.
+    const std::string members = "mem_members.fa.gz", membersText = ">seq\n" + randDNA(300, 7171) + "\n";
+    {
+        gzFile z = gzopen(members.c_str(), "wb");
+        assert(z && gzwrite(z, membersText.data(), static_cast<unsigned>(membersText.size())) == static_cast<int>(membersText.size()));
+        assert(gzclose(z) == Z_OK);
+        const char emptyMember[20] = {0x1f, static_cast<char>(0x8b), 8, 0, 0, 0, 0, 0, 0, 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+        std::ofstream more(members, std::ios::binary | std::ios::app);
+        more.write(emptyMember, sizeof emptyMember);
+    }
+    struct stat membersFile;
+    assert(stat(members.c_str(), &membersFile) == 0);
+    const size_t membersBytes = static_cast<size_t>(membersFile.st_size);
+    assert(membersBytes > 20 && membersBytes < membersText.size() && uncompressedSize(members) == membersText.size());
+    // So it is with an errno that an earlier request has left at ENOMEM: the file is opened, and counted.
+    const int staleErrno = handled([&] {
+        errno = ENOMEM;
+        _exit(uncompressedSize(members) == membersText.size() ? 0 : 97);
+    });
+    assert(staleErrno == 0 && said().empty());
+    // The C library refused its record of the stream the first and the last bytes are read through: with
+    // nothing left that is the function's first request. The stream was one that is not open, the file one
+    // that is not gzip, and its size its compressed bytes.
+    const int unsizedStream = exitStatusOf([&] {
+        if (!addressSpaceLimited(64)) _exit(CHECK_LEFT_OUT);
+        endOnMemoryFailure("the test; nothing would need less", memoryTakenBack);
+        if (!addressSpaceUsedUp(64, 16)) _exit(98);
+        exactSizesUsedUp();
+        _exit(uncompressedSize(members) == membersBytes ? 97 : 96);
+    }, err);
+    assert(unsizedStream == (limited ? EXIT_FAILURE : CHECK_LEFT_OUT));
+    assert(!limited || said() == general);
+    // zlib refused its record of the file. A stream that is open while the rest is used up, and closed then,
+    // gives back what the function's stream takes, and no more: gzopen is the next to ask.
+    const int unsizedOpen = exitStatusOf([&] {
+        std::ifstream held(members, std::ios::binary);
+        if (!addressSpaceLimited(64)) _exit(CHECK_LEFT_OUT);
+        endOnMemoryFailure("the test; nothing would need less", memoryTakenBack);
+        if (!held.is_open() || !addressSpaceUsedUp(64, 16)) _exit(98);
+        exactSizesUsedUp();
+        held.close();
+        _exit(uncompressedSize(members) == membersBytes ? 97 : 96);
+    }, err);
+    assert(unsizedOpen == (limited ? EXIT_FAILURE : CHECK_LEFT_OUT));
+    assert(!limited || said() == "taken back\nError: not enough memory for zlib to open mem_members.fa.gz, in the test; "
+                                 "nothing would need less\n");
+    // zlib refused its buffers, a megabyte and two, at the first read. Given back before the call: a stream, a
+    // file zlib has opened and not read, and 2 MB, in which the function has its own megabyte to read into and
+    // zlib has not its three. Nothing was counted, and the size was the compressed bytes again.
+    const int unsizedRead = exitStatusOf([&] {
+        std::ifstream held(members, std::ios::binary);
+        const gzFile opened = gzopen(members.c_str(), "rb");
+        void* const megabytes = std::malloc(size_t(2) << 20);
+        if (!addressSpaceLimited(64)) _exit(CHECK_LEFT_OUT);
+        endOnMemoryFailure("the test; nothing would need less", memoryTakenBack);
+        if (!held.is_open() || !opened || !megabytes || !addressSpaceUsedUp(64, 16)) _exit(98);
+        exactSizesUsedUp();
+        held.close();
+        gzclose(opened);
+        std::free(megabytes);
+        _exit(uncompressedSize(members) == membersBytes ? 97 : 96);
+    }, err);
+    assert(unsizedRead == (limited ? EXIT_FAILURE : CHECK_LEFT_OUT));
+    assert(!limited || said() == "taken back\nError: not enough memory for zlib's buffers for reading mem_members.fa.gz "
+                                 "(3072 kB), in the test; nothing would need less\n");
+    // What is not a refusal is the size it was, and the run goes on. A process that may open no more files:
+    // the stream is not opened, and with one more to open, zlib's file is not (too many open files, both).
+    for (const int more : {0, 1}) {
+        const int noMoreFiles = handled([&members, membersBytes, more] {
+            const int next = dup(STDERR_FILENO);
+            struct rlimit files;
+            if (next < 0 || close(next) != 0 || getrlimit(RLIMIT_NOFILE, &files) != 0) _exit(98);
+            files.rlim_cur = static_cast<rlim_t>(next + more);
+            if (setrlimit(RLIMIT_NOFILE, &files) != 0) _exit(98);
+            _exit(uncompressedSize(members) == membersBytes ? 0 : 97);
+        });
+        assert(noMoreFiles == 0 && said().empty());
+    }
+    // And a member that zlib cannot inflate: an error of the file's, at the first read as well.
+    {
+        std::ofstream broken("mem_broken.fa.gz", std::ios::binary);
+        broken << "\x1f\x8b\x08" << std::string(64, '\x55') << std::string(4, '\0');
+    }
+    const int notInflated = handled([] { _exit(uncompressedSize("mem_broken.fa.gz") == 71 ? 0 : 97); });
+    assert(notInflated == 0 && said().empty());
+    std::remove("mem_broken.fa.gz");
+    std::remove(members.c_str());
+
+    // With room for them the readers are the readers: the record of the file, by both.
+    {
+        GzLineReader lines("mem_ref.fa");
+        std::string header, sequence, line;
+        lines.getline(header);
+        while (lines.getline(line)) sequence += line;
+        gzFile fp = gzopen("mem_ref.fa", "r");
+        kseq_t* record = kseq_init(fp);
+        assert(!lines.failed() && header == ">seq" && sequence == randDNA(300, 7171));
+        assert(kseq_read(record) == 300 && sequence == record->seq.s && std::string(record->name.s) == "seq");
+        assert(kseq_read(record) == -1);
+        kseq_destroy(record);
+        gzclose(fp);
+    }
+    std::remove("mem_ref.fa");
+
+    std::remove(err.c_str());
+    std::cerr << "PASSED: Test a request for memory that fails ends the run with one line"
+              << (limited ? "" : " (the requests under a limit of address space were left out)") << "\n";
+}
+
+// What a build that ends for want of memory takes back (leaveNoPartialIndex,
+// MemoryUtil.hpp): the sketch under -o, when a query would read it as a whole index
+// and it is not one. Each state the sketch can be in when the ending comes, with
+// what main() tells the ending as the build goes (buildMayWrite once it may write,
+// the flag once a tree build has made its tree), and what the ending says: std::cerr
+// is taken for the call and given back. Then what is under -o and is not this
+// build's to remove, or cannot be removed: a file the build reads (buildReads),
+// which the ending deleted as "this sketch"; a symbolic link, of which the name
+// goes and the file stays, as the line now says; and a sketch in a directory that
+// cannot be written, of which the ending said nothing.
+void testLeaveNoPartialIndex() {
+    std::cerr << "START: Test what a build that ends for want of memory takes back... \t";
+    const std::string sketch = "pi_sketch.tsv", dir = "pi_outdir";
+    auto there = [](const std::string& path) {
+        struct stat st;
+        return lstat(path.c_str(), &st) == 0;
+    };
+    auto put = [](const std::string& path, const std::string& text) {
+        std::ofstream out(path);
+        out << text;
+    };
+    auto setTime = [](const std::string& path, time_t when) {
+        struct utimbuf times;
+        times.actime = times.modtime = when;
+        const bool set = utime(path.c_str(), &times) == 0;
+        assert(set);
+        (void)set;
+    };
+    auto ending = [] {
+        std::ostringstream captured;
+        std::streambuf* const was = std::cerr.rdbuf(captured.rdbuf());
+        leaveNoPartialIndex();
+        std::cerr.rdbuf(was);
+        return captured.str();
+    };
+    const std::string flat = "uniqsketch: removed pi_sketch.tsv (-o): the build ended before the sketch was whole\n";
+    const std::string tree = "uniqsketch: removed pi_sketch.tsv (-o): the tree this build made in pi_outdir (-f) is not a "
+                             "whole index, and a query given that directory with this sketch would have read the two as "
+                             "one\n";
+    std::remove(sketch.c_str());
+    buildOutputs() = BuildOutputs();
+
+    // Before the build may write, the ending knows no sketch: what is there stays, whatever the flag.
+    put(sketch, "of another run\n");
+    buildOutputs().treeMade = true;
+    assert(ending().empty() && there(sketch));
+    buildOutputs().treeMade = false;
+
+    // A flat build makes no tree. An earlier sketch that it has not touched is a whole index and stays.
+    put(sketch, "earlier\n");
+    buildMayWrite(sketch, dir);
+    assert(buildOutputs().sketch == sketch && buildOutputs().outdir == dir && buildOutputs().sketchWasThere);
+    assert(ending().empty() && there(sketch));
+    // The earlier sketch written again, as far as the build came (another size): removed.
+    put(sketch, "half of a new sketch\n");
+    assert(ending() == flat && !there(sketch));
+    // No sketch before, one begun: removed.
+    buildMayWrite(sketch, dir);
+    assert(!buildOutputs().sketchWasThere);
+    put(sketch, "begun\n");
+    assert(ending() == flat && !there(sketch));
+    // No sketch before and none begun: nothing to remove, nothing said.
+    buildMayWrite(sketch, dir);
+    assert(ending().empty() && !there(sketch));
+    // Written again with the size it had, at another time: removed. The times are set, not waited for.
+    put(sketch, "earlier\n");
+    setTime(sketch, 1700000000);
+    buildMayWrite(sketch, dir);
+    put(sketch, "EARLIER\n");
+    setTime(sketch, 1700000001);
+    assert(ending() == flat && !there(sketch));
+
+    // A tree build that has made its tree: an earlier leaf sketch that it has not touched is removed, since
+    // beside the new tree a query would read it as an index, and the line names the tree's directory.
+    put(sketch, "earlier\n");
+    buildMayWrite(sketch, dir);
+    buildOutputs().treeMade = true;
+    assert(ending() == tree && !there(sketch));
+    // Its own leaf sketch, written after the tree and before the sketches that follow it: removed as well.
+    buildMayWrite(sketch, dir);
+    buildOutputs().treeMade = true;
+    put(sketch, "this build's\n");
+    assert(ending() == tree && !there(sketch));
+    // A tree build before its tree has touched nothing: the earlier index is whole and its sketch stays. The
+    // flag is put down when a build begins.
+    put(sketch, "earlier\n");
+    buildOutputs().treeMade = true;
+    buildMayWrite(sketch, dir);
+    assert(!buildOutputs().treeMade && ending().empty() && there(sketch));
+    std::remove(sketch.c_str());
+
+    // What is under -o and is not a regular file stays, tree or no tree: /dev/null, a directory.
+    for (const bool made : {false, true}) {
+        buildMayWrite("/dev/null", dir);
+        buildOutputs().treeMade = made;
+        assert(ending().empty() && there("/dev/null"));
+        const int madeDir = mkdir("pi_dir", 0777);
+        assert(madeDir == 0);
+        (void)madeDir;
+        buildMayWrite("pi_dir", dir);
+        buildOutputs().treeMade = made;
+        assert(ending().empty() && there("pi_dir"));
+        rmdir("pi_dir");
+    }
+
+    // A file the build reads that -o names as well is the user's and no sketch: a reference, a list, the tree of
+    // --tree-file. With the tree made it was removed, as "this sketch". It stays and nothing is said, whether -o
+    // is its own name, a second name of the file or a symbolic link to it; a file the build reads that is not
+    // the one under -o changes nothing.
+    const std::string read = "pi_read.fa", other = "pi_other.fa", reference = ">a reference\nACGT\n";
+    auto bytes = [](const std::string& path) {
+        std::ifstream in(path);
+        return std::string((std::istreambuf_iterator<char>(in)), {});
+    };
+    put(read, reference);
+    put(other, ">another\nTTTT\n");
+    for (const int how : {0, 1, 2}) {
+        const std::string under = how == 0 ? read : sketch;
+        const int named = how == 1 ? link(read.c_str(), sketch.c_str()) : how == 2 ? symlink(read.c_str(), sketch.c_str()) : 0;
+        assert(named == 0);
+        (void)named;
+        buildMayWrite(under, dir);
+        buildReads(other);
+        assert(!buildOutputs().sketchIsRead);
+        buildReads(read);
+        assert(buildOutputs().sketchIsRead);
+        buildOutputs().treeMade = true;
+        assert(ending().empty() && there(under) && bytes(read) == reference && bytes(under) == reference);
+        if (how) std::remove(sketch.c_str());
+    }
+    // Once the build has written its sketch there, as the command line asked, what is there is that sketch.
+    buildMayWrite(read, dir);
+    buildReads(read);
+    buildOutputs().treeMade = true;
+    put(read, "this build's sketch, where the reference was\n");
+    assert(ending() == "uniqsketch: removed pi_read.fa (-o): the tree this build made in pi_outdir (-f) is not a whole "
+                       "index, and a query given that directory with this sketch would have read the two as one\n");
+    assert(!there(read));
+    // An earlier sketch under -o beside a file the build reads goes as before, and buildMayWrite puts the answer down.
+    put(sketch, "earlier\n");
+    buildMayWrite(sketch, dir);
+    buildReads(other);
+    buildOutputs().treeMade = true;
+    assert(ending() == tree && !there(sketch));
+    put(read, reference);
+    buildMayWrite(read, dir);
+    buildReads(read);
+    buildMayWrite(read, dir);
+    assert(!buildOutputs().sketchIsRead);
+    std::remove(read.c_str());
+    std::remove(other.c_str());
+
+    // A symbolic link under -o: the name is removed and the file it named stays, as the earlier sketch it was or
+    // with as much of the new one as the build wrote through the link. The line said "removed" and no more.
+    const std::string target = "pi_target.tsv";
+    auto linkTo = [&](const std::string& to) {
+        const int linked = symlink(to.c_str(), sketch.c_str());
+        assert(linked == 0);
+        (void)linked;
+    };
+    put(target, "earlier\n");
+    linkTo(target);
+    buildMayWrite(sketch, dir);
+    buildOutputs().treeMade = true;
+    assert(ending() == "uniqsketch: removed pi_sketch.tsv (-o), a symbolic link, and not the file it named: the tree this "
+                       "build made in pi_outdir (-f) is not a whole index, and a query given that directory with that "
+                       "file, which stays, would read the two as one\n");
+    assert(!there(sketch) && bytes(target) == "earlier\n");
+    linkTo(target);
+    buildMayWrite(sketch, dir);
+    put(sketch, "half of a new sketch\n");
+    assert(ending() == "uniqsketch: removed pi_sketch.tsv (-o), a symbolic link, and not the file it named: the build "
+                       "ended before the sketch was whole, and that file, which stays, holds as much of it as was written\n");
+    assert(!there(sketch) && bytes(target) == "half of a new sketch\n");
+    std::remove(target.c_str());
+    // A link that names nothing is no sketch: it stays, tree or no tree.
+    linkTo("pi_no_such_file.tsv");
+    buildMayWrite(sketch, dir);
+    buildOutputs().treeMade = true;
+    assert(ending().empty() && there(sketch));
+    std::remove(sketch.c_str());
+
+    // A removal that fails is said, with the reason, and that the sketch is still there: the directory it is
+    // in cannot be written. Nothing was said. (Left out for the superuser, who can write it.)
+    if (geteuid() != 0) {
+        const std::string locked = "pi_locked", inside = locked + "/sketch.tsv", why = std::strerror(EACCES);
+        chmod(locked.c_str(), 0777);                // what a run that ended in here has left: a directory that
+        std::remove(inside.c_str());                // cannot be written, which no later run could make again
+        rmdir(locked.c_str());
+        const int made = mkdir(locked.c_str(), 0777);
+        assert(made == 0);
+        (void)made;
+        put(inside, "earlier\n");
+        chmod(locked.c_str(), 0555);
+        buildMayWrite(inside, dir);
+        buildOutputs().treeMade = true;
+        assert(ending() == "uniqsketch: could not remove pi_locked/sketch.tsv (-o), " + why + ": the tree this build made in "
+                           "pi_outdir (-f) is not a whole index, and a query given that directory with this sketch, which "
+                           "is still there, would read the two as one\n");
+        assert(bytes(inside) == "earlier\n");
+        buildMayWrite(inside, dir);
+        put(inside, "half of a new sketch\n");
+        assert(ending() == "uniqsketch: could not remove pi_locked/sketch.tsv (-o), " + why + ": the build ended before the "
+                           "sketch was whole, and this sketch, which is still there, holds as much of it as was written\n");
+        assert(there(inside));
+        chmod(locked.c_str(), 0777);
+        std::remove(inside.c_str());
+        rmdir(locked.c_str());
+    }
+
+    buildOutputs() = BuildOutputs();
+    std::cerr << "PASSED: Test what a build that ends for want of memory takes back\n";
+}
+
 // The carried pool of a node of two (checkRefCarried). A k-mer of the
 // representative that genomes outside the node carry enters the pool when at least
 // half the members carry it, the representative included, and at least one member
@@ -2959,6 +3679,7 @@ void testSaturatedCarriage() {
     getCardinality(total, cfg.dbfSize, cfg.sbfSize, cfg.kmerLen, cfg.threads, refs);
     assert(resolveBloomSizes(total, cfg.dbfSize, cfg.sbfSize));
     CarriageCounter cc(cfg.dbfSize);
+    assert(cc.bytes() == CarriageCounter::bytesFor(cfg.dbfSize));
     countCarriage(cfg, refs, cc);
     // The hash values of R's k-mer at `pos`, as the scans have them.
     auto hashes = [&](size_t pos) {
@@ -3318,6 +4039,8 @@ void testClusterReferencesExact() {
 
 int main() {
     testRecordIndexFormatExit();     // first: it forks, and has to while the process has one thread
+    testNoMemoryEnding();            // and this one, whose endings are taken in child processes
+    testLeaveNoPartialIndex();
     testLoadTree();
     testTreeDefect();
     testParseTreeThresholds();

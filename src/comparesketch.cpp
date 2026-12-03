@@ -1,3 +1,7 @@
+// Before any header: the readers of this tool end the run when they are refused
+// memory (MemoryUtil.hpp; FileUtil.hpp and vendor/kseq_gz.h read the name).
+#define UNIQSKETCH_READERS_END_FOR_MEMORY
+
 #include <getopt.h>
 
 #include <algorithm>
@@ -9,6 +13,7 @@
 #include "ntcard.hpp"
 #include "FileUtil.hpp"
 #include "OptionUtil.hpp"
+#include "MemoryUtil.hpp"
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -77,6 +82,8 @@ int main(int argc, char** argv) {
 #ifdef _OPENMP
     double sTime = omp_get_wtime();
 #endif
+    endOnMemoryFailure("the comparison; fewer bits per element (-b, --fpr), fewer elements (-g), fewer threads, each of "
+                       "which has a filter, or a smaller budget for the cached genomes (-m) need less", emptyTable);
 
     CompareSketchConfig cfg;
     bool die = false;
@@ -233,6 +240,7 @@ int main(int argc, char** argv) {
                   << ", design FPR=" << fpr << "\n";
     }
 
+    comparisonTable() = cfg.outfile;    // opened, and so emptied, as the comparison begins
     identifyDifference(cfg, refSet1, refSet2);
 
 #ifdef _OPENMP

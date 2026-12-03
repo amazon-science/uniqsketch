@@ -1,3 +1,7 @@
+// Before any header: the readers of this tool end the run when they are refused
+// memory (MemoryUtil.hpp; FileUtil.hpp and vendor/kseq_gz.h read the name).
+#define UNIQSKETCH_READERS_END_FOR_MEMORY
+
 #include <getopt.h>
 #include <sys/stat.h>
 
@@ -17,6 +21,7 @@
 #include "NodeCarrierUtil.hpp"
 #include "FileUtil.hpp"
 #include "OptionUtil.hpp"
+#include "MemoryUtil.hpp"
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -128,6 +133,8 @@ int main(int argc, char** argv) {
 #ifdef _OPENMP
     double sTime = omp_get_wtime();
 #endif
+    endOnMemoryFailure("the build; fewer bits per element (-b), --node-carriers=0 in a tree build, fewer threads or "
+                       "fewer references need less", leaveNoPartialIndex);
 
     UniqSketchConfig cfg;
     unsigned clusterThreshold = 0;  // 0 = clustering disabled
@@ -392,6 +399,7 @@ int main(int argc, char** argv) {
 #endif
 
     std::vector<std::string> refFiles;
+    std::vector<std::string> listFiles;     // the lists the references were read from
     for (int i = optind; i < argc; i++) {
         std::string file(argv[i]);
         if (file[0] == '@') {
@@ -399,6 +407,7 @@ int main(int argc, char** argv) {
             if (!validateFile(listPath, "list file")) {
                 exit(EXIT_FAILURE);
             }
+            listFiles.push_back(listPath);
             std::string inName;
             std::ifstream inList(listPath);
             while (std::getline(inList, inName)) {
@@ -515,6 +524,14 @@ int main(int argc, char** argv) {
         }
         if (bad) exit(EXIT_FAILURE);
     }
+    // From here on the build may write: what is under -o now, for the ending that has
+    // to tell a sketch this build began from one it has not touched (leaveNoPartialIndex).
+    // And what the build reads: a reference, a list or the tree file that -o names as
+    // well is no sketch, and that ending leaves it until the build has written there.
+    buildMayWrite(cfg.outfile, cfg.outdir);
+    for (const std::string& f : refFiles) buildReads(f);
+    for (const std::string& f : listFiles) buildReads(f);
+    if (treeFileGiven) buildReads(treeFileArg);
 
     // The k-mer cardinality a tree build measures for its node levels, and the list
     // it was measured on (empty until then). The leaf level below is built over
@@ -547,6 +564,7 @@ int main(int argc, char** argv) {
                 std::cerr << "Error: output directory (-f) " << cfg.outdir << ": " << problem << "\n";
                 exit(EXIT_FAILURE);
             }
+            buildOutputs().treeMade = true;     // the tree is written next: an earlier index in the directory is no longer whole
         };
         std::string treeFile = cfg.outdir + "/tree_index.tsv";
         if (treeFileGiven) {
@@ -700,7 +718,7 @@ int main(int argc, char** argv) {
 #ifdef _OPENMP
             double tc = omp_get_wtime();
 #endif
-            carriage.reset(new CarriageCounter(universeDistinct));
+            carriage = makeCarriageCounter(universeDistinct);
             countCarriage(cfg, refFiles, *carriage);
             std::cerr << "Node carriers: cap " << nodeCarriers << ", carriage counted over "
                       << refFiles.size() << " genomes (" << carriage->bytes() / (1 << 20) << " MB)";
@@ -763,7 +781,8 @@ int main(int argc, char** argv) {
 #ifdef _OPENMP
                 double t0 = omp_get_wtime();
 #endif
-                BloomFilter levelDbf(lvl.m1(), lvl.nhash1, lvl.kmerLen);
+                BloomFilter levelDbf = filterOrEnd<BloomFilter>(lvl.m1(), lvl.nhash1, lvl.kmerLen,
+                                                                filterOfBuild(lvl, "distinct", lvl.dbfSize));
                 if (carriage || samples) {
                     std::vector<char> decide(groups.size(), 0);
                     if (samples)
@@ -876,7 +895,7 @@ int main(int argc, char** argv) {
         exit(EXIT_FAILURE);
     }
 
-    BloomFilter dbFilter(cfg.m1(), cfg.nhash1, cfg.kmerLen);
+    BloomFilter dbFilter = filterOrEnd<BloomFilter>(cfg.m1(), cfg.nhash1, cfg.kmerLen, filterOfBuild(cfg, "distinct", cfg.dbfSize));
     identifyUniqKmers(cfg, refFiles, dbFilter);
     buildSketch(cfg, cfg.refstat, dbFilter);
     // A flat index without a single signature can report nothing (a k too small

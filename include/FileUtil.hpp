@@ -15,6 +15,18 @@
 #include <string>
 #include <vector>
 
+// A translation unit that defines UNIQSKETCH_READERS_END_FOR_MEMORY before its
+// includes, as uniqsketch and comparesketch do, has a GzLineReader that ends the
+// run when zlib is refused the memory to open its file with or the memory of its
+// buffers, and an uncompressedSize that ends it when the file cannot be opened or
+// counted for want of memory (MemoryUtil.hpp says why and what else that name
+// changes). Without it this header is what it was, token for token: querysketch
+// does not define it and is the same binary.
+#ifdef UNIQSKETCH_READERS_END_FOR_MEMORY
+#include <cerrno>
+#include "MemoryUtil.hpp"
+#endif
+
 /**
  * gzerror for a file that has been read until gzread returned 0: zlib's error code
  * into *code and its message, the question asked again where zlib did not look.
@@ -86,8 +98,16 @@ public:
      * comes back: a megabyte for a file that is read to its end, less for one of
      * which only the first lines are wanted (headerLineDefect).
      */
+#ifndef UNIQSKETCH_READERS_END_FOR_MEMORY
     explicit GzLineReader(const std::string& path, unsigned zbuf = 1 << 20) : fp_(gzopen(path.c_str(), "rb")) {
+#else
+    explicit GzLineReader(const std::string& path, unsigned zbuf = 1 << 20) : fp_(openedOrEnd(path)) {
+#endif
         if (fp_) gzbuffer(fp_, zbuf);
+#ifdef UNIQSKETCH_READERS_END_FOR_MEMORY
+        path_ = path;
+        zbuf_ = zbuf;
+#endif
     }
     ~GzLineReader() {
         if (fp_) gzclose(fp_);
@@ -127,12 +147,31 @@ public:
     }
 
 private:
+#ifdef UNIQSKETCH_READERS_END_FOR_MEMORY
+    // gzopen, or the end of the run when zlib is refused its record of the file: it gives no file then, as
+    // for a path that cannot be opened, with errno at ENOMEM. A reader without a file gives no line and no
+    // error, so every caller that had not asked whether the file was opened (they ask of a path they have
+    // seen to be there) read the file as one that holds nothing. errno is looked at here, before the
+    // reader's own requests can change it.
+    static gzFile openedOrEnd(const std::string& path) {
+        const gzFile fp = gzopen(path.c_str(), "rb");
+        if (!fp && errno == ENOMEM) endForMemoryOfOpening(path.c_str());
+        return fp;
+    }
+#endif
     bool fill() {
         if (!fp_) return false;
         int n = gzread(fp_, buf_.data(), static_cast<unsigned>(buf_.size()));
         if (n <= 0) {
             int code = Z_OK;
             const char* msg = gzErrorAtEnd(fp_, &code);
+#ifdef UNIQSKETCH_READERS_END_FOR_MEMORY
+            // zlib asks for its two buffers, `zbuf` and twice `zbuf` bytes, and for the state of its
+            // inflate when it is first read from, and says Z_MEM_ERROR ("out of memory") when it is
+            // refused them. That is no defect of the file, which is what every caller makes of error():
+            // the run ends for want of memory, with what the tool takes back.
+            if (code == Z_MEM_ERROR) endForMemoryOfReader(path_.c_str(), 3 * static_cast<size_t>(zbuf_));
+#endif
             if (n < 0 || (code != Z_OK && code != Z_STREAM_END)) error_ = (msg && *msg) ? msg : "read error";
             return false;
         }
@@ -145,6 +184,10 @@ private:
     std::string error_;
     std::vector<char> buf_ = std::vector<char>(1 << 16);
     size_t pos_ = 0, len_ = 0;
+#ifdef UNIQSKETCH_READERS_END_FOR_MEMORY
+    std::string path_;                  // for the line of an ending for want of memory
+    unsigned zbuf_ = 0;
+#endif
 };
 
 /**
@@ -176,12 +219,36 @@ private:
  * so it is sized by its whole text where it was sized by its trailer: a genome
  * of 81 kb with a second member of 3 Mb of N behind it, 34 kB of gzip, gives
  * 3 131 350 bytes where it gave the 3 050 008 of that member.
+ *
+ * A file that cannot be opened or read is sized by its bytes, and a caller that
+ * goes on finds out what is wrong with it when it reads it. Not so a file that
+ * cannot be opened or counted for want of memory: nothing is wrong with it, the
+ * readers read it whole, and the bytes of a gzip file are about a third of its
+ * text (above), so the filter of its k-mers (64 bits a byte) or the batch sized by
+ * it was that much too small and nothing was said. A tree build went on and ended
+ * with exit status 0. In such a build of 8 phages on one thread, each phage a gzip
+ * file in members of up to 60000 bytes of text with an empty last one, which is
+ * bgzip's layout, zlib opens 126 files and 15 of them here: with one of those
+ * refused the build chose 94297 node candidates for 94321 at -c500 and wrote a
+ * level sketch with 4 other signatures at -c5000. Three requests are refused so,
+ * none of them an exception: the C library's for its record of the stream that the
+ * first and the last bytes are read through (fopen gives none and errno is ENOMEM;
+ * the stream is then one that is not open, which was a file that is not gzip),
+ * zlib's for its record of a file it is to count (gzopen gives none, ENOMEM), and
+ * zlib's for its buffers when it first reads that file (gzread gives -1 and gzerror
+ * Z_MEM_ERROR; nothing was counted). In a translation unit that defines
+ * UNIQSKETCH_READERS_END_FOR_MEMORY each ends the run: the first with the tool's
+ * general line, the two of zlib with the lines of a GzLineReader.
  */
 inline size_t uncompressedSize(const std::string& path) {
     struct stat st;
     if (stat(path.c_str(), &st) != 0) return 0;
     const size_t compressed = static_cast<size_t>(st.st_size);
     std::ifstream in(path, std::ios::binary);
+#ifdef UNIQSKETCH_READERS_END_FOR_MEMORY
+    // errno is fopen's here: the stream has asked for nothing else since.
+    if (!in.is_open() && errno == ENOMEM) endForMemory(memoryEnding().general);
+#endif
     unsigned char magic[2] = {0, 0};
     in.read(reinterpret_cast<char*>(magic), 2);
     if (!in || magic[0] != 0x1f || magic[1] != 0x8b) return compressed;   // not gzip
@@ -191,11 +258,21 @@ inline size_t uncompressedSize(const std::string& path) {
     size_t isize = t[0] | (size_t(t[1]) << 8) | (size_t(t[2]) << 16) | (size_t(t[3]) << 24);
     if (in && isize >= compressed && isize <= 16 * compressed) return isize;
     gzFile fp = gzopen(path.c_str(), "rb");
+#ifdef UNIQSKETCH_READERS_END_FOR_MEMORY
+    if (!fp && errno == ENOMEM) endForMemoryOfOpening(path.c_str());
+#endif
     if (!fp) return compressed;
     gzbuffer(fp, 1 << 20);
     std::vector<char> buf(1 << 20);
     size_t total = 0;
     for (int n; (n = gzread(fp, buf.data(), static_cast<unsigned>(buf.size()))) > 0;) total += static_cast<size_t>(n);
+#ifdef UNIQSKETCH_READERS_END_FOR_MEMORY
+    // The megabyte of gzbuffer above and twice that, as zlib asks for them. Any other error of zlib's is the
+    // file's, as before: what was read of it is its count.
+    int code = Z_OK;
+    gzerror(fp, &code);
+    if (code == Z_MEM_ERROR) endForMemoryOfReader(path.c_str(), 3 * (static_cast<size_t>(1) << 20));
+#endif
     gzclose(fp);
     return total ? total : compressed;
 }

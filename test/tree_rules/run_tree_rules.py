@@ -31,7 +31,7 @@ block runs the flat query, which lives in querysketch's main(): the leaf sketch
 queried without --tree, for the flat breadth floor and --breadth, and the sketch
 of a uniqsketch --cluster build of the same genomes, queried with reads of a
 member that the clustering left out of it. Nothing is committed but the
-generators and the expectations; the whole run takes about 12 s.
+generators and the expectations; the whole run takes about 15 s.
 
 Four stages, so that a failure says what moved:
   INDEX  the index holds the structures the samples rely on (read from the index
@@ -2176,18 +2176,21 @@ def cli_inputs(work, G):
     with open(os.path.join(work, PAIR), "w") as fh:
         fh.write("genomes/D.fa\ngenomes/U.fa\n")
     # References comparesketch cannot use, each in a list of its own with genome U (cli/<name>.txt): genome D as a
-    # gzip stream cut to half its bytes, three files that begin as bzip2, xz and zip files do, D without its header
-    # line and with four lines of sequence before it. Two it compares as genomes of no k-mer positions, with a
-    # warning: a sequence one base short of k, and an empty file. And two it compares as genome D: D as a whole gzip
-    # file, and D behind comment lines and a blank one (in a directory of its own, the file's name being the genome's
-    # in the table).
+    # gzip stream cut to half its bytes and as one with 64 bytes of its middle inverted, three files that begin as
+    # bzip2, xz and zip files do, D without its header line and with four lines of sequence before it. Two it
+    # compares as genomes of no k-mer positions, with a warning: a sequence one base short of k, and an empty file.
+    # And two it compares as genome D: D as a whole gzip file, and D behind comment lines and a blank one (in a
+    # directory of its own, the file's name being the genome's in the table).
     with open(os.path.join(work, "genomes", "D.fa"), "rb") as fh:
         fasta = fh.read()
     lines = fasta.split(b"\n")
     whole = gzip.compress(fasta)
+    middle = len(whole) // 2
+    corrupt = whole[:middle] + bytes(b ^ 0xFF for b in whole[middle:middle + 64]) + whole[middle + 64:]
     commented = b";genome D behind a comment line of an old FASTA file\n# and one with a > in it\n\n" + fasta
     os.makedirs(os.path.join(work, CLI, "comment"))
-    for name, data in (("D.fa.gz", whole), ("cut.fa.gz", whole[:len(whole) // 2]), ("bzip2.fa.bz2", b"BZh91AY&SY" + fasta[:200]),
+    for name, data in (("D.fa.gz", whole), ("cut.fa.gz", whole[:len(whole) // 2]), ("corrupt.fa.gz", corrupt),
+                       ("bzip2.fa.bz2", b"BZh91AY&SY" + fasta[:200]),
                        ("xz.fa.xz", b"\xfd7zXZ\x00" + fasta[:200]), ("zip.fa.zip", b"PK\x03\x04" + fasta[:200]),
                        ("nohdr.fa", b"\n".join(lines[1:])), ("late.fa", b"\n".join(lines[1:5]) + b"\n" + fasta),
                        ("short.fa", b">short\n" + G["D"][:KMER - 1].encode() + b"\n"), ("empty.fa", b""),
@@ -2617,6 +2620,7 @@ def cli_seeded_bytes(bindir, work, G):
 # anything is read or written.
 UNUSABLE_REFERENCES = [
     ("cut", "cut.fa.gz", " (truncated or corrupt file?)"),
+    ("corrupt", "corrupt.fa.gz", " (truncated or corrupt file?)"),
     ("bzip2", "bzip2.fa.bz2", " is bzip2-compressed; references must be plain or gzip-compressed"),
     ("xz", "xz.fa.xz", " is xz-compressed; references must be plain or gzip-compressed"),
     ("zip", "zip.fa.zip", " is zip-compressed; references must be plain or gzip-compressed"),
@@ -2729,6 +2733,49 @@ def cli_compare_inputs(bindir, work, G):
     check("CLI", "-", "comparesketch -t 1 -o /dev/stdout, a pipe, with cut.fa.gz as the last of three LIST1 genomes: exit "
           "status 1, the file named, the rows of the two genomes before it and no row of cut.fa.gz",
           rc == 1 and named(said, "cut") and rows == want, "exit %d; %d lines on stdout for %d" % (rc, len(rows), len(want)))
+
+
+def cli_build_unreadable(bindir, work):
+    """CLI: a build names a gzip reference that zlib cannot read to its end, and does not take it for want of memory.
+
+    The file cut to half its bytes and the one with bytes inverted (cli_inputs), each with genome U, in a flat build
+    and in a tree build into a copy of the index's directory with the earlier leaf sketch as -o. zlib's answer is a
+    defect of the file: one line that names the file and ends "(truncated or corrupt file?)", exit status 1. It is
+    not the answer zlib gives when it is refused memory, which ends the run with "not enough memory" and, tree
+    made, takes the sketch under -o back: a reader that took any error of zlib's for that one would say so here.
+    comparesketch is held to the same by cli_compare_inputs.
+    """
+    flat = [o for o in BUILD if not o.startswith(("--tree", "--node-carriers"))]
+    for kind in ("cut", "corrupt"):
+        ends = []
+        for mode, options in (("flat", flat), ("tree", BUILD)):
+            name = "unreadable_%s_%s" % (kind, mode)
+            if mode == "tree":
+                earlier_index(work, name)
+                out = os.path.join("variants", name)
+            else:
+                out = os.path.join(CLI, name)
+                shutil.rmtree(os.path.join(work, out), ignore_errors=True)
+                os.makedirs(os.path.join(work, out))
+            sketch = os.path.join(out, "sketch_uniq.tsv")
+            log = os.path.join(work, CLI, name + ".log")
+            rc = run([os.path.join(bindir, "uniqsketch")] + options + ["-t", "2", "-o", sketch, "-f", out + "/outdir", "-r",
+                      out + "/db.tsv", "@%s/%s.txt" % (CLI, kind)], work, log)
+            with open(log, errors="replace") as fh:
+                said = fh.read()
+            got = [line for line in said.splitlines() if line.startswith("Error")]
+            named = len(got) == 1 and got[0].startswith("Error: %s/%s.fa.gz: " % (CLI, kind)) and \
+                got[0].endswith(" (truncated or corrupt file?)")
+            memory = "not enough memory" in said
+            taken = ("uniqsketch: removed %s (-o)" % sketch) in said
+            ends.append((rc == 1 and named and not memory and not taken,
+                         "%s build: exit %d, %d Error line(s): %s%s%s" %
+                         (mode, rc, len(got), " | ".join(got)[:200], "; want of memory is named" if memory else "",
+                          "; a removal of the sketch is said" if taken else "")))
+        check("CLI", "-", "uniqsketch with %s.fa.gz among its references, in a flat build and in a tree build over an earlier "
+              "index: exit status 1 and one line, \"Error: %s/%s.fa.gz: ... (truncated or corrupt file?)\"; no line says "
+              "\"not enough memory\" and none that the sketch under -o was removed" % (kind, CLI, kind),
+              all(ok for ok, _ in ends), "; ".join(("" if ok else "NOT SO: ") + what for ok, what in ends))
 
 
 def cli_query_sketches(bindir, work):
@@ -2874,6 +2921,353 @@ def cli_query_sketches(bindir, work):
               "exit %d; %d Error line(s): %s; written: %s" % (rc, len(got), " | ".join(got)[:300], ", ".join(left) or "nothing"))
 
 
+def cli_no_memory(bindir, work):
+    """CLI: a build or a comparison that asks for memory no machine has ends with one line and exit status 1.
+
+    -b takes any number of bits per element, and a filter of 4294967295 bits for each k-mer of a build, or of
+    2147483647 for each element of a comparison, is refused by the machine: uniqsketch and comparesketch then
+    ended with "terminate called after throwing an instance of 'std::bad_alloc'" and exit status 134. The
+    comparison asks inside an OpenMP region, on each of its threads, where no handler of main() can catch
+    the exception. Four runs, each with 768 MB of address space, as the flat query on a sketch that numbers
+    ten million references has, so that the request fails whatever memory the machine has:
+
+    - a flat build into an empty directory: one line that names the filter of the distinct k-mers and -b,
+      no sketch;
+    - a flat build over the sketch of an earlier build: the same line, and that sketch, which the build has
+      not touched and which is a whole index, is there with its bytes;
+    - a tree build into a copy of the index's directory, with the earlier leaf sketch as -o: the line names
+      the filter of tree level 0; the tree has been written by then and the earlier level sketches removed,
+      so the leaf sketch, which with that tree a query would read as an index (a level sketch that is not
+      there is a level it goes without), is removed and said to be, and a query of what is left is refused;
+    - a comparison on two threads: one line that names the filter each thread has, and no row in the table.
+
+    A fifth holds what the ending may not take back: the same tree build three times, with -o on a file the
+    build reads (a reference, the list, the tree of --tree-file). The tree is made and the run ends with the
+    line; the file is the user's and no sketch, and it is there with its bytes (it was removed, as "this
+    sketch").
+
+    Three more hold the requests that are not a filter's, which the limit alone refuses:
+
+    - a tree build from the index's own tree (--tree-file) into a copy of the index's directory, with a
+      genome of 2800000 bases in the place of U, in 128 MB: the count of the genomes that hold each k-mer
+      is 128 MB for the distinct k-mers of that list, and it is the first request that 128 MB cannot hold.
+      The line names it, its size and --node-carriers=0; the tree is written by then, from a file as from a
+      clustering, so the earlier leaf sketch is removed and said to be;
+    - a comparison on one thread, in 128 MB, of the fixture's genomes, listed twice, and then a file whose
+      one line of sequence is 70 MB long. The reader's request for that line is one no code names: the run
+      ends with the comparison's general line and a table of no byte. The rows of the genomes before the
+      file are in the table by then, more of them than a stream holds back (the reader went on with the
+      null pointer it was given: a segmentation fault, and 8191 bytes of rows left);
+    - the tree build over what a query reads of the index, on one thread, at 1, 4, 8, 12, 16, 20, 24, 28
+      and 32 MB above the least limit under which the tool starts (found here, to 256 kB) and on to 128
+      MB above it, up to the first limit that lets the build complete: once with the fixture's genomes
+      and once with gzip copies of them, which zlib inflates. The build's memory ends where the limit
+      falls: at the counter, at a filter, at zlib's buffers for a reference, at a container. In each of
+      these runs the build ends with exit status 1 and one line "Error: not enough memory for ..."; one
+      that ends before its tree is made leaves the earlier index as it was, and one that ends after it
+      leaves no sketch under -o and says that it removed it (a reference's reader that zlib left without
+      its buffers ended with "out of memory (truncated or corrupt file?)" and left the sketch). One run
+      at least has to end after its tree. The run that the limit lets complete ends the walk, and what
+      it built has to be the whole index, file for file: a request that is refused may end a run and
+      may not change its result. The OpenMP runtime's own ending, a line of libgomp and exit status 1
+      with nothing taken back, is not the tool's: it is not held to this and is named in the detail.
+
+    These are a dozen or so limits on one thread, megabytes apart. They do not show that every request
+    ends so: where a refusal falls moves with the limit by less than a rung is wide and, on more threads,
+    from run to run (a request refused in a region with the exception on its way, zlib refused the file
+    it opens: the unit suites hold those, testNoMemoryEnding).
+
+    The limit is Linux's to keep; tools that cannot start under it (the sanitizers reserve their address
+    space at start) are left out, and the last three as well where a limit of 1 MB does not keep the tool
+    from starting.
+    """
+    if not sys.platform.startswith("linux"):
+        return
+    import random
+    import resource
+
+    def run_limited(tool, args, log=None, kilobytes=768 << 10):
+        """Exit status and output of one command line in `kilobytes` of address space; the output is kept as cli/<log>.log."""
+        def limited():
+            resource.setrlimit(resource.RLIMIT_AS, (kilobytes << 10, kilobytes << 10))
+
+        try:
+            done = subprocess.run([os.path.join(bindir, tool)] + args, cwd=work, preexec_fn=limited, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, timeout=300)
+            rc, said = done.returncode, done.stdout.decode(errors="replace")
+        except subprocess.TimeoutExpired:
+            rc, said = -1, "run_tree_rules.py: timed out after 300 s\n"
+        if log:
+            with open(os.path.join(work, CLI, log + ".log"), "w") as fh:
+                fh.write(said)
+        return rc, said
+
+    def errors(said):
+        return [line for line in said.splitlines() if line.startswith("Error")]
+
+    def removal(sketch, outdir):
+        """What a tree build that ends after its tree says of the sketch under -o."""
+        return ("uniqsketch: removed %s (-o): the tree this build made in %s (-f) is not a whole index, and a query "
+                "given that directory with this sketch would have read the two as one\n" % (sketch, outdir))
+
+    if any(run_limited(tool, ["--version"])[0] != 0 for tool in ("uniqsketch", "comparesketch")):
+        return
+    flat = [o for o in BUILD if not o.startswith(("--tree", "--node-carriers"))]
+    bits = "4294967295"
+
+    def build(name, options, sketch):
+        out = os.path.join(CLI, name)
+        return run_limited("uniqsketch", options + ["-t", "1", "-b", bits, "-o", sketch, "-f", out + "/outdir",
+                                                    "-r", out + "/db.tsv", "@list.txt"], name)
+
+    def told(said, level):
+        got = errors(said)
+        want = "Error: not enough memory for the Bloom filter of the distinct k-mers%s (" % level
+        return len(got) == 1 and got[0].startswith(want) and (": %s bits, -b, for each of " % bits) in got[0], got
+
+    name = "no_memory_flat"
+    shutil.rmtree(os.path.join(work, CLI, name), ignore_errors=True)
+    os.makedirs(os.path.join(work, CLI, name))
+    rc, said = build(name, flat, os.path.join(CLI, name, "sketch_uniq.tsv"))
+    ok, got = told(said, "")
+    left = sorted(os.listdir(os.path.join(work, CLI, name)) + os.listdir(os.path.join(work, CLI, name, "outdir")))
+    check("CLI", "-", "a flat build with -b %s, in 768 MB of address space, ends for want of memory: exit status 1, one "
+          "line that names the Bloom filter of the distinct k-mers and -b, no sketch and nothing in the output "
+          "directory" % bits, rc == 1 and ok and left == ["outdir"],
+          "exit %d; %d Error line(s): %s; left: %s" % (rc, len(got), " | ".join(got)[:300], ", ".join(left) or "nothing"))
+
+    name = "no_memory_over"
+    top = os.path.join(work, CLI, name)
+    shutil.rmtree(top, ignore_errors=True)
+    os.makedirs(top)
+    shutil.copy(os.path.join(work, "idx", "sketch_uniq.tsv"), top)
+    before = holds(top)
+    rc, said = build(name, flat, os.path.join(CLI, name, "sketch_uniq.tsv"))
+    ok, got = told(said, "")
+    kept = holds(top).get("sketch_uniq.tsv") == before["sketch_uniq.tsv"]
+    check("CLI", "-", "the same build over the sketch of an earlier build: exit status 1, the line, and the earlier sketch, "
+          "which the build has not touched, is there with its bytes and is not said to be removed",
+          rc == 1 and ok and kept and "removed" not in said,
+          "exit %d; %d Error line(s): %s; the earlier sketch %s%s" %
+          (rc, len(got), " | ".join(got)[:300], "is as it was" if kept else "is gone or written again",
+           "; a removal is named" if "removed" in said else ""))
+
+    name = "no_memory_tree"
+    top = earlier_index(work, name)
+    out = os.path.join("variants", name)
+    sketch = os.path.join(out, "sketch_uniq.tsv")
+    rc, said = run_limited("uniqsketch", BUILD + ["-t", "1", "-b", bits, "-o", sketch, "-f", out + "/outdir",
+                                                  "-r", out + "/db.tsv", "@list.txt"], name)
+    ok, got = told(said, " of tree level 0")
+    removed = removal(sketch, out + "/outdir") in said
+    there = sorted(f for f in os.listdir(os.path.join(top, "outdir")) if f.endswith(".tsv"))
+    sketches = [f for f in there if f.startswith("sketch_")]
+    qrc, _ = run_limited("querysketch", ["-t", "2", "--tree=" + out + "/outdir", "--ref", sketch, "--r1", "reads/S01_X2.fq",
+                                         "--out", os.path.join(CLI, name + ".tsv")], name + "_query")
+    check("CLI", "-", "a tree build with -b %s into a copy of the index's directory, the earlier leaf sketch as -o: exit "
+          "status 1, one line that names the Bloom filter of the distinct k-mers of tree level 0 and -b; the tree is "
+          "written, no level sketch is left, the leaf sketch is removed and said to be, and a query of what is left is "
+          "refused" % bits,
+          rc == 1 and ok and removed and not os.path.exists(os.path.join(top, "sketch_uniq.tsv")) and
+          "tree_index.tsv" in there and not sketches and qrc == 1 and not os.path.exists(os.path.join(work, CLI, name + ".tsv")),
+          "exit %d; %d Error line(s): %s; the leaf sketch %s, the removal %s; sketches left in the directory: %s; "
+          "tree_index.tsv %s; the query: exit %d" %
+          (rc, len(got), " | ".join(got)[:300], "is there" if os.path.exists(os.path.join(top, "sketch_uniq.tsv")) else "is gone",
+           "said" if removed else "not said", ", ".join(sketches) or "none", "there" if "tree_index.tsv" in there else "not there",
+           qrc))
+
+    name = "no_memory_input"
+    out = os.path.join("variants", name)
+    given = os.path.join(CLI, name)
+    with open(os.path.join(work, "list.txt")) as fh:
+        listed = fh.read().split()
+    kept = []
+    for what, file in (("a reference", "U.fa"), ("the list", "list.txt"), ("the tree of --tree-file", "tree_index.tsv")):
+        earlier_index(work, name)
+        shutil.rmtree(os.path.join(work, given), ignore_errors=True)
+        os.makedirs(os.path.join(work, given))
+        shutil.copy(os.path.join(work, "genomes", "U.fa"), os.path.join(work, given))
+        shutil.copy(os.path.join(work, TREE_FILE_ARG), os.path.join(work, given))
+        with open(os.path.join(work, given, "list.txt"), "w") as fh:
+            fh.write("".join((given + "/U.fa" if f == "genomes/U.fa" else f) + "\n" for f in listed))
+        under = os.path.join(given, file)
+        with open(os.path.join(work, under), "rb") as fh:
+            was = fh.read()
+        tree = ["--tree-file=%s/tree_index.tsv" % given] if file == "tree_index.tsv" else []
+        rc, said = run_limited("uniqsketch", BUILD + tree + ["-t", "1", "-b", bits, "-o", under, "-f", out + "/outdir",
+                                                             "-r", out + "/db.tsv", "@%s/list.txt" % given],
+                               "%s_%s" % (name, file.split(".")[0]))
+        ok, got = told(said, " of tree level 0")
+        there = os.path.exists(os.path.join(work, under))
+        if there:
+            with open(os.path.join(work, under), "rb") as fh:
+                there = fh.read() == was
+        taken = ("uniqsketch: removed %s (-o)" % under) in said
+        made = "tree_index.tsv" in os.listdir(os.path.join(work, out, "outdir")) and \
+            not [f for f in os.listdir(os.path.join(work, out, "outdir")) if f.startswith("sketch_")]
+        kept.append((rc == 1 and ok and there and not taken and made,
+                     "%s: exit %d, %d Error line(s), the file %s%s, the tree %s" %
+                     (what, rc, len(got), "is there with its bytes" if there else "IS GONE OR ANOTHER",
+                      "; its removal is said" if taken else "", "made" if made else "not made")))
+    check("CLI", "-", "a tree build with -b %s whose -o names a file the build reads (a reference, the list, the tree of "
+          "--tree-file), into a copy of the index's directory: exit status 1 and the line of the filter of tree level 0, "
+          "the tree made; the file is no sketch and stays, with its bytes, and no removal of it is said" % bits,
+          all(ok for ok, _ in kept), "; ".join(("" if ok else "NOT SO: ") + what for ok, what in kept))
+
+    name = "no_memory_compare"
+    shutil.rmtree(os.path.join(work, CLI, name), ignore_errors=True)
+    os.makedirs(os.path.join(work, CLI, name))
+    rc, said = run_limited("comparesketch", ["-t", "2", "-k%d" % KMER, "-b", "2147483647", "-o", os.path.join(CLI, name, "sim.tsv"),
+                                             PAIR, PAIR], name)
+    got = errors(said)
+    want = "Error: not enough memory for the Bloom filter that each thread has ("
+    table = cli_file(work, name, "sim.tsv")
+    check("CLI", "-", "comparesketch -t 2 -b 2147483647, in 768 MB of address space, ends for want of memory: exit status 1, "
+          "one line that names the Bloom filter each thread has and -b, no row written",
+          rc == 1 and len(got) == 1 and got[0].startswith(want) and ": 2147483647 bits per element, -b" in got[0] and not table,
+          "exit %d; %d Error line(s): %s; the table: %s" %
+          (rc, len(got), " | ".join(got)[:300], "none or empty" if not table else "%d bytes" % len(table)))
+
+    # The requests that are not a filter's: the limit alone refuses them.
+    small = 128 << 10
+    if run_limited("uniqsketch", ["--version"], kilobytes=1 << 10)[0] == 0 or \
+            any(run_limited(tool, ["--version"], kilobytes=small)[0] != 0 for tool in ("uniqsketch", "comparesketch")):
+        return
+    with open(os.path.join(work, "list.txt")) as fh:
+        files = fh.read().split()
+
+    name = "no_memory_counter"
+    top = earlier_index(work, name)
+    out = os.path.join("variants", name)
+    sketch = os.path.join(out, "sketch_uniq.tsv")
+    shutil.rmtree(os.path.join(work, CLI, name), ignore_errors=True)
+    os.makedirs(os.path.join(work, CLI, name))
+    bases = 2800000
+    large = os.path.join(CLI, name, "U.fa")
+    with open(os.path.join(work, large), "wb") as fh:
+        fh.write(b">U %d bases\n" % bases)
+        fh.write(random.Random(4242).getrandbits(8 * bases).to_bytes(bases, "little").translate(bytes(b"ACGT"[i & 3] for i in range(256))))
+        fh.write(b"\n")
+    with open(os.path.join(work, CLI, name, "list.txt"), "w") as fh:
+        fh.write("".join((large if f == "genomes/U.fa" else f) + "\n" for f in files))
+    rc, said = run_limited("uniqsketch", BUILD + ["--tree-file=" + TREE_FILE_ARG, "-t", "1", "-o", sketch, "-f", out + "/outdir",
+                                                  "-r", out + "/db.tsv", "@%s/%s/list.txt" % (CLI, name)], name, small)
+    got = errors(said)
+    want = "Error: not enough memory for the count of the genomes that hold each k-mer, which carried node signatures need (128 MB: "
+    removed = removal(sketch, out + "/outdir") in said
+    there = sorted(f for f in os.listdir(os.path.join(top, "outdir")) if f.endswith(".tsv"))
+    sketches = [f for f in there if f.startswith("sketch_")]
+    written = "tree_index.tsv" in there and large in open(os.path.join(top, "outdir", "tree_index.tsv")).read()
+    check("CLI", "-", "a tree build from a tree file into a copy of the index's directory, a genome of %d bases in the place "
+          "of U, in 128 MB of address space: exit status 1, one line that names the count of the genomes that hold each "
+          "k-mer, its 128 MB and --node-carriers=0; the tree is written, no level sketch is left, the earlier leaf sketch "
+          "is removed and said to be" % bases,
+          rc == 1 and len(got) == 1 and got[0].startswith(want) and "--node-carriers=0" in got[0] and removed and
+          not os.path.exists(os.path.join(top, "sketch_uniq.tsv")) and written and not sketches,
+          "exit %d; %d Error line(s): %s; the leaf sketch %s, the removal %s; sketches left in the directory: %s; "
+          "this build's tree_index.tsv %s" %
+          (rc, len(got), " | ".join(got)[:300], "is there" if os.path.exists(os.path.join(top, "sketch_uniq.tsv")) else "is gone",
+           "said" if removed else "not said", ", ".join(sketches) or "none", "there" if written else "not there"))
+
+    name = "no_memory_reference"
+    shutil.rmtree(os.path.join(work, CLI, name), ignore_errors=True)
+    os.makedirs(os.path.join(work, CLI, name))
+    with open(os.path.join(work, CLI, name, "long.fa"), "wb") as fh:
+        fh.write(b">long\n")
+        fh.truncate(70 << 20)           # the line: 70 MB that take no room in the file system
+    with open(os.path.join(work, CLI, name, "list1.txt"), "w") as fh:
+        fh.write("".join(f + "\n" for f in files + files) + "%s/%s/long.fa\n" % (CLI, name))
+    rc, said = run_limited("comparesketch", ["-t", "1", "-k%d" % KMER, "-o", os.path.join(CLI, name, "sim.tsv"),
+                                             os.path.join(CLI, name, "list1.txt"), "list.txt"], name, small)
+    got = errors(said)
+    want = ("Error: not enough memory for the comparison; fewer bits per element (-b, --fpr), fewer elements (-g), fewer "
+            "threads, each of which has a filter, or a smaller budget for the cached genomes (-m) need less")
+    table = cli_file(work, name, "sim.tsv")
+    check("CLI", "-", "comparesketch -t 1 on the fixture's genomes, listed twice, and a file with a line of 70 MB, in 128 MB "
+          "of address space, ends for want of memory when the rows of the genomes before the file are written: exit "
+          "status 1, the comparison's general line and nothing else, a table of no byte",
+          rc == 1 and got == [want] and table == b"",
+          "exit %d; %d Error line(s): %s; the table: %s" %
+          (rc, len(got), " | ".join(got)[:300], "none" if table is None else "%d bytes" % len(table)))
+
+    name = "no_memory_small"
+    least, starts = 1 << 10, small                  # kB of address space: the tool does not start, it starts
+    while starts - least > 256:
+        middle = (least + starts) // 2
+        if run_limited("uniqsketch", ["--version"], kilobytes=middle)[0] == 0:
+            starts = middle
+        else:
+            least = middle
+    # The same genomes as gzip files, and their index: the one a run of the second walk has to build if it completes.
+    zipped = os.path.join(CLI, name + "_gz")
+    shutil.rmtree(os.path.join(work, zipped), ignore_errors=True)
+    os.makedirs(os.path.join(work, zipped))
+    for f in files:
+        with open(os.path.join(work, f), "rb") as fh, open(os.path.join(work, zipped, os.path.basename(f) + ".gz"), "wb") as gz:
+            gz.write(gzip.compress(fh.read()))
+    with open(os.path.join(work, zipped, "list.txt"), "w") as fh:
+        fh.write("".join("%s/%s.gz\n" % (zipped, os.path.basename(f)) for f in files))
+    whole_gz = os.path.join("variants", name + "_gz_whole")
+    shutil.rmtree(os.path.join(work, whole_gz), ignore_errors=True)
+    os.makedirs(os.path.join(work, whole_gz))
+    built = run([os.path.join(bindir, "uniqsketch")] + BUILD + ["-t", "1", "-o", whole_gz + "/sketch_uniq.tsv", "-f",
+                 whole_gz + "/outdir", "-r", whole_gz + "/db.tsv", "@%s/list.txt" % zipped], work,
+                os.path.join(work, whole_gz, "build.log"))
+    ends = []                                       # of each run: is it as it has to be, and what it was
+    after_tree = 0
+    for walk, listed, whole in ((name, "list.txt", "idx"), (name + "_gz", zipped + "/list.txt", whole_gz)):
+        top = os.path.join(work, "variants", walk)
+        out = os.path.join("variants", walk)
+        sketch = os.path.join(out, "sketch_uniq.tsv")
+        kind = "gzip, " if walk != name else ""
+        if walk != name and built != 0:
+            ends.append((False, "the index of the gzip genomes was not built: exit %d" % built))
+            break
+        completed = False
+        for above in (1, 4, 8, 12, 16, 20, 24, 28, 32, 40, 48, 64, 96, 128):
+            shutil.rmtree(top, ignore_errors=True)
+            os.makedirs(os.path.join(top, "outdir"))
+            shutil.copy2(os.path.join(work, whole, "sketch_uniq.tsv"), top)
+            for f in sorted(set(QUERY_FILES + REMOVED)):
+                shutil.copy2(os.path.join(work, whole, "outdir", f), os.path.join(top, "outdir"))
+            before = holds(top)
+            rc, said = run_limited("uniqsketch", BUILD + ["-t", "1", "-o", sketch, "-f", out + "/outdir", "-r", out + "/db.tsv",
+                                                          "@" + listed], "%s_%d" % (walk, above), starts + (above << 10))
+            if rc == 0:
+                differ, total = index_differences(os.path.join(work, whole), top)
+                ends.append((not differ, "%s+%d MB: complete, %d of %d files differ from the whole index%s" %
+                             (kind, above, len(differ), total, (": " + ", ".join(differ[:4])) if differ else "")))
+                completed = True
+                break
+            got = errors(said)
+            asked = got[0][len("Error: not enough memory for "):][:60] if got else ""
+            ours = rc == 1 and len(got) == 1 and got[0].startswith("Error: not enough memory for ")
+            left = holds(top)
+            if not got and any(line.startswith("libgomp: ") for line in said.splitlines()):
+                ends.append((True, "%s+%d MB: libgomp's own ending, exit %d" % (kind, above, rc)))
+            elif left.get("outdir/tree_index.tsv") == before["outdir/tree_index.tsv"]:      # not written again: no tree yet
+                ends.append((ours and left == before and "uniqsketch: removed" not in said,
+                             "%s+%d MB: exit %d, %d Error line(s), before the tree, the index %s%s (%s)" %
+                             (kind, above, rc, len(got), "as it was" if left == before else "not as it was",
+                              "; a removal is named" if "uniqsketch: removed" in said else "", asked)))
+            else:
+                gone = not os.path.exists(os.path.join(top, "sketch_uniq.tsv"))
+                removed = removal(sketch, out + "/outdir") in said
+                ends.append((ours and gone and removed, "%s+%d MB: exit %d, %d Error line(s), after the tree, the sketch %s, "
+                             "the removal %s (%s)" % (kind, above, rc, len(got), "gone" if gone else "left",
+                                                      "said" if removed else "not said", asked)))
+                after_tree += ours and gone and removed
+        if not completed:
+            ends.append((False, "%sno run completed up to 128 MB above that" % kind))
+    check("CLI", "-", "a tree build over what a query reads of the index, from 1 MB of address space above the least in "
+          "which the tool starts up to the first limit that lets it complete, of the genomes and of gzip copies of them, "
+          "ends for want of memory at each limit below that one: exit status 1 and one line; before its tree the earlier "
+          "index is as it was, after it no sketch is left under -o and the removal is said; one run at least ends after "
+          "its tree, and the run that completes has built the whole index",
+          all(ok for ok, _ in ends) and after_tree > 0,
+          "the tool starts in %d kB; %s" % (starts, "; ".join(("" if ok else "NOT SO: ") + what for ok, what in ends)))
+
+
 def cli_checks(bindir, work, G, R, reads):
     """The checks of this block: the K_ cases among the queries, then every command line, in WORKDIR/cli."""
     cli_samples_without_kmers(R, reads)
@@ -2887,6 +3281,8 @@ def cli_checks(bindir, work, G, R, reads):
     cli_tree_twice(bindir, work)
     cli_seeded_bytes(bindir, work, G)
     cli_compare_inputs(bindir, work, G)
+    cli_build_unreadable(bindir, work)
+    cli_no_memory(bindir, work)
 
 
 def main():

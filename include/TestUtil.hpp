@@ -1,12 +1,14 @@
 #ifndef TESTUTIL_HPP_
 #define TESTUTIL_HPP_
 
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -26,7 +28,8 @@
  * child does reaches this process. It starts on one thread and with OpenMP set to
  * one: the threads of an OpenMP team of this process would not exist in it. A team
  * that the child asks for by its number of threads, as a load of the index on four
- * does, is its own. -1 when the child did not end by itself (a signal).
+ * does, is its own. -1 when the child did not end by itself (a signal;
+ * endingSignalOf says which).
  *
  * A test that asks this has to run before any test that starts an OpenMP team, and
  * to keep the process on one thread itself, so that the process has one thread when
@@ -40,7 +43,7 @@
  * first, so that the child does not write it again when it ends.
  */
 template <typename Call>
-inline int exitStatusOf(Call call, const std::string& errPath) {
+inline int waitStatusOf(Call call, const std::string& errPath) {
     std::cout.flush();
     std::fflush(nullptr);
     const pid_t child = fork();
@@ -50,6 +53,9 @@ inline int exitStatusOf(Call call, const std::string& errPath) {
         omp_set_num_threads(1);
 #endif
         if (!std::freopen(errPath.c_str(), "w", stderr)) _exit(99);
+        // As stderr is: a stream that has been opened again is buffered, and what the C++ runtime writes
+        // before it aborts ("terminate called after throwing an instance of ...") stayed in the buffer.
+        std::setvbuf(stderr, nullptr, _IONBF, 0);
         call();
         _exit(0);
     }
@@ -57,8 +63,111 @@ inline int exitStatusOf(Call call, const std::string& errPath) {
     const pid_t waited = waitpid(child, &status, 0);
     assert(waited == child);
     (void)waited;
+    return status;
+}
+
+template <typename Call>
+inline int exitStatusOf(Call call, const std::string& errPath) {
+    const int status = waitStatusOf(call, errPath);
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
+
+/**
+ * The signal that ended `call` in a child process, as exitStatusOf runs it; 0 when
+ * the child ended by itself. For a check of which signal it was: an abort that the
+ * code under test is to make (SIGABRT) is told from the alarm that ends a child
+ * which waits without end (SIGALRM, when the call has set one).
+ */
+template <typename Call>
+inline int endingSignalOf(Call call, const std::string& errPath) {
+    const int status = waitStatusOf(call, errPath);
+    return WIFSIGNALED(status) ? WTERMSIG(status) : 0;
+}
+
+/**
+ * Is this a build in which a limit on the address space can hold at all? On Linux,
+ * which is what keeps RLIMIT_AS, in a build without AddressSanitizer or
+ * ThreadSanitizer: those runtimes have reserved their address space when the
+ * process starts and end the process themselves on a request they cannot meet,
+ * where the code under test gets std::bad_alloc.
+ */
+inline bool addressSpaceLimitInBuild() {
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+    return false;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+    return false;
+#endif
+#endif
+#if defined(__linux__)
+    return true;
+#else
+    return false;
+#endif
+}
+
+/**
+ * Give this process at most `megabytes` MB of address space: for a child process
+ * (exitStatusOf). True when the limit is in force: taken, and kept, which is
+ * asked and not assumed: a request for more than the whole of it has to be
+ * refused. A system that takes the limit and does not keep it would let the test
+ * that follows ask the machine itself for what the limit was to refuse. False
+ * there and where no limit can hold (addressSpaceLimitInBuild); the child then
+ * ends with CHECK_LEFT_OUT.
+ */
+inline bool addressSpaceLimited(size_t megabytes) {
+    if (!addressSpaceLimitInBuild()) return false;
+    struct rlimit most;
+    if (getrlimit(RLIMIT_AS, &most) != 0) return false;
+    most.rlim_cur = std::min<rlim_t>(most.rlim_cur, static_cast<rlim_t>(megabytes) << 20);
+    if (setrlimit(RLIMIT_AS, &most) != 0) return false;
+    static void* volatile above;        // volatile: the request is made, and its answer looked at
+    above = std::malloc((megabytes + 1) << 20);
+    const bool kept = above == nullptr;
+    std::free(above);
+    return kept;
+}
+
+/**
+ * Can the address space of a process be limited here, so that a request for memory
+ * fails in it whatever memory the machine has (addressSpaceLimited)? Asked once, of
+ * a child process that takes a limit of 64 MB; like exitStatusOf, by a process that
+ * is on one thread. Where it cannot, a test of such a request leaves its check
+ * out, says so in its PASSED line, and it has to be left out there and nowhere
+ * else.
+ */
+inline bool addressSpaceCanBeLimited() {
+    if (!addressSpaceLimitInBuild()) return false;
+    static const bool can = [] {
+        std::fflush(nullptr);
+        const pid_t child = fork();
+        if (child < 0) return false;
+        if (child == 0) _exit(addressSpaceLimited(64) ? 0 : 1);
+        int status = 0;
+        return waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    }();
+    return can;
+}
+
+/**
+ * Use up the address space of this process, which addressSpaceLimited has given
+ * `megabytes` MB: every block from 1 MB down to `least` bytes that the process can
+ * have is taken and not written to, so that its next request for `least` bytes or
+ * more is refused. False when more came than the limit holds: the limit is not
+ * kept after all, and the caller does not go on asking; its child ends with a
+ * status that fails the test, addressSpaceLimited having asked before.
+ */
+inline bool addressSpaceUsedUp(size_t megabytes, size_t least) {
+    static void* volatile kept;         // volatile: the requests are made whether their blocks are used or not
+    size_t taken = 0;
+    for (size_t size = size_t(1) << 20; size >= least; size >>= 2)
+        while ((kept = std::malloc(size)) != nullptr)
+            if ((taken += size) > (megabytes << 20)) return false;
+    return true;
+}
+
+/** The exit status of a child process whose check was left out (addressSpaceLimited gave false). */
+static constexpr int CHECK_LEFT_OUT = 77;
 
 /**
  * Compare two files byte-by-byte for equality.
