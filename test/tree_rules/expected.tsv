@@ -104,6 +104,17 @@ P17_F3_F1_skipped	split_skipped	P05_F3_F1.fq	-	0	F3:strain,cluster_L1_F2:family:
 # hold them in the first or in the last of one or two.
 P18_F3_F1_three	split_three	P05_F3_F1.fq	-	0	F3:strain,cluster_L1_F2:family:F1|F2|F3|F4	family row beside a resolved member in an index of three level sketches, the second of which holds the lines that are another node's signatures: they are not among those the resolved member carries, as in an index of one or two level sketches
 P19_F4_three	split_three	P09_F4.fq	-	0	cluster_L1_F2:family:F1|F2|F3|F4	a member without a line in the leaf sketch in an index of three level sketches: the lines that are another node's signatures leave its count, and its node's call is judged against the signatures of the node that it carries and reported; judged against its count with those lines it is withheld, and the row of the six genomes of the lineage, one level above, stands in its place
+# Reads with a run-length error (gen_reads.py, run_length_samples). H6 and H7 are one sequence up to their private
+# blocks but for the length of one run, six T in H6 and seven in H7; in these samples some of the reads that hold
+# the run have one base more or one base fewer than their genome. S44 and S45 record what the query does today
+# with a read that has the run one base off towards the relative's length; S46 to S49 hold whatever the index
+# selects as signatures, and so do the counts the driver checks in all six.
+S44_H6_T7	idx	S44_H6_T7.fq	-	0	H6:strain,H7:strain	KNOWN: the hazard that a margin against insertions and deletions is meant to remove. One read of H6 with the run read as seven T is a strain row of H7, which is not in the sample: across the run it is a read of H7, and 69 of its 70 k-mers are signatures of H7 (in no other genome, two substitutions or more from every other k-mer, and one inserted base from H6; the seventieth ends one base behind the run and is one substitution from a k-mer of H6, so that the build's margin of two substitutions leaves it out), and a leaf that the narrowing kept is a row on one read
+S45_H7_T6	idx	S45_H7_T6.fq	-	0	H7:strain,H6:strain	KNOWN: the same hazard through a deleted base, the commoner error of the two: one read of H7 with the run read as six T is a strain row of H6
+S46_H6_T5	idx	S46_H6_T5.fq	-	0	H6:strain	a reference whose own reads have the run one base off, away from the relative's length (five T for six in every third read that holds it), is reported, and alone: such a read holds k-mers of no reference across the run
+S47_H7_T8	idx	S47_H7_T8.fq	-	0	H7:strain	the same with a base too many: eight T for seven in every third read that holds the run
+S48_H6_beside	idx	S48_H6_beside.fq	-	0	H6:strain	an insertion or a deletion beside the run, where it changes the length of no run, in every third read that holds the run: no row is added and none is lost
+S49_H7_T8_D	idx	S49_H7_T8_D.fq	-	0	H7:strain,D:strain	abundance follows coverage (20:1) for a reference whose reads have its run one base off: the reads of S47 beside D at a twentieth of their depth, where a read of D every 150 bases hits about half of D's signatures once each, so that abundance from hits per signature is not abundance from hits per signature hit
 # Flat queries: an index named flat:NAME is NAME's sketch_uniq.tsv queried without --tree. flat:idx is the leaf
 # sketch of the tree index. flat:cluster_1500 is the sketch of uniqsketch --cluster=1500 on the same genomes
 # (build_cluster in run_tree_rules.py), which keeps one reference of each cluster: X1 for X1, X1s, X2 and X3,

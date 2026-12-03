@@ -9,7 +9,7 @@ rules it applies after the read pass (carried-signature settlement, pruning and
 rejoin, leaf rescue and its single-read rule, the within-group mask, family rows
 and their suppression, the breadth floors) were exercised only by the validation
 sweeps, which take most of an hour and live outside the repository. This test
-builds a 17-genome synthetic index in which each of those rules has a structure
+builds a 19-genome synthetic index in which each of those rules has a structure
 of its own (gen_fixture.py), queries it with samples that each make one rule
 decide the result (gen_reads.py), and compares the rows with expected.tsv. It
 also runs the index variants an older uniqsketch would have written, so the
@@ -58,13 +58,20 @@ comparison also holds the build to one index whatever the thread count. A last
 block runs the flat query, which lives in querysketch's main(): the leaf sketch
 queried without --tree, for the flat breadth floor and --breadth, and the sketch
 of a uniqsketch --cluster build of the same genomes, queried with reads of a
-member that the clustering left out of it. Nothing is committed but the
-generators and the expectations; the whole run takes about 16 s.
+member that the clustering left out of it. Six samples have reads with one base
+more or one base fewer than their genome, in or beside a single-base run, the
+error a sequencing instrument makes most often there; the genomes are two that
+differ by the length of that run. What the query does today with a read that
+has the run one base off towards the relative's length, a strain row of the
+relative, is recorded as it is, and what has to hold whatever signatures a
+build selects is held beside it (run_length_checks). Nothing is committed but
+the generators and the expectations; the whole run takes about 18 s.
 
 Four stages, so that a failure says what moved:
   INDEX  the index holds the structures the samples rely on (read from the index
-         files, by name; nothing here depends on the leaf numbering or on which
-         k-mers were selected);
+         files, by name; nothing here depends on the leaf numbering, and one
+         check alone on which k-mers were selected: that of the signatures of
+         H6 and H7, which the hazard recorded in S44 and S45 stands on);
   ROWS   each query's exit status and result rows (name, resolution, members)
          are those of expected.tsv;
   RULE   counters on stderr and numbers in the table show that the rule the case
@@ -105,7 +112,7 @@ What the cases do not pin (each survived a one-edit mutant of querysketch):
         made, only in an index of three level sketches at most;
       - three level sketches with such lines in the first or in the last: the
         lines taken only from the second of three, or the numbers made only
-        for lines in the second of three (the 17-genome index has three level
+        for lines in the second of three (the 19-genome index has three level
         sketches and no such line, and the two that its copy dup_line adds,
         to the first and to the second, have no carriers);
       - a level without a sketch below the last level sketch, where
@@ -749,9 +756,9 @@ def build_cluster(bindir, work, threads):
 
 def cluster_checks(work, rc):
     """INDEX: the --cluster build names its clusters in clusters.tsv and sketches their representatives only."""
-    what = "built with --cluster=1500: X1 stands for X1, X1s, X2 and X3, Y1 for Y2, A1 for A2, B1 for B2, the seven others " \
-           "for themselves; the sketch holds signatures of representatives only (of all but W and SL, which have " \
-           "nothing of their own among them)"
+    what = "built with --cluster=1500: X1 stands for X1, X1s, X2 and X3, Y1 for Y2, A1 for A2, B1 for B2, H7 for H6, the " \
+           "seven others for themselves; the sketch holds signatures of representatives only (of all but W and SL, " \
+           "which have nothing of their own among them)"
     top = os.path.join(work, "variants", CLUSTER)
     if rc != 0 or not os.path.exists(os.path.join(top, "sketch_uniq.tsv")):
         check("INDEX", "-", what, False, "uniqsketch --cluster: exit %d, or no index (--reuse of a run without one); see %s" %
@@ -760,7 +767,8 @@ def cluster_checks(work, rc):
     members = {}
     for r in tsv(os.path.join(top, "outdir", "clusters.tsv"), 1):
         members.setdefault(r[1], set()).add(r[2])
-    want = dict(X1=set(["X1", "X1s", "X2", "X3"]), Y1=set(["Y1", "Y2"]), A1=set(["A1", "A2"]), B1=set(["B1", "B2"]))
+    want = dict(X1=set(["X1", "X1s", "X2", "X3"]), Y1=set(["Y1", "Y2"]), A1=set(["A1", "A2"]), B1=set(["B1", "B2"]),
+                H7=set(["H6", "H7"]))
     want.update((n, set([n])) for n in ("SB", "SL", "D", "W", "V", "U", "T"))
     sketched = set(r[2] for r in tsv(os.path.join(top, "sketch_uniq.tsv")))
     check("INDEX", "-", what, members == want and sketched == set(want) - set(["W", "SL"]),
@@ -1349,7 +1357,7 @@ def build_split_three(bindir, work, threads):
 
     The indexes of build_split, build_split_top and build_split_one have one or two
     level sketches, and the lines that are another node's signatures stand in the
-    first or in the last of them; the 17-genome index has three and no such line
+    first or in the last of them; the 19-genome index has three and no such line
     with carriers. Here the index has three level sketches and those lines stand in
     the second, which is neither the first nor the last: a query that took them
     from a member's count only in an index of one or two level sketches, only
@@ -1513,7 +1521,7 @@ def failed_write_checks(bindir, work, threads):
     stop. No file that the build reads back as text is linked to it: a build that went
     on would read its zeros without end.
 
-    One build has a seventeenth reference, a file without a sequence. Its candidate
+    One build has a twentieth reference, a file without a sequence. Its candidate
     file holds no contig, so that nothing of it leaves the stream's buffer before the
     file is closed: the failed write shows in what the close answers and nowhere
     before. A build that asked the stream before closing it took the file for written
@@ -2036,7 +2044,7 @@ def loci(positions):
     return sum(1 for i, p in enumerate(positions) if i == 0 or p - positions[i - 1] > LOCUS_GAP)
 
 
-def index_checks(work):
+def index_checks(work, G):
     """Check the planted structures; return what the RULE stage needs from the index."""
     out = os.path.join(work, "idx", "outdir")
     # The index's format: this layout is format 1, which is a build_params.tsv without an index_format
@@ -2050,13 +2058,13 @@ def index_checks(work):
     check("INDEX", "-", "which references have signatures of their own, within-group ones only, or none",
           status == dict(W="group", X1="family", X1s="family", X3="family", SL="family", Y2="family", A2="family",
                          B2="family", X2="own", SB="own", Y1="own", A1="own", B1="own", D="own", V="own", U="own",
-                         T="own"), str(status))
+                         T="own", H6="own", H7="own"), str(status))
     leaf_id = {r[1]: r[0] for r in tsv(os.path.join(out, "leaves.tsv"), 1)}
     nodes = {r[1]: r for r in tsv(os.path.join(out, "tree_index.tsv"), 1)}
-    want = ["cluster_L0_B2", "cluster_L0_X3", "cluster_L1_A2", "cluster_L1_B2", "cluster_L1_W", "cluster_L1_X1",
-            "cluster_L1_Y2", "cluster_L2_X1"]
+    want = ["cluster_L0_B2", "cluster_L0_X3", "cluster_L1_A2", "cluster_L1_B2", "cluster_L1_H7", "cluster_L1_W",
+            "cluster_L1_X1", "cluster_L1_Y2", "cluster_L2_X1"]
     got = sorted(n for n in nodes if n.startswith("cluster"))
-    check("INDEX", "-", "the eight nodes and their names", got == want, str(got))
+    check("INDEX", "-", "the nine nodes and their names", got == want, str(got))
     if got != want:
         return None
     check("INDEX", "-", "three nested levels over X1 (level 2 in level 1 in level 0)",
@@ -2109,12 +2117,49 @@ def index_checks(work):
         a = sum(1 for r in lvl0 if r[2] == rep)
         b = sum(1 for r in lvl1 if r[2] == rep)
         check("INDEX", "-", "node %s is scored at levels 0 and 1" % node, a >= 100 and b >= 100, "%d and %d signatures" % (a, b))
-    pos = {}
+    pos, sig_at = {}, {}
     for r in tsv(os.path.join(work, "idx", "sketch_uniq.tsv")):
         pos.setdefault(r[2], []).append(int(r[5]))
+        sig_at.setdefault(r[2], {})[int(r[5])] = r[0]
     nloci = {n: loci(pos.get(n, [])) for n in ("SB", "Y1")}
     check("INDEX", "-", "carriers of node X: SB has its signatures at two loci, Y1 at one", nloci == dict(SB=2, Y1=1), str(nloci))
-    return dict(xsig=xsig, v_group=len(vg), v_u=v_u, v_t=v_t, w_group=len(wg))
+    # H6 and H7 are one sequence up to their private blocks but for one run, RUN bases in H6 and one more in H7.
+    # The k-mers of either that hold the run and a base on either side of it, 74 in H6 and 73 in H7, are in no
+    # other genome. 71 and 72 of them are signatures: two substitutions or more from every other k-mer, which
+    # is all the build asks, and one inserted or deleted base from the relative (the samples S44 and S45 rest
+    # on that). The four others have the run within two bases of an end of the k-mer, where one base more or
+    # fewer in the run is one substitution: each is one substitution from a k-mer of the relative, and the
+    # build's margin of two substitutions (--min-margin) leaves it out.
+    run = (gen_fixture.RUN_AT, gen_fixture.RUN)
+    held = {n: sum(1 for p in pos.get(n, []) if p < run[0] and p + KMER > run[0] + run[1] + more)
+            for n, more in (("H6", 0), ("H7", 1))}
+    away = {n: len(pos.get(n, [])) - held[n] for n in held}
+    check("INDEX", "-", "H6 and H7, a pair in one node that differs by the length of one run: each has 50 signatures or "
+          "more that hold the run, and 100 or more away from it",
+          nodes["cluster_L1_H7"][5].count(",") == 1 and min(held.values()) >= 50 and min(away.values()) >= 100,
+          "holding the run: %s; away from it: %s" % (held, away))
+    # The bounds above leave room: a build that left 14 of H7's 72 signatures across the run out passed them, and
+    # S44 with it, on 55 hits for 69. So the two sketches are also held to what the build selects today, to the
+    # k-mer. Neither genome reaches the quota (-c1000), so the build chooses nothing there: the signatures of
+    # each are all the k-mers its rule admits, and against the relative that is every k-mer two substitutions or
+    # more from each k-mer of it, on either strand (the 17 other genomes are unrelated sequence and take none
+    # away). They are computed here from the two sequences (run_pair), and each sketch has to hold them all,
+    # each at its position, and nothing else: 670 and 671, with 71 of the 74 and 72 of the 73 that hold the run.
+    # This is the one INDEX check that depends on which k-mers a build selects; a build that keeps signatures
+    # away from k-mers one run-length step from another reference fails it, as it turns S44 and S45 around.
+    kmers, far = run_pair(G)
+    whole = {n: sum(1 for p in far[n] if p < run[0] and p + KMER > run[0] + RUN_BASES[n]) for n in far}
+    differ = {n: sorted(p for p in set(far[n]) | set(sig_at.get(n, {}))
+                        if sig_at.get(n, {}).get(p) not in (far[n].get(p), gen_reads.revcomp(far[n].get(p, ""))))
+              for n in far}
+    check("INDEX", "-", "H6 and H7: the signatures of each are its k-mers that are two substitutions or more from every "
+          "k-mer of the other, all of them and no other k-mer; of the k-mers that hold the run they are %s" %
+          " and ".join("%d of the %d of %s" % (RUN_SIGNATURES[n], KMER - RUN_BASES[n] - 1, n) for n in sorted(far)),
+          not any(differ.values()) and whole == RUN_SIGNATURES,
+          "; ".join("%s: %d signatures, %d such k-mers of which %d hold the run, %d positions at which the two differ%s" %
+                    (n, len(sig_at.get(n, {})), len(far[n]), whole[n], len(differ[n]),
+                     (" (%s)" % ",".join(map(str, differ[n][:8]))) if differ[n] else "") for n in sorted(far)))
+    return dict(xsig=xsig, v_group=len(vg), v_u=v_u, v_t=v_t, w_group=len(wg), kmers=kmers, far=far)
 
 
 # ---------------------------------------------------------------- the queries
@@ -2191,6 +2236,19 @@ class Result:
         if not os.path.exists(self.log):
             return None
         return sum(int(r[3]) for r in tsv(self.log, 1) if r[0] == name)
+
+    def signature_hits(self, name):
+        """A leaf's signatures that were hit, each with its hits (the per-signature log)."""
+        if not os.path.exists(self.log):
+            return {}
+        return {r[2]: int(r[3]) for r in tsv(self.log, 1) if r[0] == name}
+
+    def readers(self, name):
+        """The reads behind a leaf's hits, by name (the read log)."""
+        path = os.path.join(os.path.dirname(self.log), "logread_" + os.path.basename(self.table))
+        if not os.path.exists(path):
+            return set()
+        return set(n for r in tsv(path, 1) if r[0] == name for n in r[2:] if n)
 
 
 def in_use(xsig, absent):
@@ -2388,6 +2446,242 @@ def rule_checks(R, facts, ix):
             "cannot be opened", "the file is there and cannot be opened (%s)%s" % (os.strerror(errno.ENOENT), needed))
     rule("V_no_carriers_S02", "no settlement without the carriers column", "carried node signatures" not in R["V_no_carriers_S02"].err)
     rule("V_no_level0_S08", "nothing rejoined", R["V_no_level0_S08"].rejoined() == 0)
+
+
+# ---------------------------------------------------------------- reads with a run-length error
+# Cases S44 to S49: reads of H6 and H7 in which some reads have one base more or one base fewer than the genome
+# (gen_reads.run_length_samples). The query takes the k-mers of a read as they are, so what such a read does is
+# decided by the index: a k-mer that an error makes is a hit when a reference holds it as a signature, and
+# nothing otherwise. S44 and S45 record what that gives today, a strain row of the relative that is not in the
+# sample; a build that keeps signatures away from k-mers one run-length step from another reference is expected
+# to turn those two lines of expected.tsv and their two checks here around, and with them the INDEX check that
+# holds the signatures of H6 and H7 to the k-mer (index_checks). The four other cases, and the first four checks
+# of every case, hold whatever leaf signatures the index selects: the first two take the signatures from the leaf
+# sketch and from the query's own log, and the other two, that the reads named for an error are in the sample
+# and hold it, and that they are the reads the case says and the only ones with an error, read no index file.
+RUN_BASES = {"H6": gen_fixture.RUN, "H7": gen_fixture.RUN + 1}      # the bases of the run in either genome
+# What the build selects today, in figures: of the k-mers of either genome that hold the run and a base on either
+# side of it (74 and 73), the ones that are signatures (index_checks says which); and of the 70 k-mers of the
+# relative that the one read of S44 and of S45 holds across the run, the ones that are hits (the S44 line of
+# expected.tsv says which).
+RUN_SIGNATURES = {"H6": 71, "H7": 72}
+KNOWN_HITS = 69
+# case, the genome sequenced, its relative, the bases of the run in the reads named for an error
+RUN_CASES = [("S44_H6_T7", "H6", "H7", RUN_BASES["H6"] + 1), ("S45_H7_T6", "H7", "H6", RUN_BASES["H7"] - 1),
+             ("S46_H6_T5", "H6", "H7", RUN_BASES["H6"] - 1), ("S47_H7_T8", "H7", "H6", RUN_BASES["H7"] + 1),
+             ("S48_H6_beside", "H6", "H7", RUN_BASES["H6"]), ("S49_H7_T8_D", "H7", "H6", RUN_BASES["H7"] + 1)]
+RUN_BESIDE = {"S49_H7_T8_D": ("D", 1)}      # case -> the genome whose reads stand beside the others, and their depth
+
+
+def far_from(kmer, others):
+    """Whether a k-mer is two substitutions or more from every k-mer of a set, and so not in it."""
+    return kmer not in others and not any(kmer[:i] + b + kmer[i + 1:] in others
+                                          for i in range(len(kmer)) for b in "ACGT" if b != kmer[i])
+
+
+def run_pair(G):
+    """H6 and H7 from their sequences: the k-mers of each on either strand, and those of them, as {position: k-mer},
+    that are two substitutions or more from every k-mer of the other on either strand."""
+    kmers = {}
+    for n in RUN_BASES:
+        fwd = set(G[n][i:i + KMER] for i in range(len(G[n]) - KMER + 1))
+        kmers[n] = fwd | set(gen_reads.revcomp(k) for k in fwd)
+    far = {n: {p: G[n][p:p + KMER] for p in range(len(G[n]) - KMER + 1) if far_from(G[n][p:p + KMER], kmers[other])}
+           for n, other in (("H6", "H7"), ("H7", "H6"))}
+    return kmers, far
+
+
+def runs(seq):
+    """A sequence as its single-base runs, (base, length) one after the other."""
+    return [(m.group(1), len(m.group(0))) for m in re.finditer(r"(.)\1*", seq)]
+
+
+def one_lone_base_more(a, b):
+    """Whether the runs a are the runs b with one run more among them, of a single base: no other run is longer,
+    shorter, joined to its neighbour or cut in two."""
+    i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), len(b))
+    return len(a) == len(b) + 1 and a[i][1] == 1 and a[i + 1:] == b[i:]
+
+
+def fastq(path):
+    """The reads of a FASTQ file that gen_reads wrote, as (name, sequence)."""
+    with open(path) as fh:
+        lines = fh.read().split("\n")
+    return [(lines[i][1:], lines[i + 1]) for i in range(0, len(lines) - 3, 4)]
+
+
+def places(reads, signatures):
+    """What the read pass counts for a set of signatures in a sample: per signature, the places where a read holds
+    it, on either strand; and the names of the reads that hold any."""
+    form = {}
+    for sig in signatures:
+        form[sig] = form[gen_reads.revcomp(sig)] = sig
+    count, holders = dict.fromkeys(signatures, 0), set()
+    for name, read in reads:
+        for i in range(len(read) - KMER + 1):
+            sig = form.get(read[i:i + KMER])
+            if sig is not None:
+                count[sig] += 1
+                holders.add(name)
+    return count, holders
+
+
+def run_length_checks(work, R, facts, G, ix):
+    """RULE: what reads with one base more or fewer in or beside a run did (cases S44 to S49)."""
+    leaf = {}                           # reference -> its leaf signatures, each with its position
+    for r in tsv(os.path.join(work, "idx", "sketch_uniq.tsv")):
+        leaf.setdefault(r[2], {})[r[0]] = int(r[5])
+    # the references that have within-group signatures
+    within = set(r[2] for r in tsv(os.path.join(work, "idx", "outdir", "sketch_group.tsv")))
+    misread = facts.get("misread", {})
+    held = ix["kmers"]                  # H6, H7 -> the k-mers of the genome, on either strand
+    run_at = gen_fixture.RUN_AT
+    flank, length = gen_reads.FLANK, gen_reads.READ
+    counted, sample = {}, {}            # case -> reference -> the hits its reads hold for it; case -> its reads by name
+    for case, own, relative, bases in RUN_CASES:
+        r = R[case]
+        reads = fastq(os.path.join(work, "reads", case + ".fq"))
+        # Every row: its hits are the places where a read holds one of its signatures, the leaf's own and any
+        # within-group one the query admitted, and its reads, in the table and in the read log, are the reads
+        # that hold one.
+        wrong, counted[case] = [], {}
+        for name, row in sorted(r.rows.items()):
+            logged = r.signature_hits(name)
+            want, holders = places(reads, set(leaf.get(name, {})) | set(logged))
+            counted[case][name] = sum(want.values())
+            if logged != {sig: n for sig, n in want.items() if n} or row["count"] != sum(want.values()) or \
+                    row["sigs_hit"] != sum(1 for n in want.values() if n) or row["reads"] != len(holders) or \
+                    r.readers(name) != holders:
+                wrong.append("%s: %d hits on %d signatures from %d reads in the table (%d reads in the read log), %d on %d "
+                             "from %d in the reads" % (name, row["count"], row["sigs_hit"], row["reads"], len(r.readers(name)),
+                                                       sum(want.values()), sum(1 for n in want.values() if n), len(holders)))
+        check("RULE", case, "the hits of every row are the places where a read holds one of its signatures, signature "
+              "for signature, and its reads, in the table and in the read log, the reads that hold one",
+              bool(r.rows) and not wrong, "; ".join(wrong) or "no row")
+        # Every row: the signatures it is given in all, and its abundance. None of these leaves has a within-group
+        # signature, so a row's signatures are the lines of its leaf in the leaf sketch; and its abundance is its
+        # hits per signature over the sum of the rows', with the hits as they are counted above and the
+        # signatures as the sketch has them. A row of one read is a row like the others in both.
+        density = {name: counted[case][name] / float(len(leaf[name])) for name in r.rows if leaf.get(name)}
+        total = sum(density.values()) or 1.0
+        wrong = ["%s: %d signatures and abundance %s in the table, %d lines in the leaf sketch%s and abundance %.6f from "
+                 "the reads" % (name, row["sigs_total"], row["abundance"], len(leaf.get(name, {})),
+                                " (and within-group signatures)" if name in within else "", density.get(name, 0) / total)
+                 for name, row in sorted(r.rows.items())
+                 if name in within or row["sigs_total"] != len(leaf.get(name, {})) or
+                 abs(row["abundance"] - density.get(name, 0) / total) >= 2e-6]
+        check("RULE", case, "the signatures of every row are the lines its leaf has in the leaf sketch, and its abundance "
+              "is its hits per signature over the sum of the rows', from the hits that the reads hold",
+              bool(r.rows) and not wrong, "; ".join(wrong) or "no row")
+        # The reads named for an error are in the file the query was given and hold that error: the run with the
+        # number of bases the case is named for, between the two bases the genome has on either side of it, and
+        # k-mers that the genome sequenced does not have. Where the run is one base off towards the relative's
+        # length (S44, S45) every such k-mer is a k-mer of the relative, and in the other cases none is. Without
+        # this the cases S46 to S49 hold for reads that have no error at all.
+        behind = run_at + RUN_BASES[own]
+        with_run = G[own][run_at - 2:run_at] + gen_fixture.RUN_BASE * bases + G[own][behind:behind + 2]
+        towards, by_name, found = bases == RUN_BASES[relative], dict(reads), []
+        for name in misread.get(case, []):
+            read = by_name.get(name, "")
+            strange = [read[i:i + KMER] for i in range(len(read) - KMER + 1) if read[i:i + KMER] not in held[own]]
+            found.append((name, name in by_name, with_run in read or with_run in gen_reads.revcomp(read), len(strange),
+                          sum(1 for k in strange if k in held[relative])))
+        check("RULE", case, "the reads named for an error hold it: the run with %d bases, and ten k-mers or more that %s "
+              "does not have, %s of them a k-mer of %s" % (bases, own, "every one" if towards else "none", relative),
+              bool(found) and all(there and has_run and n >= 10 and theirs == (n if towards else 0)
+                                  for _, there, has_run, n, theirs in found),
+              "; ".join("%s: %s, the run with %d bases %s, %d k-mers that %s does not have, %d of them in %s" %
+                        (name, "in the sample" if there else "not in the sample", bases, "held" if has_run else "not held",
+                         n, own, theirs, relative) for name, there, has_run, n, theirs in found) or "no read is named")
+        # The reads with an error are the ones the case says, and no other read has one. A read of the tile
+        # holds the run with room for an error when it has 2 FLANK bases or more of the genome before the run
+        # and 2 FLANK + 2 or more behind the run's first RUN bases: that is FLANK bases beyond everything a case
+        # changes, in either genome. S44 and S45 change one of these reads, the one that has the run nearest its
+        # middle, and the other cases every third of them in the order of their places, so that two reads in
+        # three across the run are reads of the genome. Every read that is not named is the read of the tile
+        # under its name, 150 bases of its genome as they stand (in S49 the reads of D as well), and the tile's
+        # read is there for every number but those of the reads named. In S48 the change is one base that
+        # stands alone, put in or taken out: the read has the runs of the genome there but for one run of a
+        # single base, so that no run of the read is longer or shorter than the genome's. Without this check
+        # the cases hold when every read across the run has the error, when another read has it than the one
+        # with the run in its middle, and when the base put in beside the run makes a run there longer.
+        begin = gen_reads.starts(len(G[own]), 20)
+        room = [i for i, b in enumerate(begin) if b + 2 * flank <= run_at and run_at + gen_fixture.RUN + 2 * flank + 2 <= b + length]
+        middle = min(room or [0], key=lambda i: abs(2 * begin[i] + length - 2 * run_at - RUN_BASES[own]))
+        chosen = [middle] if towards else room[::3]
+        tiled = dict(gen_reads.tile(own, G[own], 20))
+        if case in RUN_BESIDE:
+            tiled.update(gen_reads.tile(RUN_BESIDE[case][0], G[RUN_BESIDE[case][0]], RUN_BESIDE[case][1]))
+        named = misread.get(case, [])
+        number = {name: int(name.split("_")[1]) for name in named}
+        changed = sorted(name for name, read in reads if name not in number and tiled.get(name) != read)
+        missing = sorted(set(tiled) - set(by_name) - set("%s_%d" % (own, i) for i in number.values()))
+        beside, alone = bases == RUN_BASES[own], True       # beside the run: the base put in or taken out stands alone
+        for name in named if beside else []:
+            start, read = begin[number[name]], by_name.get(name, "")
+            seen = runs(gen_reads.revcomp(read) if number[name] % 2 else read)
+            alone = alone and (one_lone_base_more(seen, runs(G[own][start:start + length - 1])) or
+                               one_lone_base_more(runs(G[own][start:start + length + 1]), seen))
+        check("RULE", case, "%s the %d reads that hold the run with room for an error%s, and every other read is as its "
+              "genome has it" % ("one read is named for an error, the one with the run nearest its middle among" if towards
+                                 else "the reads named for an error are every third of", len(room),
+                                 ", each with one base that stands alone put in or taken out" if beside else ""),
+              bool(room) and [number[name] for name in named] == chosen and all(name in by_name for name in named) and
+              len(reads) == len(by_name) == len(tiled) and not changed and not missing and alone,
+              "named: %s; expected the reads %s; %d reads in the sample for %d of the tile, %d of them neither named nor as "
+              "the genome has them%s, %d of the tile's missing%s%s" %
+              (",".join(named) or "none", ",".join(map(str, chosen)), len(reads), len(tiled), len(changed),
+               " (%s)" % ",".join(changed[:5]) if changed else "", len(missing), " (%s)" % ",".join(missing[:5]) if missing else "",
+               "" if alone else "; a change that is not one base standing alone"))
+        sample[case] = by_name
+
+    # The hazard, as it is today. One read with the run one base off towards the relative's length is the whole
+    # of the relative's row: the hits are that read's, one on each of its k-mers that the build takes as a
+    # signature of the relative, which are the k-mers of the relative two substitutions or more from every k-mer
+    # of the genome sequenced (index_checks holds the sketch to them): 69 of the read's 70, all across the run.
+    for case, own, relative, run in RUN_CASES[:2]:
+        r, one = R[case], misread.get(case, [])
+        row, hit = r.rows.get(relative, {}), r.signature_hits(relative)
+        at = [leaf.get(relative, {}).get(sig, -KMER) for sig in hit]
+        holds = [p < gen_fixture.RUN_AT and p + KMER > gen_fixture.RUN_AT + run for p in at]
+        read = sample[case].get(one[0], "") if one else ""
+        theirs = set(ix["far"][relative].values())
+        mine = [read[i:i + KMER] for i in range(len(read) - KMER + 1)]
+        taken = sum(1 for k in mine if k in theirs or gen_reads.revcomp(k) in theirs)
+        check("RULE", case, "KNOWN: %s's row stands on the one read of %s that has the run with %d bases: %d hits, one on "
+              "each k-mer of the read that is a k-mer of %s two substitutions or more from every k-mer of %s, and every "
+              "signature hit holds the run" % (relative, own, run, KNOWN_HITS, relative, own),
+              len(one) == 1 and r.readers(relative) == set(one) and row.get("reads") == 1 and
+              row.get("count") == taken == KNOWN_HITS and len(hit) == row.get("count") and all(holds),
+              "%s; read(s) %s; %d of %d signatures hit hold the run; %d of the %d k-mers of the read named are such k-mers of %s" %
+              (row, ",".join(sorted(r.readers(relative))) or "none", sum(holds), len(hit), taken, len(mine), relative))
+
+    # Away from the relative's length, and beside the run: no signature of the relative is hit, by any read.
+    for case, own, relative, what in (("S46_H6_T5", "H6", "H7", "the run one base short"),
+                                      ("S47_H7_T8", "H7", "H6", "the run one base long"),
+                                      ("S48_H6_beside", "H6", "H7", "a base more or a base fewer beside the run")):
+        r, with_error = R[case], misread.get(case, [])
+        check("RULE", case, "%d reads of %s have %s, and no read hits a signature of %s" % (len(with_error), own, what, relative),
+              len(with_error) >= 3 and r.leaf_hits(relative) == 0 and r.leaf_hits(own) == r.rows.get(own, {}).get("count", -1),
+              "%s hits on %s; %s on %s" % (r.leaf_hits(relative), relative, r.leaf_hits(own), own))
+
+    # Abundance: each row's hits per signature over their sum, from the hits counted in the reads; and what
+    # coverage says, 20x of H7 to 1x of D, which is 0.952 and 0.048. H7 has 0.948. Without the errors the same
+    # reads give 0.950, and not 0.952, because the signatures in the last bases of H7 are held by fewer reads than
+    # the others; the five reads with the run one base long take the other 0.002. D has a read every 150 bases,
+    # which hits about half of its signatures once each: its hits per signature (0.47) are not its hits per
+    # signature hit (1), and an abundance taken from the second puts H7 at 0.90 and D at 0.10.
+    r = R["S49_H7_T8_D"]
+    density = {n: counted["S49_H7_T8_D"].get(n, 0) / float(v["sigs_total"]) for n, v in r.rows.items() if v["sigs_total"]}
+    total = sum(density.values()) or 1.0
+    ab = {n: v["abundance"] for n, v in r.rows.items()}
+    part = {n: (v["sigs_hit"], v["sigs_total"]) for n, v in r.rows.items()}
+    d_hit, d_all = part.get("D", (0, 0))
+    check("RULE", "S49_H7_T8_D", "abundances are the hits per signature that the reads hold, over their sum, and within "
+          "0.03 of 20/21 and 1/21, with fewer than two thirds of D's signatures hit",
+          set(ab) == set(["H7", "D"]) and all(abs(ab[n] - density.get(n, 0) / total) < 2e-6 for n in ab) and
+          abs(ab.get("H7", 0) - 20 / 21.0) < 0.03 and abs(ab.get("D", 0) - 1 / 21.0) < 0.03 and 0 < 3 * d_hit < 2 * d_all,
+          "%s; from the reads %s; signatures hit of all %s" % (ab, {n: round(d / total, 6) for n, d in density.items()}, part))
 
 
 # ---------------------------------------------------------------- within-group lines added to the index
@@ -4184,7 +4478,7 @@ def main():
     s3 = split_three_checks(work, split_three)
     if args.index_digest:
         index_digest(work, os.path.abspath(args.index_digest))
-    ix = index_checks(work)
+    ix = index_checks(work, G)
     facts = gen_reads.write_all(work, G, os.path.join(work, "idx"), files=not reuse) if ix is not None else {}
     cli_reads = cli_inputs(work, G) if ix is not None else {}
 
@@ -4219,6 +4513,7 @@ def main():
             split_skipped_rule_checks(R, sk)
         if s3 is not None:
             split_three_rule_checks(R, s3)
+        run_length_checks(work, R, facts, G, ix)
         stale_levels_rule(R)
         group_line_checks(work, R)
         damaged_checks(work, R, refused)
