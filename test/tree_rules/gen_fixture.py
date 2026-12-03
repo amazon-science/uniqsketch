@@ -45,12 +45,54 @@ Node X is the settlement case: its representative X1 has 517 node-unique
 signatures (P1) and the quota is filled with 483 carried ones, whose carriers
 are a sibling with signatures (SB), a sibling without (SL) and a pair in
 another lineage (Y1, Y2).
+
+Seven more genomes, 5.4 to 7.6 kb and 42 kb in all, are an index of their own
+(split(); run_tree_rules.py builds it under variants/ with thresholds and a
+quota of its own, once more with the finer threshold alone, as a tree of one
+level, and a third time with two thresholds that part the genomes alike, as a
+tree of two levels with a sketch for the second alone): a lineage that the
+finest threshold splits into two nodes, each with less sequence of its own
+than the quota asks for.
+
+ lineage EF  (level 0)
+   node E    (level 1)          E1  = C S Ep ; E2 = C S Ep e2     both nodes are filled from S, which the
+   node F    (level 1)          F1  = C S Fp ; F2 = C S Fp f2     members of the other node carry, and take all
+                                                                  of it: every carried signature of the one is a
+                                                                  carried signature of the other, on a line of
+                                                                  its own in the level sketch
+                                F3  = C S head(Fp) f3             a third member of node F with 300 of the
+                                                                  node's 500 bases and 100 of its own: it is
+                                                                  resolved as a strain, and carries part of the
+                                                                  node's own signatures and all of S
+ unrelated                      G   = Ga C Gb                     C has four carriers outside E and outside F,
+ unrelated                      H   = Ha C Hb                     one more than the build allows, and fills
+                                                                  neither; G and H have their signatures at two
+                                                                  loci each
+
+Those seven and two more, 55 kb in all, are a third index (split_top(); built
+with thresholds that leave the two nodes at the first of two levels, with no
+node above them, and once more with three thresholds, as an index of three
+level sketches with the two nodes at the second level and the six genomes of
+the lineage as one node above them; what follows is of the first build, and
+in the second the lines of the node of the six bear F4's name and F4 has no
+line in the leaf sketch):
+
+   node F    (level 0)          F4  = C S head(Fp)                a fourth member of node F with 100 of the
+                                                                  node's 500 bases and nothing of its own: it has
+                                                                  no line in any sketch, so that leaves.tsv alone
+                                                                  numbers it, and of the node's own signatures
+                                                                  it carries those of the 100 bases, with all of S
+ node GG     (level 1)          G2  = G g2                        G and ten bases more: the two are the one node
+                                                                  of the second level, which the lineage has no
+                                                                  node at
 """
 import os
 import sys
 
 MASK = (1 << 64) - 1
 NAMES = ["X1", "X1s", "X2", "X3", "SB", "SL", "Y1", "Y2", "A1", "A2", "B1", "B2", "D", "W", "V", "U", "T"]
+SPLIT_NAMES = ["E1", "E2", "F1", "F2", "F3", "G", "H"]
+SPLIT_TOP_NAMES = SPLIT_NAMES + ["F4", "G2"]
 
 
 class Rng:
@@ -115,10 +157,45 @@ def build():
     return B, G
 
 
-def write(work):
-    """Write the genomes and the list; return {name: sequence} including NEG."""
+def split_blocks():
+    """The blocks of the split lineage, as {name: sequence}."""
+    # Seeds of their own, apart from those of build() and of the reads (gen_reads.py); a new block goes at the end.
+    B = {}
+    for name, n in [("C", 4000), ("S", 1000), ("Ep", 400), ("Fp", 500), ("e2", 30), ("f2", 30), ("Ga", 1800), ("Gb", 1800),
+                    ("f3", 100), ("Ha", 1800), ("Hb", 1800), ("g2", 10)]:
+        B[name] = rand_dna(n, 5001 + len(B))
+    return B
+
+
+def split():
+    """The genomes of the split lineage, as {name: sequence}."""
+    B = split_blocks()
+    G = {
+        "E1": B["C"] + B["S"] + B["Ep"],
+        "E2": B["C"] + B["S"] + B["Ep"] + B["e2"],
+        "F1": B["C"] + B["S"] + B["Fp"],
+        "F2": B["C"] + B["S"] + B["Fp"] + B["f2"],
+        "F3": B["C"] + B["S"] + B["Fp"][:300] + B["f3"],
+        "G": B["Ga"] + B["C"] + B["Gb"],
+        "H": B["Ha"] + B["C"] + B["Hb"],
+    }
+    assert list(G) == SPLIT_NAMES
+    return G
+
+
+def split_top():
+    """The genomes of the split lineage and two more, for the index with its two nodes at the first level."""
+    B = split_blocks()
+    G = split()
+    G["F4"] = B["C"] + B["S"] + B["Fp"][:100]
+    G["G2"] = G["G"] + B["g2"]
+    assert list(G) == SPLIT_TOP_NAMES
+    return G
+
+
+def write_genomes(work, G):
+    """WORKDIR/genomes/<name>.fa for each genome of G, and WORKDIR/list.txt, which names them in G's order."""
     os.makedirs(os.path.join(work, "genomes"), exist_ok=True)
-    B, G = build()
     for name, seq in G.items():
         with open(os.path.join(work, "genomes", name + ".fa"), "w") as fh:
             fh.write(">%s synthetic\n" % name)
@@ -126,8 +203,28 @@ def write(work):
                 fh.write(seq[i:i + 70] + "\n")
     with open(os.path.join(work, "list.txt"), "w") as fh:
         fh.write("".join("genomes/%s.fa\n" % name for name in G))
+
+
+def write(work):
+    """Write the genomes and the list; return {name: sequence} including NEG."""
+    B, G = build()
+    write_genomes(work, G)
     G = dict(G)
     G["NEG"] = B["NEG"]
+    return G
+
+
+def write_split(work):
+    """Write the genomes of the split lineage and their list; return {name: sequence}."""
+    G = split()
+    write_genomes(work, G)
+    return G
+
+
+def write_split_top(work):
+    """Write the nine genomes of split_top() and their list; return {name: sequence}."""
+    G = split_top()
+    write_genomes(work, G)
     return G
 
 

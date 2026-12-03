@@ -12,15 +12,17 @@
  * (measured in review), most of a query.
  *
  * Nothing the queries compute needs a map. They need, per sketch, which reference a
- * k-mer counts for when several lines hold it (the first), which references list it
- * (each has it as a signature, hit or not), whether it has carriers and which (those
- * of the first line that names any), a counter per signature, and the k-mer itself to
- * confirm a hash hit and to print a log line. Here every line is a number: its k-mer
- * is packed two bits a base into one array, the lines of all files are sorted once
- * by the k-mer's hash, and what the maps decided line by line is decided run by run
- * of equal k-mers. The entries of the query index (QueryIndex) come out of that
- * order as they are, and the rest is a dozen arrays indexed by line, by reference or
- * by signature.
+ * k-mer counts for when several lines hold it (the first), which references have it
+ * as a signature (above the last level that one alone; in the last level each that
+ * lists it, hit or not: SketchLevel), whether it has carriers and which (those
+ * of the first line that names any), above the last level which leaves hold the
+ * k-mer of a line that is no signature of its reference, a counter per signature,
+ * and the k-mer itself to confirm a hash hit and to print a log line. Here every
+ * line is a number: its k-mer is packed two bits a base into one array, the lines
+ * of all files are sorted once by the k-mer's hash, and what the maps decided line
+ * by line is decided run by run of equal k-mers. The entries of the query index
+ * (QueryIndex) come out of that order as they are, and the rest is a dozen arrays
+ * indexed by line, by reference or by signature.
  *
  * The files are read with ordinary reads, in byte ranges on the team, and nothing of
  * their text is kept: a sketch that is rewritten while a query runs cannot end the
@@ -32,8 +34,8 @@
  * held to what a sketch line is; a line that the load refuses ends the query with
  * its file and its number. SketchIndex::load says which lines those are, and which
  * are taken although no build writes them (blanks around the fields, fields after
- * those that are read, a k-mer on several lines, lower case, a level line of six
- * fields, CR LF line ends).
+ * those that are read, a k-mer on several lines of a leaf sketch or of a flat
+ * build's, lower case, a level line of six fields, CR LF line ends).
  *
  * The arrays follow the number of lines, where the maps followed the number of
  * distinct signatures: a sketch that repeats its lines, which no build writes,
@@ -141,15 +143,36 @@ struct SketchLevel {
     unsigned kmerLen = 0;                   // length of its first signature (0: the file has no byte)
     uint32_t numRef = 0;                    // the number of references its first line names (0: the file has no byte)
     std::vector<std::string> ref;           // refId -> name, that of the reference's last line (empty: no line)
-    // The signatures of each reference: the distinct k-mers on its lines, in the
-    // order of their first lines. A k-mer that two references list is a signature
-    // of both and counts for the reference of its first line in the file alone, so
-    // the other's counter stays at zero (the per-reference maps had it that way).
+    // The signatures of each reference, in the order of their first lines. A k-mer
+    // that two references list counts for the reference of its first line in the
+    // file alone. Above the last level it is a signature of that reference alone:
+    // the build writes such a k-mer where two nodes of a level are both filled
+    // from sequence they share (a carried signature of each, NodeCarrierUtil.hpp),
+    // and the second node's line can never be hit. Kept in that node's set, as the
+    // per-reference maps had it, it stayed in the sigs_total of the node's family
+    // row, which was judged on signatures no read could give it: the abundance low
+    // by their share, the breadth under the floor where they were the larger part.
+    // In the last level it is a signature of both and the other's counter stays at
+    // zero, as it did: no build writes a k-mer under two references into a leaf
+    // sketch or into the sketch of a flat build, and a level sketch that a flat
+    // query is given as its one sketch is read as one of those.
     std::vector<uint32_t> memberBegin;      // per reference: its signatures are [memberBegin[r], memberBegin[r + 1])
     std::vector<uint32_t> memberLine;       // per signature: its first line under the reference (a line of the index)
     std::vector<uint32_t> cnt;              // per signature: hits
     std::vector<uint8_t> dead;              // per signature: set aside for this sample (SketchLevel::erase)
     std::vector<uint32_t> live;             // per reference: signatures not set aside
+    // Above the last level, the lines that are no signature of their reference
+    // because an earlier line gives their k-mer to another: per reference, the
+    // leaves that hold the k-mer of such a line, and of how many of its lines each.
+    // Which leaves hold a k-mer the level says itself: its carriers are the genomes
+    // outside the first node that hold it, the members of the other nodes that list
+    // it among them. The build counts for a member every line of its node whose
+    // k-mer its genome holds (ancestor_signatures.tsv), these lines too, and the
+    // query takes them from that count (cededCarried). Empty where the level has
+    // no such line, or none whose k-mer names carriers.
+    std::vector<uint32_t> cededBegin;       // per reference: its leaves are [cededBegin[r], cededBegin[r + 1]) of
+    std::vector<uint32_t> cededLeaf;        //   cededLeaf, ascending, each with
+    std::vector<uint32_t> cededLines;       //   the number of such lines whose k-mer it holds
     size_t distinct = 0;                    // distinct k-mers of the sketch
     unsigned targetBase = 0;                // reference r is target targetBase + r of the query index
     unsigned slotBase = 0;                  // signature m is slot slotBase + m
@@ -165,6 +188,13 @@ struct SketchLevel {
     /** Signature m leaves the set of reference r for this sample. */
     void erase(unsigned r, uint32_t m) {
         if (!dead[m]) { dead[m] = 1; --live[r]; }
+    }
+    /** Of the lines of reference r that are no signature of it (cededBegin), those whose k-mer leaf `leaf` holds. */
+    size_t cededCarried(unsigned r, uint32_t leaf) const {
+        if (static_cast<size_t>(r) + 1 >= cededBegin.size()) return 0;
+        const auto begin = cededLeaf.begin() + cededBegin[r], end = cededLeaf.begin() + cededBegin[r + 1];
+        const auto at = std::lower_bound(begin, end, leaf);
+        return at != end && *at == leaf ? cededLines[static_cast<size_t>(at - cededLeaf.begin())] : 0;
     }
 };
 
@@ -249,7 +279,8 @@ struct SketchIndex {
     enum : uint8_t {
         LOWER_CASE = 1,     // the signature holds a lower-case letter: its text is in rawText
         HAS_LIST = 2,       // a level line that names carriers
-        MEMBER = 4,         // a level line: the first of its reference with its k-mer
+        MEMBER = 4,         // a level line whose k-mer is a signature of its reference: an OWNER, and in the
+                            //   last level the first line of any other reference with that k-mer
         OWNER = 8,          // a level line: the first of its level with its k-mer
         CARRIED = 16,       // an OWNER whose k-mer has carriers: a line of the level names some
         DROPPED = 32        // a within-group line whose k-mer is a leaf signature
@@ -402,7 +433,9 @@ struct SketchIndex {
      * longer than Limits::lineBytes; a last line without a line end, which is a
      * sketch cut inside a line. Taken, though no build writes them: blanks before,
      * between and after the fields, fields after those that are read, a k-mer on
-     * several lines, a signature in lower case, a level line of six fields.
+     * several lines of a leaf sketch or of a flat build's (above the last level a
+     * build writes one on a line of two nodes: SketchLevel), a signature in lower
+     * case, a level line of six fields.
      *
      * The map loader stopped on a line with fewer than six fields and on a
      * reference id, a number of references or a position that strtoul did not take
@@ -1114,8 +1147,10 @@ private:
         parallelSort(keyed);
         const size_t pieces = static_cast<size_t>(nt) * 16;
         std::vector<std::pair<uint32_t, uint32_t>> carriedOwner;       // (owner line, the line whose carriers it has)
-        classify(keyed, pieces, nt, carriedOwner);
+        std::vector<std::pair<uint32_t, uint32_t>> ceded;              // (a line whose k-mer is another reference's, the line with that k-mer's carriers)
+        classify(keyed, pieces, nt, carriedOwner, ceded);
         numberSignatures(nt, carriedOwner);
+        countCeded(ceded);
         fillIndex(keyed, pieces, nt);
 
         keyed_ = nullptr;
@@ -1212,22 +1247,33 @@ private:
      * What the maps decided line by line, decided per run of lines with one hash,
      * which holds every line of one k-mer in the order of the files. Of the lines of
      * a level with one k-mer the first is its OWNER (the reference the seq -> ref
-     * map kept) and the first of each reference a MEMBER (the per-reference maps);
-     * the k-mer is carried when a line of the level names carriers, and its
+     * map kept) and a MEMBER. In the last level the first line of each other
+     * reference is a MEMBER too (the per-reference maps); above it no other line
+     * is, where the maps made one of it (SketchLevel says why). The k-mer is
+     * carried when a line of the level names carriers, whichever reference's, and its
      * carriers are those of the first that does (the carriers map). A within-group
      * line whose k-mer is a leaf signature is DROPPED, and of the within-group lines
      * with one k-mer the first is the one the others answer to (groupFirst).
+     *
+     * @param ceded  the lines above the last level whose k-mer an earlier line gives
+     *               to another reference, each with the line whose carriers the
+     *               k-mer has (countCeded); none for a k-mer without carriers.
      */
     void classify(const RawVector<HashedLine>& keyed, size_t pieces, int nt,
-                  std::vector<std::pair<uint32_t, uint32_t>>& carriedOwner) {
+                  std::vector<std::pair<uint32_t, uint32_t>>& carriedOwner,
+                  std::vector<std::pair<uint32_t, uint32_t>>& ceded) {
         const size_t nLevels = levels.size();
-        std::vector<std::vector<std::pair<uint32_t, uint32_t>>> found(pieces);
+        std::vector<std::vector<std::pair<uint32_t, uint32_t>>> found(pieces), foundCeded(pieces);
         onTeam(nt, pieces, [&](size_t pc, size_t) {
             const std::pair<size_t, size_t> range = pieceRange(keyed, pieces, pc);
             // A k-mer of the run at a level: its first line, the first of its lines that
-            // names carriers, and the references that list it (the first line's, and
-            // the others if there are any).
-            struct Kmer { uint32_t line; size_t level; uint32_t listed; uint32_t ref; std::vector<uint32_t> others; };
+            // names carriers, the references that have it as a signature (the first
+            // line's, and in the last level the others that list it, if there are any),
+            // and above the last level the lines of other references that list it.
+            struct Kmer {
+                uint32_t line; size_t level; uint32_t listed; uint32_t ref;
+                std::vector<uint32_t> others, ceded;
+            };
             std::vector<Kmer> seen;                 // the k-mers of the run, per level
             std::vector<uint32_t> groupSeen;        // its within-group k-mers: the first line of each
             size_t ahead = range.first;             // the lines before this one have been asked for (askAhead)
@@ -1271,13 +1317,23 @@ private:
                         if (other.level == li && sameSignature(other.line, line)) { k = &other; break; }
                     const uint32_t listed = (lineFlag[line] & HAS_LIST) ? line : UINT32_MAX;
                     if (!k) {
-                        seen.push_back({line, li, listed, lineRef_[line], {}});
+                        seen.push_back({line, li, listed, lineRef_[line], {}, {}});
                         lineFlag[line] |= MEMBER | OWNER;
                     } else {
+                        // A k-mer the level has on an earlier line. In the last level it is a
+                        // signature of this line's reference as well, if that is another and
+                        // this is its first line with it. Above the last level it is not: the
+                        // hits are the owner's, and this line could only add to its node's
+                        // signatures one that is never hit. There the line of another
+                        // reference is kept for the count of what its members carry.
                         const uint32_t ref = lineRef_[line];
-                        if (ref != k->ref && std::find(k->others.begin(), k->others.end(), ref) == k->others.end()) {
-                            k->others.push_back(ref);
-                            lineFlag[line] |= MEMBER;
+                        if (li + 1 == nLevels) {
+                            if (ref != k->ref && std::find(k->others.begin(), k->others.end(), ref) == k->others.end()) {
+                                k->others.push_back(ref);
+                                lineFlag[line] |= MEMBER;
+                            }
+                        } else if (ref != k->ref) {
+                            k->ceded.push_back(line);
                         }
                         if (k->listed == UINT32_MAX) k->listed = listed;
                     }
@@ -1286,12 +1342,67 @@ private:
                     if (k.listed != UINT32_MAX) {
                         lineFlag[k.line] |= CARRIED;
                         found[pc].emplace_back(k.line, k.listed);
+                        for (uint32_t line : k.ceded) foundCeded[pc].emplace_back(line, k.listed);
                     }
                 i = j;
             }
         });
         for (auto& f : found) carriedOwner.insert(carriedOwner.end(), f.begin(), f.end());
         std::sort(carriedOwner.begin(), carriedOwner.end());
+        for (auto& f : foundCeded) ceded.insert(ceded.end(), f.begin(), f.end());
+        std::sort(ceded.begin(), ceded.end());
+    }
+
+    /**
+     * Per reference above the last level, the leaves that hold the k-mer of a line of
+     * it that is ceded to another reference, and of how many such lines each
+     * (SketchLevel::cededBegin): the leaves are the carriers the k-mer names, each
+     * once a line however often the list names it. An id that is no leaf of the last
+     * level is left out; nothing asks for it.
+     *
+     * @param ceded  classify's: (line, the line whose carriers its k-mer has), by line.
+     */
+    void countCeded(const std::vector<std::pair<uint32_t, uint32_t>>& ceded) {
+        const size_t nLeaves = levels.back().ref.size();
+        std::vector<uint32_t> lines(nLeaves, 0), touched;
+        std::vector<size_t> lastOf(nLeaves, 0);                     // per leaf: the number, from 1, of the last such line counted for it
+        std::vector<std::pair<uint32_t, uint32_t>> ofLevel;         // (reference, the line with the carriers)
+        size_t at = 0, counted = 0;
+        for (size_t li = 0; li + 1 < levels.size(); li++) {
+            SketchLevel& L = levels[li];
+            L.cededBegin.clear();
+            L.cededLeaf.clear();
+            L.cededLines.clear();
+            ofLevel.clear();
+            for (; at < ceded.size() && ceded[at].first < L.lineBase + L.lines; at++)
+                ofLevel.emplace_back(lineRef_[ceded[at].first], ceded[at].second);
+            if (ofLevel.empty()) continue;
+            std::sort(ofLevel.begin(), ofLevel.end());
+            L.cededBegin.assign(L.ref.size() + 1, 0);
+            for (size_t i = 0; i < ofLevel.size();) {
+                const uint32_t ref = ofLevel[i].first;
+                for (; i < ofLevel.size() && ofLevel[i].first == ref; i++) {
+                    const size_t list = static_cast<size_t>(std::lower_bound(listLine_.begin(), listLine_.end(), ofLevel[i].second) -
+                                                            listLine_.begin());
+                    ++counted;
+                    forEachCarrier(levelLists.data() + listBegin_[list], levelLists.data() + listBegin_[list + 1], [&](uint32_t leaf) {
+                        if (leaf >= nLeaves || lastOf[leaf] == counted) return true;
+                        lastOf[leaf] = counted;
+                        if (lines[leaf]++ == 0) touched.push_back(leaf);
+                        return true;
+                    });
+                }
+                std::sort(touched.begin(), touched.end());
+                for (uint32_t leaf : touched) {
+                    L.cededLeaf.push_back(leaf);
+                    L.cededLines.push_back(lines[leaf]);
+                    lines[leaf] = 0;
+                }
+                touched.clear();
+                L.cededBegin[ref + 1] = static_cast<uint32_t>(L.cededLeaf.size());
+            }
+            for (size_t r = 0; r < L.ref.size(); r++) L.cededBegin[r + 1] = std::max(L.cededBegin[r + 1], L.cededBegin[r]);
+        }
     }
 
     /**

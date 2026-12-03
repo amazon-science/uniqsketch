@@ -1853,10 +1853,13 @@ void testSketchIndex(QuerySketchConfig cfg) {
     loadSketch and the structs of loadGroupSketch. Everything the query reads of the
     index is held to those loaders here, on an index of two coarse levels, a leaf
     sketch and a within-group sketch that holds each case the maps resolve by "the
-    first line wins", and the lines a build does not write and the loaders take:
+    first line wins", and the lines a build does not write and the loaders take.
+    In one thing the index is not held to the maps: above the last level a k-mer
+    that two nodes list is a signature of the first alone, where the second's map
+    kept it as one that no read could hit (SketchLevel).
       level 0: a k-mer listed by two nodes, the carriers on the second line only (the
-               first node owns it, both have it as a signature, it is carried), and
-               listed again by the second node (which has it once); the same k-mer
+               first node owns it and has it as a signature, the second has not, it
+               is carried), and listed again by the second node; the same k-mer
                with the carriers on the first line only, and with another list on
                each line (the first list is the one); a k-mer one node lists twice;
                carriers on every third line, in any order, with repeats and the
@@ -1889,8 +1892,10 @@ void testSketchIndex(QuerySketchConfig cfg) {
     the second of two ranges of the map loader then begins with a line, and with it
     read in two halves or four quarters a range of the map loader begins where a
     range of this loader does. It must give: the names; each reference's signatures
-    and their number; the owner of every k-mer; the carried signatures with their
-    carriers; the within-group signatures with theirs, which are dropped and which
+    and their number (those the seq -> ref map gives it above the last level, those
+    of its own map in the last); the owner of every k-mer; the carried signatures with their
+    carriers; above the last level the leaves that hold the k-mer of a line that is no
+    signature of its node; the within-group signatures with theirs, which are dropped and which
     is the first of its k-mer; the targets; what a k-mer finds in the query index;
     the signature loci; the order of a leaf's signatures in the log_ file, and that
     file. Then the leaf sketch and a level sketch as the one sketch of a flat query.
@@ -2032,7 +2037,8 @@ void testSketchIndex(QuerySketchConfig cfg) {
             same = x.level == y.level && x.kmerLen == y.kmerLen && x.numRef == y.numRef && x.ref == y.ref &&
                    x.memberBegin == y.memberBegin && x.memberLine == y.memberLine && x.cnt == y.cnt && x.dead == y.dead &&
                    x.live == y.live && x.distinct == y.distinct && x.targetBase == y.targetBase && x.slotBase == y.slotBase &&
-                   x.lineBase == y.lineBase && x.lines == y.lines;
+                   x.lineBase == y.lineBase && x.lines == y.lines && x.cededBegin == y.cededBegin && x.cededLeaf == y.cededLeaf &&
+                   x.cededLines == y.cededLines;
         }
         same = same && a.kmers == b.kmers && a.lineFlag == b.lineFlag && a.rawLine == b.rawLine && a.rawText == b.rawText &&
                a.refLineBegin == b.refLineBegin && a.refLine == b.refLine && a.leafContig == b.leafContig && a.leafPos == b.leafPos;
@@ -2113,13 +2119,28 @@ void testSketchIndex(QuerySketchConfig cfg) {
                 assert(listed);
             }
             assert(owners == M.hash.size() && L.distinct == M.hash.size());
+            // A reference's signatures. In the last level: the k-mers on its lines, which are its map. Above it:
+            // those of them that the seq -> ref map gives to the reference. One that an earlier line gives to
+            // another node counts for that node and can never be hit for this one: it is not in this one's set.
+            const bool last = li + 1 == nLevels;
+            size_t anothers = 0;                            // k-mers on a node's lines that are another node's
             for (unsigned r = 0; r < L.ref.size(); r++) {
-                std::set<std::string> members;
+                std::set<std::string> members, want;
                 for (uint32_t m = L.memberBegin[r]; m < L.memberBegin[r + 1]; m++) members.insert(ix.signature(L.memberLine[m]));
                 assert(members.size() == L.memberBegin[r + 1] - L.memberBegin[r]);      // each once
-                assert(members.size() == M.sig[r].size() && L.live[r] == M.sig[r].size() && L.sigsHit(r) == 0);
-                for (const auto& kv : M.sig[r]) assert(members.count(kv.first) == 1);
+                for (const auto& kv : M.sig[r]) {
+                    if (last || M.hash.at(kv.first) == r) want.insert(kv.first);
+                    else ++anothers;
+                }
+                assert(members == want && L.live[r] == want.size() && L.sigsHit(r) == 0);
             }
+            // Level 0: the three k-mers of node 0 that node 4 lists as well. Level 1: the one of clade 0 that
+            // clade 5 lists. The leaves: none is left out, and the k-mer of leaf 1 that leaf 0 lists after it is
+            // one of the signatures of both.
+            assert(anothers == (li == 0 ? 3u : li == 1 ? 1u : 0u));
+            if (li == 0) assert(L.live[0] == 299 && L.live[4] == 296 && M.sig[4].size() == 299 && M.hash.at(s[12]) == 0);
+            if (li == 1) assert(L.live[0] == 250 && L.live[5] == 249 && M.sig[5].count(s[1510]) == 1 && M.hash.at(s[1510]) == 0);
+            if (last) assert(M.hash.at(s[3260]) == 1 && M.sig[0].count(s[3260]) == 1 && M.sig[1].count(s[3260]) == 1);
         }
         assert(ix.groupBase == targets && ix.carriedBase == ix.groupBase + groups.size());
         assert(qi.numTargets == ix.carriedBase + ix.carried.size() && qi.numSlots == slots);
@@ -2160,6 +2181,45 @@ void testSketchIndex(QuerySketchConfig cfg) {
         }
         assert(carriedAt.count({0, s[10]}) == 1 && carriedAt.count({0, s[9]}) == 1 && carriedAt.count({0, lowerCase(s[702])}) == 1);
         assert(carriedAt.count({0, lowerCase(s[30])}) == 0 && carriedAt.count({0, mixedCase(s[30])}) == 0 && carriedAt.count({0, s[30]}) == 1);
+
+        // The lines above the last level that are no signature of their node, by the leaves that hold their k-mer:
+        // every line of the sketch whose k-mer the seq -> ref map gives to another node, under each carrier the
+        // carriers map names for the k-mer (the first list in the file) that is a leaf. Level 0, node 4: the two
+        // lines with the k-mer whose list is on the first of them (leaves 1 and 3, two lines each), the line whose
+        // list is on node 0's (2 and 4) and the line with a list of its own, 4 and 6, that is not the first (5 and
+        // 7). Level 1, clade 5: one line, leaves 1 and 7. None in the last level.
+        for (size_t li = 0; li < nLevels; li++) {
+            const SketchLevel& L = ix.levels[li];
+            std::map<std::pair<unsigned, uint32_t>, uint32_t> want, got;        // (reference, leaf) -> lines
+            if (li + 1 < nLevels) {
+                std::ifstream in(paths[li].second);
+                for (std::string line; std::getline(in, line);) {
+                    const size_t tab = line.find('\t');
+                    const std::string seq = line.substr(0, tab);
+                    const unsigned ref = static_cast<unsigned>(std::strtoul(line.c_str() + tab + 1, nullptr, 10));
+                    const auto listed = maps[li].carriers.find(seq);
+                    if (maps[li].hash.at(seq) == ref || listed == maps[li].carriers.end()) continue;
+                    for (unsigned leaf : std::set<unsigned>(listed->second.begin(), listed->second.end()))
+                        if (leaf < nLeaves) ++want[{ref, leaf}];
+                }
+            }
+            assert(want.empty() ? L.cededBegin.empty() : L.cededBegin.size() == L.ref.size() + 1);
+            assert(L.cededLeaf.size() == L.cededLines.size() && (L.cededBegin.empty() || L.cededBegin.back() == L.cededLeaf.size()));
+            for (unsigned r = 0; r + 1 < L.cededBegin.size(); r++)
+                for (uint32_t x = L.cededBegin[r]; x < L.cededBegin[r + 1]; x++) {
+                    assert(x == L.cededBegin[r] || L.cededLeaf[x - 1] < L.cededLeaf[x]);        // ascending, each leaf once
+                    got[{r, L.cededLeaf[x]}] = L.cededLines[x];
+                }
+            assert(got == want);
+            for (unsigned r = 0; r < L.ref.size() + 2; r++)
+                for (uint32_t leaf = 0; leaf < nLeaves + 2; leaf++) {
+                    const auto at = want.find({r, leaf});
+                    assert(L.cededCarried(r, leaf) == (at == want.end() ? 0u : at->second));
+                }
+            typedef std::map<std::pair<unsigned, uint32_t>, uint32_t> Ceded;
+            if (li == 0) assert(want == Ceded({{{4, 1}, 2}, {{4, 2}, 1}, {{4, 3}, 2}, {{4, 4}, 1}, {{4, 5}, 1}, {{4, 7}, 1}}));
+            if (li == 1) assert(want == Ceded({{{5, 1}, 1}, {{5, 7}, 1}}));
+        }
 
         // The query index: what each k-mer finds (its level signatures without carriers, coarsest first; its
         // within-group signatures; its carried ones). The entries of one hash that are other signatures, the
@@ -2279,7 +2339,9 @@ void testSketchIndex(QuerySketchConfig cfg) {
         }
 
         // A flat query's index: one sketch, every k-mer a signature of its first line's reference with a counter,
-        // a seventh column or not; the map loader read it on all of the query's threads.
+        // a seventh column or not; the map loader read it on all of the query's threads. The one sketch is a last
+        // level, a level sketch in its place too: a k-mer that two references list is a signature of both there
+        // (node 4 of the level-0 sketch has its 299).
         for (size_t li : {nLevels - 1, size_t(0)}) {
             SketchIndex one;
             limited(one);
@@ -2290,6 +2352,7 @@ void testSketchIndex(QuerySketchConfig cfg) {
             assert(L.ref == M.ref && L.distinct == M.hash.size() && one.carried.empty() && one.groups == 0);
             assert(one.index.numTargets == M.ref.size() && one.index.entries.size() == M.hash.size());
             for (unsigned r = 0; r < L.ref.size(); r++) assert(L.live[r] == M.sig[r].size());
+            assert(L.cededBegin.empty() && L.cededLeaf.empty() && L.cededLines.empty() && L.cededCarried(4, 1) == 0);
             for (const auto& [seq, ref] : M.hash) {
                 uint32_t n = 0;
                 const QueryEntry* e = one.index.find(NTC64(seq.c_str(), k), n);
@@ -2331,6 +2394,99 @@ void testSketchIndex(QuerySketchConfig cfg) {
     assert(mapLoaderRanges(8, 1, 64 * mb - 1) == 2 && mapLoaderRanges(8, 1, 64 * mb) == 3 && mapLoaderRanges(2, 4, 77 * mb) == 1);
 
     std::cerr << "PASSED: Test the index as arrays against the map loaders\n";
+}
+
+void testCededLines() {
+    std::cerr << "START: Test the lines of a node that are another node's signature, by the leaves that hold them... \t";
+
+    /*
+    Above the last level a k-mer that two nodes list is a signature of the first alone, and the build's count of
+    what a member carries of its node (ancestor_signatures.tsv) is of the node's lines, the other node's k-mers
+    among them. The index says which lines those are and which leaves hold their k-mer (SketchLevel::cededBegin,
+    cededCarried), and the query takes them from the member's count. Held here on a level sketch of six nodes
+    (and a seventh that has no line) over six leaves, written line by line (numbered as below), with a second
+    level that has no such line and a leaf sketch that has a k-mer under two leaves. A node's lines stand
+    together and the nodes in no order of their numbers, as a build writes them: node 5's come before node 3's.
+       1  K1 node0  2,3     the first line and the first list: K1 is node 0's, leaves 2 and 3 hold it
+       2  K2 node0  2       node 0 lists K2 again (line 7): a line of the same node is not ceded to another
+       3  K3 node0  -       node 1 lists K3 too and no line names carriers: nothing says who holds it
+       4  K4 node0  -       node 1's line names the carriers: that list is the k-mer's
+       5  K5 node0  5,4,4,9,4294967295   nodes 1 and 2 both list K5; leaf 4 is named twice and holds one k-mer;
+                            9 and 4294967295 are no leaves
+       6  K6 node0  3       node 1 lists K6 on two lines
+       7  K2 node0  1
+       8  K1 node1  0,1     ceded: leaves 2 and 3, by the first list, not by this one
+       9  K3 node1  -       ceded, and counted for no leaf
+      10  K4 node1  0       ceded: leaf 0
+      11  K5 node1  -       ceded: leaves 4 and 5
+      12  K6 node1  -       ceded: leaf 3
+      13  K6 node1  2       ceded: leaf 3 again
+      14  K7 node1  -       node 1's own
+      15  K5 node2  0       ceded: leaves 4 and 5
+      16  K8 node2  1       node 2's own
+      17  K16 node5 1       node 5's own: the first line of K16, under the larger number of the two nodes that list it
+      18  K8 node5  -       ceded: leaf 1, by the list of line 16
+      19  K16 node3 4       ceded to node 5, which is numbered after node 3: leaf 1, by the list of line 17
+      20  K17 node4 -       node 4's own: a node without such a line between two that have one
+    Node 6 has no line, so the level ends on a node without such a line as well. Loaded on one thread with one
+    range a file, and on four with ranges of a line or two.
+    */
+    const unsigned k = 21;
+    std::vector<std::string> K;
+    for (unsigned i = 0; i < 20; i++) K.push_back(randDNA(k, 91000 + i));
+    {
+        std::ofstream out("ceded_level_0.tsv");
+        const std::vector<std::tuple<unsigned, unsigned, std::string>> lines = {
+            {1, 0, "2,3"}, {2, 0, "2"}, {3, 0, "-"}, {4, 0, "-"}, {5, 0, "5,4,4,9,4294967295"}, {6, 0, "3"}, {2, 0, "1"},
+            {1, 1, "0,1"}, {3, 1, "-"}, {4, 1, "0"}, {5, 1, "-"}, {6, 1, "-"}, {6, 1, "2"}, {7, 1, "-"},
+            {5, 2, "0"}, {8, 2, "1"},
+            {16, 5, "1"}, {8, 5, "-"}, {16, 3, "4"}, {17, 4, "-"}};
+        unsigned pos = 0;
+        for (const auto& [kmer, node, carriers] : lines)
+            out << K[kmer] << "\t" << node << "\tnode" << node << "\t7\tcontig\t" << 100 * pos++ << "\t" << carriers << "\n";
+    }
+    {
+        // The second level: K1 again, which is another level's business, and no k-mer under two nodes.
+        std::ofstream out("ceded_level_1.tsv");
+        out << K[9] << "\t0\tclade0\t2\tcontig\t5\t-\n" << K[1] << "\t1\tclade1\t2\tcontig\t7\t0\n";
+    }
+    {
+        // The leaves: K12 under leaves 1 and 2, a signature of both, as the last level has it.
+        std::ofstream out("ceded_leaf.tsv");
+        const std::vector<std::pair<unsigned, unsigned>> lines = {{11, 0}, {12, 1}, {12, 2}, {13, 3}, {14, 4}, {15, 5}};
+        for (const auto& [kmer, leaf] : lines) out << K[kmer] << "\t" << leaf << "\tleaf" << leaf << "\t6\tcontig\t" << 10 * leaf << "\n";
+    }
+    for (const auto& [threads, rangeBytes] : std::vector<std::pair<unsigned, uint64_t>>{{1, uint64_t(8) << 20}, {4, 64}, {3, 150}}) {
+        SketchIndex ix;
+        ix.limits.rangeBytes = rangeBytes;
+        ix.open({{0u, "ceded_level_0.tsv"}, {1u, "ceded_level_1.tsv"}, {2u, "ceded_leaf.tsv"}}, "");
+        ix.load(k, threads, true);
+        const SketchLevel& L = ix.levels[0];
+        // The signatures: K1 to K6 are node 0's alone, node 1 has K7, node 2 K8, node 4 K17 and node 5 K16, node 3 none;
+        // seven of them are carried, and K1 once more below.
+        assert(L.live == std::vector<uint32_t>({6, 1, 1, 0, 1, 1, 0}) && L.distinct == 10 && ix.carried.size() == 8);
+        // Node 4, which has no such line, begins and ends where node 3 ends, and so does node 6 after node 5.
+        assert(L.cededBegin == std::vector<uint32_t>({0, 0, 5, 7, 8, 8, 9, 9}));
+        assert(L.cededLeaf == std::vector<uint32_t>({0, 2, 3, 4, 5, 4, 5, 1, 1}));
+        assert(L.cededLines == std::vector<uint32_t>({1, 1, 3, 1, 1, 1, 1, 1, 1}));
+        assert(L.cededCarried(1, 0) == 1 && L.cededCarried(1, 1) == 0 && L.cededCarried(1, 2) == 1 && L.cededCarried(1, 3) == 3);
+        assert(L.cededCarried(1, 4) == 1 && L.cededCarried(1, 5) == 1 && L.cededCarried(1, 6) == 0 && L.cededCarried(1, 9) == 0);
+        assert(L.cededCarried(2, 4) == 1 && L.cededCarried(2, 5) == 1 && L.cededCarried(2, 0) == 0 && L.cededCarried(2, 3) == 0);
+        // Node 3's line of K16 is ceded to a node with a larger number, node 5's line of K8 to one with a smaller; the
+        // leaf is the one the k-mer's first list names (leaf 1 both times), not the one node 3's own line names (4).
+        assert(L.cededCarried(3, 1) == 1 && L.cededCarried(3, 4) == 0 && L.cededCarried(3, 0) == 0);
+        assert(L.cededCarried(5, 1) == 1 && L.cededCarried(5, 0) == 0 && L.cededCarried(5, 4) == 0);
+        for (uint32_t leaf = 0; leaf < 8; leaf++)
+            assert(L.cededCarried(0, leaf) == 0 && L.cededCarried(4, leaf) == 0 && L.cededCarried(6, leaf) == 0 && L.cededCarried(7, leaf) == 0);
+        // No such line in the second level, and none is looked for in the last.
+        assert(ix.levels[1].live == std::vector<uint32_t>({1, 1}) && ix.levels[1].cededBegin.empty() && ix.levels[1].cededCarried(1, 0) == 0);
+        const SketchLevel& leaves = ix.levels[2];
+        assert(leaves.live == std::vector<uint32_t>({1, 1, 1, 1, 1, 1}) && leaves.cededBegin.empty() && leaves.cededLeaf.empty());
+        assert(leaves.cededCarried(2, 1) == 0);
+    }
+    for (const char* f : {"ceded_level_0.tsv", "ceded_level_1.tsv", "ceded_leaf.tsv"}) std::remove(f);
+
+    std::cerr << "PASSED: Test the lines of a node that are another node's signature, by the leaves that hold them\n";
 }
 
 // Is the suite built with AddressSanitizer? Its allocator ends the process on a request it
@@ -3150,6 +3306,7 @@ int main() {
     testSketchLineNumbers();
     testPackedKmers();
     testSketchIndex(cfg);
+    testCededLines();
 
     std::cerr << "QuerySketch: All tests PASSED!\n\n";
     return 0;

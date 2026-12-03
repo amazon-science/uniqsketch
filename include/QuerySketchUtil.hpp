@@ -786,11 +786,16 @@ struct FamilyCall {
     unsigned count;                                     // signature hits at that level
     size_t reads;                                       // distinct reads carrying those hits
     size_t sigsHit;                                     // distinct signatures observed at least once
-    size_t sigsTotal;                                   // signatures the representative carries at that level
+    size_t sigsTotal;                                   // the node's signatures in use for the sample at that level
     std::unordered_set<std::string> coveredLeaves;      // leaves descended from this node
     // Per member, how many of this node's signatures at this level its genome
-    // carries (ancestor_signatures.tsv, written by the build since 3a5b600).
-    // Empty for an index without the table.
+    // carries: the count of ancestor_signatures.tsv (written by the build since
+    // 3a5b600), which is of the node's lines in the level sketch, without the
+    // lines that are no signature of the node because an earlier node of the
+    // level lists their k-mer and that the member holds (SketchLevel::
+    // cededCarried). Empty for an index without the table. The number can still
+    // hold what is not among sigsTotal: signatures set aside for the sample, and
+    // a line that repeats the k-mer of an earlier line of the node itself.
     std::unordered_map<std::string, size_t> memberCarried;
 };
 
@@ -903,15 +908,17 @@ inline CarrierStatus carrierStatus(bool nodeHit, bool hasSignatures, bool exclud
  * The breadth of a family call, judged against the signatures a member carries.
  *
  * A present member can hit only the node signatures its genome contains, which the
- * build counts per (member, node, level) in ancestor_signatures.tsv (FamilyCall::
- * memberCarried). The signature set the call was scored on is the one in use for
- * this sample (carried signatures set aside for a possible carrier have left it), and
- * which of them a member carries is not known, so the member's count is capped at
- * the set's size. The call's ratio is breadthRatio against that cap, for the member
- * it fits best, which is the member carrying the fewest signatures: the expectation
- * grows with the signatures the reads could have hit, so fewer signatures make the
- * same hits look broader. A node none of whose members carries any of its signatures
- * (or whose members are missing from the table) is judged against its own total.
+ * build counts per (member, node, level) in ancestor_signatures.tsv; the lines of
+ * the node whose k-mer an earlier node of the level lists were never among its
+ * signatures and have left the count (FamilyCall::memberCarried). The signature set
+ * the call was scored on is the one in use for this sample: carried signatures set
+ * aside for a possible carrier have left it, and which of those a member carries is
+ * not known, so the member's count is capped at the set's size. The call's ratio is
+ * breadthRatio against that cap, for the member it fits best, which is the member
+ * carrying the fewest signatures: the expectation grows with the signatures the
+ * reads could have hit, so fewer signatures make the same hits look broader. A node
+ * none of whose members carries any of its signatures (or whose members are missing
+ * from the table) is judged against its own total.
  *
  * @return the ratio and the signature count it was computed against.
  */
@@ -1031,18 +1038,36 @@ void generateTreeQueryResult(const QuerySketchConfig& cfg, std::vector<unsigned>
     // chromosome reads of ten genomes outside the species make, 148 rows over
     // three indexes, is at 0.264 or below: shared mobile or conserved sequence
     // hitting 2 to 40 of a node's 2 000 to 4 000 signatures, 11 to 2 625 reads,
-    // the pattern the floor withholds for strain rows. An index built with the
-    // largest member as representative keeps its family rows unjudged
-    // (familyBreadth is false), since there the floor would cut true rows. The
-    // repeat exclusion in the group scan guards against mobile sequence inside
+    // the pattern the floor withholds for strain rows. (Since a k-mer that two
+    // nodes of a level list is a signature of the first alone, SketchLevel, the
+    // second node's set in use and what its members carry of it are smaller by
+    // such lines, which can only raise a ratio. The reads of those ten genomes
+    // have 216 family calls withheld on the three stored indexes, counted as the
+    // query lists them on stderr (they make 95 family rows with the floor off),
+    // and the largest is at 0.277. That control is of indexes of one species. On
+    // an index of 670 references of several species, queried in review with 565
+    // samples that hold organisms which are no references, alone and beside
+    // references, five family calls that the floor withheld at 0.303 to 0.499
+    // are at 0.500 to 0.614 and are reported, among 528 family rows that name no
+    // reference of their sample where there were 523: reads of Chlamydia suis hit
+    // 1543 signatures of a 2-member node of C. trachomatis, which had 3857 in use,
+    // 629 of them such lines, and has 3228: at 0.444 before, at 0.510 now.) An
+    // index built with the largest member as representative keeps its family rows
+    // unjudged (familyBreadth is false), since there the floor would cut true rows.
+    // The repeat exclusion in the group scan guards against mobile sequence inside
     // the species either way.
     //
     // One exception to "a resolved member suppresses the family". A member can
     // hit only the node signatures its genome carries, and the build records
-    // that number per (member, node, level) in ancestor_signatures.tsv. When the
+    // that number per (member, node, level) in ancestor_signatures.tsv, as a
+    // count of the node's lines. The lines that are another node's signatures
+    // are taken from it (FamilyCall::memberCarried): with them a resolved member
+    // that holds the sequence two nodes are filled from carried more than its
+    // node has signatures in use, no number of hits exceeded that, and a member
+    // without signatures beside it was reported nowhere. When the
     // node's distinct signatures hit exceed what its resolved members carry, put
-    // together, by more than familyExcess of the node's signatures (and by at
-    // least familyExcessMin), something in the sample beyond the resolved members
+    // together, by more than familyExcess of the node's signatures in use (and by
+    // at least familyExcessMin), something in the sample beyond the resolved members
     // hit the node, and the family row says so. The case: a 928-genome E. coli
     // mock community with 7A (a K-12 derivative with no signatures of its own at
     // margin 2) at 10x beside MC4100, resolved as a strain on 69 signatures of
