@@ -120,8 +120,8 @@ cmake --build build --target test
 make test
 ```
 Both run the seven unit suites and the tree query's rule-stack test (`test/tree_rules/`), which builds a
-small synthetic tree index with the freshly built binaries and checks 153 queries against
-`test/tree_rules/expected.tsv`; that test needs `python3` and takes about 15 s on the validation
+small synthetic tree index with the freshly built binaries and checks 173 queries against
+`test/tree_rules/expected.tsv`; that test needs `python3` and takes about 16 s on the validation
 machine (g++ 7.3.1, four OpenMP threads, idle).
 
 ## Quick Start
@@ -161,7 +161,7 @@ querysketch --r1 r1.fq.gz --r2 r2.fq.gz --ref sketch_index.tsv --out out_sample.
 * `outdir_uniqsketch/`: folder containing a file per reference (`<name>.cand`) with all signature candidates: the positions of the reference's unique k-mers, per contig, in a compact binary form (`UQSKCAND` header, then per contig its name, length and a `uint32` position list). Scratch for the build, about 4 bytes per candidate; a 120-genome tree index writes under 1 GB of it, a 5 493-genome one 6.4 GB in 24 119 files (45 % of the `-f` directory, 41 % of the index with its leaf sketch), the nodes' `.carried` pools among them. Nothing reads them after selection and no query opens them: `--discard-candidates` removes each one once its signatures are selected, and deleting `*.cand` and `*.carried` from an existing index directory is equally safe.
 * `db_uniq_count.tsv`: tab-separated summary of all references and total number of candidate signatures.
 * `clusters.tsv` (when `--cluster` is used): tab-separated file mapping each reference to its cluster representative, with columns: `cluster_id`, `representative`, `member`, `num_kmers`.
-* With `--tree`, inside the `-f` output directory: `tree_index.tsv` (the hierarchy), `sketch_level_<L>.tsv` (one coarse sketch per level: the six signature columns, then `carriers`, the leaf ids of the genomes outside the node that contain the k-mer or `-`; the column is absent when the index was built with `--node-carriers=0`), `build_params.tsv` (how signatures were selected, `node_carriers` and `node_representative` included; read by `querysketch --tree`), `node_representatives.tsv` (per node: level, name, leaves, the genome the tree named, the member its signatures come from, whether it moved, the rule that chose it, `reached`, `fill`, and the pool estimates), `sketch_group.tsv` (within-group leaf signatures: `seq`, `refId`, `refName`, `numRef`, `contig`, `pos`, `carriers` as comma-separated refIds or `-`, `node`; absent with `--no-group-signatures`), `groups/g<i>/` with each group's candidate files, and two tables on what each reference can be reported through: `reachability.tsv` (per reference: leaf and within-group signature counts, its ancestor node at every level with how many of that node's signatures its genome carries, and a status `own`, `group`, `family` or `none`) and `ancestor_signatures.tsv` (the same per (reference, ancestor node) pair). A reference with status `none` carries no signature at any level and cannot be reported by any query; the build names them on stderr.
+* With `--tree`, inside the `-f` output directory: `tree_index.tsv` (the hierarchy), `sketch_level_<L>.tsv` (one coarse sketch per level: the six signature columns, then `carriers`, the leaf ids of the genomes outside the node that contain the k-mer or `-`; the column is absent when the index was built with `--node-carriers=0`), `build_params.tsv` (how signatures were selected, `node_carriers` and `node_representative` included; read by `querysketch --tree`), `node_representatives.tsv` (per node: level, name, leaves, the genome the tree named, the member its signatures come from, whether it moved, the rule that chose it, `reached`, `fill`, and the pool estimates), `sketch_group.tsv` (within-group leaf signatures: `seq`, `refId`, `refName`, `numRef`, `contig`, `pos`, `carriers` as comma-separated refIds or `-`, `node`; absent with `--no-group-signatures`), `groups/g<i>/` with each group's candidate files, and two tables on what each reference can be reported through: `reachability.tsv` (per reference: leaf and within-group signature counts, its ancestor node at every level with how many of that node's signatures its genome carries, and a status `own`, `group`, `family` or `none`) and `ancestor_signatures.tsv` (the same per (reference, ancestor node) pair). Both count the lines of the node in the level sketch whose k-mer the genome holds; a line whose k-mer an earlier node of the level lists is among them and is no signature of the node to `querysketch`, which takes such lines from a member's count (see "Node signatures with carriers" under [querysketch](#querysketch-1)). A reference with status `none` carries no signature at any level and cannot be reported by any query; the build names them on stderr.
 
 ### querysketch
 * `out_sample.tsv`: primary output reporting references and their abundance within the sample:
@@ -754,7 +754,16 @@ the 4 335 the node was short; on 5 493 genomes none of the K-12 node's 914 is
 selected), while a node already at quota from its own k-mers gains nothing from
 signatures that stop counting whenever one of a few outside genomes is present.
 `querysketch --tree` counts a carried signature for its node only when every one of
-its carriers is absent, see [querysketch](#querysketch-1). The counting pass over the
+its carriers is absent, see [querysketch](#querysketch-1). Two nodes of one level can
+both be filled from sequence they share: where the thresholds split a lineage, what
+one node shares with a few genomes outside it the other shares with a few outside
+itself, and each of the two selects from it. The level sketch then holds such a k-mer
+on a line of each node, the other node's members among that line's carriers: 1718
+second lines on the 120-genome index, 75418 on the 1000-genome one and 370550 on the
+5493-genome one (1.7 % of its level lines, up to 62 % of one node's), none on the 8
+phages, which are built without carriers. The query counts such a k-mer for the node
+of its first line alone, and does not count the other node's line among that node's
+signatures or among those its members carry. The counting pass over the
 genomes costs 32 to 64 bytes of memory per distinct k-mer of the index (2 GB on 120
 genomes, 16 GB on 5 493) and, with the member scans and the second selection, took
 about 40 % more build time when it was added (83 → 110 s on 120 genomes, 7.8 → 10.7
@@ -968,11 +977,13 @@ or more of these is here, at about this level". On the 8-genome test set a close
 member at 0.01% that could not be resolved was reported as its family at
 0.009–0.012%; on 120 *E. coli* genomes, a member of a 4-strain family at 0.01% was
 reported as that family in 11 of the 17 mixtures where it could not be resolved,
-at 0.003–0.012%. A family row is not emitted when a member reported as a strain can
+at 0.003–0.013%. A family row is not emitted when a member reported as a strain can
 account for the group's evidence: the build records how many of a node's signatures
-each member's genome carries (`<outdir>/ancestor_signatures.tsv`), and the row is
+each member's genome carries (`<outdir>/ancestor_signatures.tsv`, a count of the
+node's lines in the level sketch, from which the query takes the lines that are
+another node's signatures, see "Node signatures with carriers" below), and the row is
 dropped unless the node's distinct signatures hit exceed what its resolved members
-carry by more than 10% of the node's signatures (and at least 50). A member hidden
+carry by more than 10% of the node's signatures in use (and at least 50). A member hidden
 behind a resolved sibling therefore still surfaces as a family row when its reads hit
 signatures the sibling does not have; a sibling at the detection floor does not
 (at 0.1x it hits about 7% of what it carries). Indexes built before the table keep
@@ -1014,7 +1025,30 @@ aside, hits and all,
 and leaves the node's signature set for this sample, so the node is judged on the
 signatures that can speak for it; the ambiguous evidence is not lost, because the
 parent node, which contains the node and its sibling carriers alike, sees the
-same reads on its own signatures, and that is the row reported. On 5 493 *E. coli*
+same reads on its own signatures, and that is the row reported. A carried k-mer
+that the level sketch holds on a line of two nodes (see
+[uniqsketch](#uniqsketch-1)) is settled once, under the carriers of its first line,
+and counts for the node of that line when they are absent. It is no signature of
+the other node, on whose line no hit can be counted: left among that node's
+signatures it would stand in the `sigs_total` of its family row, which the row's
+abundance is divided by and its breadth is judged against, and lower both by the
+share of such lines. Nor is it among the signatures a member of that node carries:
+the build's table counts the node's lines (`ancestor_signatures.tsv`), and the query
+takes from a member's count the lines of this kind whose k-mer the member holds,
+which the carriers of the first line say. Left in the count, a member that is
+resolved as a strain and holds the shared sequence carried more than its node has
+signatures in use, and a second member beside it that has no signature of its own was
+reported nowhere. The carriers name a member by its number, which `leaves.tsv` holds.
+In an index that has lost that file a member without a line in the leaf sketch has no
+number and its count keeps such lines; a family call of its node can then be withheld
+where the complete index reports it, and the query says on stderr how many leaves
+have no number. That share is 3 % of the signatures in use for the one family
+of the 120-genome sweep, 6 % on 1000 genomes and 6 to 18 % for 105 of the 115
+family rows on 5493; it is 62 to 70 % for three families of a 720-genome index of
+several species (measured in review), whose rows stood at 0.12 to 0.51 of their
+true abundance with the lines counted and stand at 0.39 to 1.22 without them; for
+a strain at 24x the call of one of them fell under the breadth floor, and the
+30-member row of its species was reported in its place. On 5493 *E. coli*
 genomes this brings the K-12 core (MG1655, BW25113 and their derivatives, 42
 references whose every k-mer is shared with another K-12 genome) within reach of a
 family row: 10x of pure MG1655 or of a K-12 derivative, an empty table before, is
@@ -1110,7 +1144,23 @@ the validation sweeps every true family row scored 0.638 or above by this measur
 0.378), and every row that chromosome reads of ten genomes outside the species
 produced on the 120-, 1 000- and 5 493-genome indexes, 148 rows of shared mobile or
 conserved sequence hitting 2 to 40 of a node's signatures, scored 0.264 or below and
-is withheld. Inside the species, family rows are also protected by the build's repeat
+is withheld. A k-mer that two nodes of a level list has since left the second node's
+signatures and what its members carry of them (see "Node signatures with carriers"
+above), which makes the set a call is judged against smaller and can only raise a
+ratio. The reads of those ten genomes have 216 family calls withheld on the three
+stored indexes, counted as the query lists them on stderr (they make 95 family rows
+with the floor off), and the largest is now at 0.277. That control is of indexes of
+one species. On an index of several the floor has less room: on 670 references of a
+multi-species set (measured in review, with 565 samples that hold organisms which
+are no references, alone and beside references) five family calls that the floor
+withheld at 0.303 to 0.499 are at 0.500 to 0.614 and are reported, among 528 family
+rows that name no reference of their sample where there were 523. Two are the
+2-member *Chlamydia trachomatis* row for reads of *C. suis* at 10× (1543 of the 3857
+signatures the node had in use before, 629 of them second lines, 0.444; 1543 of the
+3228 that can be hit, 0.510),
+two the 8-member row that holds the nearest relative of a *C. trachomatis* strain
+that is no reference, and one a 2-member *E. coli* row on 49 reads in a sample of 20
+other species. Inside the species, family rows are also protected by the build's repeat
 exclusion (see [uniqsketch](#uniqsketch-1)).
 
 The same test applies to flat queries as `--breadth=F`, also 0.5 by default. What it

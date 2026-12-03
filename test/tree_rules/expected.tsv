@@ -61,6 +61,49 @@ S40_D_b1read_qbread	idx	S40_D_b1read_qbread.fq	-	0	D:strain,B1:strain	KNOWN: a l
 S41_V	idx	S41_V.fq	-	0	V:strain	within-group mask, carrier lists of one and of two: with no carrier in the sample every signature is in use
 S42_V_T	idx	S42_V_T.fq	-	0	V:strain,T:strain	within-group mask, a list of two carriers: the signatures that list T are withheld when T is present and U is not
 S43_V_U	idx	S43_V_U.fq	-	0	V:strain,U:strain	within-group mask, a list of two carriers: the signatures that list U are withheld when U is present and T is not, whatever U's place in the list
+# The split lineage: split_lineage is an index of seven genomes of its own (gen_fixture.split, build_split in
+# run_tree_rules.py). Its nodes E (E1, E2) and F (F1, F2, F3) are one lineage, split at level 1, and each is filled
+# from the sequence the two share: every carried signature of node F is on an earlier line of node E's as well, and
+# the build counts those lines among what a member of node F carries of it. F3 has signatures of its own.
+P01_F1	split_lineage	P01_F1.fq	-	0	cluster_L1_F2:family:F1|F2|F3	a carried signature on a line of two nodes of a level is left out of the second node's signatures: its family row stands on the signatures that can be hit, where counted with the others it fell under the breadth floor and the level-0 row of the five was reported
+P02_F1_G	split_lineage	P02_F1_G.fq	--tree-breadth=0	0	G:strain,cluster_L1_F2:family:F1|F2|F3	the same node beside an unrelated genome at the same depth, the breadth floor off: its abundance is its hits over the signatures that can be hit
+P03_E1	split_lineage	P03_E1.fq	-	0	cluster_L1_E2:family:E1|E2	a carried signature on a line of two nodes of a level counts for the node of its first line when its carriers, the other node's members, are absent
+P04_E1_F1	split_lineage	P04_E1_F1.fq	-	0	cluster_L1_E2:family:E1|E2,cluster_L1_F2:family:F1|F2|F3	a member of each of the two nodes: the first node's carried signatures are set aside for their carrier, and its breadth is judged against the signatures left in use, not against the larger number of lines its member carries (the cap of a member's count)
+P05_F3_F1	split_lineage	P05_F3_F1.fq	-	0	F3:strain,cluster_L1_F2:family:F1|F2|F3	family row beside a resolved member: the lines of the node that are another node's signatures are not among those the resolved member carries, so a member without signatures beside it is not hidden behind them
+P06_F3	split_lineage	P06_F3.fq	-	0	F3:strain	the resolved member alone: the node's hits are those it carries, no family row beside it
+# The split lineage at the first level: split_top is an index of those seven genomes and two more (gen_fixture.split_top,
+# build_split_top in run_tree_rules.py), built so that nodes E and F stand at level 0, the first of two levels, with no
+# node above them. F4, a fourth member of node F, has no line in any sketch: leaves.tsv alone numbers it. Three copies:
+# split_top_renumbered has the numbers of the two nodes exchanged in the level-0 sketch, so that in one of the two the
+# first lines are those of the node with the larger number; split_top_no_leaves has no leaves.tsv; and the table of
+# split_top_low_count counts for F3 half as many of node F's lines as the second lines F3 holds.
+P07_F3_F1_top	split_top	P05_F3_F1.fq	-	0	F3:strain,cluster_L0_F2:family:F1|F2|F3|F4	family row beside a resolved member where the lines that are another node's signatures stand at the first of two levels: they are not among those the resolved member carries
+P08_F3_top	split_top	P06_F3.fq	-	0	F3:strain	the resolved member alone at the first of two levels: no family row beside it
+P09_F4	split_top	P09_F4.fq	-	0	cluster_L0_F2:family:F1|F2|F3|F4	a member without a line in any sketch is numbered by leaves.tsv: the lines that are another node's signatures leave its count, and its node's call is judged against the signatures of the node that it carries, fewer than half of what a member with leaf signatures carries
+P10_F3_F1_renumbered	split_top_renumbered	P05_F3_F1.fq	-	0	=P07_F3_F1_top	the numbers of the two nodes exchanged: a k-mer on a line of two nodes is the signature of the node of its first line, whichever number that node has
+P11_F4_renumbered	split_top_renumbered	P09_F4.fq	-	0	=P09_F4	the numbers of the two nodes exchanged: the same table for the member without a line in any sketch
+P12_F3_F1_no_leaves	split_top_no_leaves	P05_F3_F1.fq	-	0	=P07_F3_F1_top	no leaves.tsv: a member with leaf signatures has the number its lines in the leaf sketch give it, and the table is that of the index with the file
+P13_F4_no_leaves	split_top_no_leaves	P09_F4.fq	-	0	-	no leaves.tsv: a member without a line in the leaf sketch has no number, its count keeps the lines that are another node's signatures, and the query says of how many leaves that is so. KNOWN: its node's call is then withheld by the family breadth floor (0.336, against the count of a member that has a number), where the index with the file reports it
+P14_F3_F1_low_count	split_top_low_count	P05_F3_F1.fq	-	0	F3:strain,cluster_L0_F2:family:F1|F2|F3|F4	a table that counts for a member fewer of its node's lines than the second lines the member holds: the member carries none of the node's signatures, not a number below zero
+# The split lineage as a tree of one level: split_one is an index of the seven genomes of split_lineage built with one
+# threshold (build_split_one in run_tree_rules.py), so that nodes E and F stand at level 0 with no other level above
+# the leaves: the index has one level sketch, and that sketch holds the lines that are another node's signatures,
+# where split_lineage and split_top have a level sketch beside the one that holds them.
+P15_F3_F1_one	split_one	P05_F3_F1.fq	-	0	F3:strain,cluster_L0_F2:family:F1|F2|F3	family row beside a resolved member in a tree of one level, whose one level sketch holds the lines that are another node's signatures: they are not among those the resolved member carries, as in an index with a level sketch more
+P16_F3_one	split_one	P06_F3.fq	-	0	F3:strain	the resolved member alone in a tree of one level: no family row beside it
+# The split lineage under a level that has no sketch: split_skipped is an index of the seven genomes of split_lineage
+# built with two thresholds that part them alike (build_split_skipped in run_tree_rules.py), so that the tree has two
+# levels and the build writes a sketch for the second alone: nodes E and F stand at level 1, no node at level 0, and
+# the index's one level sketch, the first the query loads, is that of level 1 and holds the lines that are another
+# node's signatures. In the other indexes of the lineage every level of the tree has its sketch.
+P17_F3_F1_skipped	split_skipped	P05_F3_F1.fq	-	0	F3:strain,cluster_L1_F2:family:F1|F2|F3	family row beside a resolved member under a tree with a level that has no sketch: the lines that are another node's signatures, in the sketch of level 1, are not among those the resolved member carries, as where every level has its sketch
+# The split lineage among three level sketches: split_three is an index of the nine genomes of split_top built with
+# three thresholds (build_split_three in run_tree_rules.py), so that the six genomes of the lineage are one node at
+# level 0 above nodes E and F at level 1, and G and G2 are the node of level 2: the index has three level sketches,
+# and the second of them holds the lines that are another node's signatures, where the other indexes of the lineage
+# hold them in the first or in the last of one or two.
+P18_F3_F1_three	split_three	P05_F3_F1.fq	-	0	F3:strain,cluster_L1_F2:family:F1|F2|F3|F4	family row beside a resolved member in an index of three level sketches, the second of which holds the lines that are another node's signatures: they are not among those the resolved member carries, as in an index of one or two level sketches
+P19_F4_three	split_three	P09_F4.fq	-	0	cluster_L1_F2:family:F1|F2|F3|F4	a member without a line in the leaf sketch in an index of three level sketches: the lines that are another node's signatures leave its count, and its node's call is judged against the signatures of the node that it carries and reported; judged against its count with those lines it is withheld, and the row of the six genomes of the lineage, one level above, stands in its place
 # Flat queries: an index named flat:NAME is NAME's sketch_uniq.tsv queried without --tree. flat:idx is the leaf
 # sketch of the tree index. flat:cluster_1500 is the sketch of uniqsketch --cluster=1500 on the same genomes
 # (build_cluster in run_tree_rules.py), which keeps one reference of each cluster: X1 for X1, X1s, X2 and X3,
@@ -97,7 +140,8 @@ V_largest_rep_S16	largest_rep	S16_PP_locus.fq	-	0	cluster_L0_X3:family:SB|SL|X1|
 V_other_bf_S12	other_bf	S12_W.fq	-	0	W:strain	another Bloom filter layout: a warning only
 V_dup_line_S12	dup_line	S12_W.fq	-	0	W:strain	a k-mer on two lines of a level sketch
 V_dup_line_S08	dup_line	S08_A2.fq	-	0	cluster_L1_A2:family:A1|A2	a k-mer on two lines of a level sketch counts for the node of its first line
-V_dup_line_S09	dup_line	S09_B2.fq	-	0	cluster_L1_B2:family:B1|B2	KNOWN: the second line of a k-mer cannot be hit but is counted in its node's sigs_total
+V_dup_line_S09	dup_line	S09_B2.fq	-	0	cluster_L1_B2:family:B1|B2	a k-mer on two lines of a level sketch is a signature of the node of its first line alone: the second line, which cannot be hit, is not counted in its node's sigs_total, at level 1 and at level 0
+V_dup_line_S10	dup_line	S10_A1.fq	-	0	A1:strain	a k-mer on two lines of the leaf sketch is a signature of both leaves, as it was: the second leaf's sigs_total counts it
 V_no_level1_S02	no_level1	S02_X3.fq	-	0	cluster_L0_X3:family:SB|SL|X1|X1s|X2|X3	a level sketch missing: the level is skipped
 V_no_level0_S08	no_level0	S08_A2.fq	-	0	cluster_L1_A2:family:A1|A2	the coarsest level sketch missing: nothing is pruned above, no rejoin needed
 V_no_tree_S12	no_tree	S12_W.fq	-	1	*	no tree_index.tsv: a message and exit 1

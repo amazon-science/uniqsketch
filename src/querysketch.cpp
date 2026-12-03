@@ -677,6 +677,39 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
                   << " on their leaf signatures)\n";
     }
 
+    // The numbers of the leaves, which a level's carrier lists name them by, for the
+    // lines of a node that are no signature of it (SketchLevel::cededBegin); made
+    // only for an index that has such lines. They are those of leaves.tsv, which
+    // every build that writes such lines writes as well. In an index that has lost
+    // the file a leaf has the number its lines in the leaf sketch give it, and a
+    // leaf without a line there has none: what the table counts for such a member
+    // keeps those lines of its node, as every member's count did before, so a
+    // family call of the node can be judged against more than a member can be hit
+    // on and be withheld where the index with its leaves.tsv reports it; the query
+    // says of how many leaves that is so. (A leaves.tsv of another length is
+    // refused; beside a leaf sketch without a line it is ignored, as the leaf level
+    // says: no leaf has a number.)
+    std::unordered_map<std::string, uint32_t> leafNumber;
+    {
+        bool ceded = false;
+        for (size_t li = 0; li + 1 < levels.size(); li++) ceded |= !levels[li].cededLeaf.empty();
+        if (ceded) {
+            std::vector<std::string> leafName = loadTreeLeaves(treeLeavesPath(treeDir));
+            if (leafName.size() != levels.back().ref.size()) {
+                leafName = levels.back().ref;
+                size_t unnamed = 0;
+                for (const std::string& name : leafName) unnamed += name.empty();
+                if (unnamed)
+                    std::cerr << "Tree query: " << unnamed << " of " << leafName.size() << " leaves have no number (no line "
+                              << "in the leaf sketch and no " << treeLeavesPath(treeDir) << "); what such a member carries "
+                              << "of its node is counted with the node's lines that are another node's signatures "
+                              << "(rebuild the index to number them)\n";
+            }
+            for (uint32_t c = 0; c < leafName.size(); c++)
+                if (!leafName[c].empty()) leafNumber.emplace(leafName[c], c);
+        }
+    }
+
     // Walk the levels coarse to fine over the tallies. At a coarse level only
     // references that still cover a candidate leaf are scored; the others'
     // tallies are discarded, as their signatures used to be left out of that
@@ -1039,12 +1072,19 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
                 fc.sigsTotal = L.live[i];
                 fc.coveredLeaves = it->second;
                 if (!ancestorCarried.empty()) {
+                    // What a member carries of the node's signatures: the table's
+                    // count, which is of the node's lines, without the lines that are
+                    // no signature of the node and whose k-mer the member holds.
                     const std::string key = ancestorKey(fc.name, level);
                     for (const std::string& lf : fc.coveredLeaves) {
-                        auto li = ancestorCarried.find(lf);
-                        if (li == ancestorCarried.end()) continue;
-                        auto ni = li->second.find(key);
-                        if (ni != li->second.end()) fc.memberCarried[lf] = ni->second;
+                        auto leafRow = ancestorCarried.find(lf);
+                        if (leafRow == ancestorCarried.end()) continue;
+                        auto ni = leafRow->second.find(key);
+                        if (ni == leafRow->second.end()) continue;
+                        size_t carried = ni->second;
+                        auto number = leafNumber.find(lf);
+                        if (number != leafNumber.end()) carried -= std::min(carried, L.cededCarried(i, number->second));
+                        fc.memberCarried[lf] = carried;
                     }
                 }
                 familyCalls.push_back(std::move(fc));

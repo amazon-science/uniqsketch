@@ -189,6 +189,33 @@ def samples(G, idx):
     return S, facts
 
 
+def split_samples(G):
+    """{sample: reads} for the index of the split lineage (gen_fixture.split); G: its genomes by name.
+
+    At 40x, so that a carrier with its signatures at one locus is excluded with room
+    to spare: the settlement asks for eight reads on a carrier's own loci at the
+    coverage of the node's hits, and 20x gives one locus nine.
+    """
+    f1, e1, f3 = (tile(g, G[g], 40) for g in ("F1", "E1", "F3"))
+    return {
+        "P01_F1": f1,
+        "P02_F1_G": f1 + tile("G", G["G"], 40),
+        "P03_E1": e1,
+        "P04_E1_F1": e1 + f1,
+        "P05_F3_F1": f3 + f1,
+        "P06_F3": f3,
+    }
+
+
+def split_top_samples(G):
+    """{sample: reads} for the index of gen_fixture.split_top(); G: its genomes by name.
+
+    The member that has no line in any sketch, alone. The other queries of that
+    index take samples of split_samples(): the genomes they are made of are the same.
+    """
+    return {"P09_F4": tile("F4", G["F4"], 40)}
+
+
 def write_all(work, G, idx, files=True):
     """Write WORKDIR/reads/*.fq (unless files is False) and return the facts of samples()."""
     S, facts = samples(G, idx)
