@@ -22,7 +22,8 @@
  * that idea one level up. Beside a node's candidate pool (its representative's
  * k-mers unique to the node) a second pool is written: the representative's k-mers
  * that occur once in it, are carried by at least half the node's members (and by one
- * besides the representative) and by at most `nodeCarriers` genomes outside the node.
+ * besides the representative) and by at most `nodeCarriers` genomes outside the node, by
+ * the carriage count described below (an estimate in both directions, not the exact number).
  * The node's signatures are selected from the first pool exactly as before; only when
  * they fall short of the quota is the remainder selected from the second
  * (buildSketch), with the same margin, entropy and spread rules. The carriers of the
@@ -60,9 +61,8 @@
  * every representative is too large (hundreds of nodes of 4.6 M k-mers per level), so
  * the count comes from a counting Bloom filter of per-genome carriage: one pass over
  * all genomes, each genome's distinct k-mers incrementing four 16-bit counters; the
- * estimate is the minimum of the four, an overestimate on collisions, so it can only
- * drop a candidate, never admit one with more carriers than counted, and it is a sum,
- * so it does not depend on the thread count. Sized at 16 counters per distinct k-mer
+ * estimate is the minimum of the four, and it is a sum, so it does not depend on the
+ * thread count. Sized at 16 counters per distinct k-mer
  * of the index (ntCard's estimate, already in hand), rounded up to a power of two so
  * the hash is masked rather than divided, it is 16 GB at 5 493 genomes and 2 GB at
  * 120, 32 to 64 bytes per distinct k-mer; measured on the 5 493-genome index at 2^31
@@ -71,6 +71,23 @@
  * and none with 50 or fewer carriers was estimated above 50. The in-node count (how
  * many members carry a representative k-mer) is exact: a hash of the representative's
  * k-mers, one pass over the members.
+ *
+ * The estimate is not the number of genomes that hold a k-mer, in either direction. It
+ * is above that number where counters collide, and below it by one for each genome
+ * whose own seen filter took the k-mer for one already counted (countCarriage). So the
+ * rule drops candidates that the true number would admit, and it admits some that more
+ * genomes outside the node hold than the cap. Of the level-sketch lines that name
+ * carriers, 22 of 49941 name 13 to 16 at a cap of 12 in the 120-genome index, 130 of
+ * 474326 name 51 to 63 at a cap of 50 in the 1000-genome one, and 160 of 2526497 name
+ * 51 to 90 at a cap of 50 in the 5493-genome one. The carriers written with a
+ * signature are not this estimate: findCarriers looks every signature up in every
+ * genome, so a line names all its carriers, and the query counts the signature for its
+ * node only when each of them is absent, whatever their number.
+ *
+ * A counter stops at 65535, so an estimate of 65535 is not a count: it stands for that
+ * many genomes or for any larger number, and which is not known. Such a k-mer is a
+ * carried candidate of no node (carriedByFewOutside, which says what a build made of
+ * it before).
  */
 
 #include <algorithm>
@@ -145,6 +162,8 @@ inline std::vector<unsigned> countSignatureLoci(std::vector<std::vector<std::pai
 class CarriageCounter {
 public:
     static constexpr unsigned HASHES = 4;
+    /** What count() gives when the four counters of a k-mer have all stopped: 65535 genomes, or more. */
+    static constexpr unsigned SATURATED = UINT16_MAX;
     /** @param elements  Distinct k-mers the filter will hold (16 counters each). */
     explicit CarriageCounter(size_t elements)
         : size_(roundUp(std::max<size_t>(elements, 1) * 16)), mask_(size_ - 1),
@@ -171,7 +190,8 @@ public:
         }
     }
     /** Genomes containing the k-mer, or more; fewer by one for each genome whose own seen
-     *  filter took the k-mer for one already counted (a false positive of that filter). */
+     *  filter took the k-mer for one already counted (a false positive of that filter).
+     *  SATURATED is not a number of genomes: the counters stop there (carriedByFewOutside). */
     unsigned count(const uint64_t* hVal) const {
         uint16_t m = UINT16_MAX;
         for (unsigned h = 0; h < HASHES; h++)
@@ -214,6 +234,40 @@ inline void countCarriage(const UniqSketchConfig& cfg, const std::vector<std::st
                 [&](const uint64_t* hVal, size_t) { if (seen.insert_make_change_exclusive(hVal)) cc.add(hVal); });
         }, wrapPad(cfg));
     }
+}
+
+/**
+ * The rule of a node's carried pool, for a k-mer that occurs once in the node's
+ * representative: `in` of the node's members contain it, which must be at least
+ * `halfMembers`, and of the `total` genomes that the carriage count gives for it
+ * (CarriageCounter::count, an estimate in both directions: see the head of this file)
+ * at most `cap` are outside the node.
+ *
+ * A `total` of CarriageCounter::SATURATED is not a number of genomes. The counters
+ * stop there, so it stands for 65535 genomes or for any larger number, and how many
+ * of them are outside the node cannot be told: it is not a candidate. It was taken
+ * for 65535 before, which a node of 65535 - cap members or more passes whatever
+ * the true number: in an index of more than 65535 references such a node took into
+ * its pool the k-mers that more genomes hold than the counter counts. Measured on
+ * generated references of 3.5 kb that all hold one core of 220 k-mers, 5000 of them
+ * outside a node of 65485 (the first size that passes at the default cap of 50; at
+ * 65484 nothing passes): each level sketch had those 220 k-mers as the node's
+ * signatures, each with 5000 carriers, and 300 reads cut from the core gave the
+ * node's family row with exit status 0. An index without a node of 65535 - cap
+ * members is what it was, byte for byte: there total - in is above the cap at
+ * 65535 as well.
+ */
+inline bool carriedByFewOutside(unsigned in, unsigned total, unsigned halfMembers, unsigned cap) {
+    return in >= halfMembers && total != CarriageCounter::SATURATED && total >= in && total - in <= cap;
+}
+
+/**
+ * Is a k-mer kept out of its node's carried pool by the counter's ceiling alone:
+ * would carriedByFewOutside take it, were 65535 its count? Only for a node of
+ * 65535 - cap members or more; a level scan says how many there were.
+ */
+inline bool carriageUncounted(unsigned in, unsigned total, unsigned halfMembers, unsigned cap) {
+    return in >= halfMembers && total == CarriageCounter::SATURATED && total >= in && total - in <= cap;
 }
 
 /**
@@ -493,7 +547,7 @@ inline RepresentativeChoice chooseNodeRepresentative(const UniqSketchConfig& cfg
         else if (cc && cap > 0) {
             const unsigned in = inNode[idx];
             const unsigned all = cc->count(hashes.data());
-            if (in >= halfMembers && all >= in && all - in <= cap) cls[idx] = 2;
+            if (carriedByFewOutside(in, all, halfMembers, cap)) cls[idx] = 2;
         }
     }
     // Which members contain each node-unique k-mer: one bit row per such k-mer.
@@ -590,13 +644,17 @@ inline RepresentativeChoice chooseNodeRepresentative(const UniqSketchConfig& cfg
  * Candidate scan for one node: every k-mer not in the solid filter into the node's
  * candidate file, exactly as checkRef, and into a second file the representative's
  * k-mers that occur once in it, are carried by at least half the members (one of them
- * not the representative) and by at most `cap` genomes outside the node (none: no
- * second file). Returns (plain candidates, carried candidates).
+ * not the representative) and by at most `cap` genomes outside the node by the carriage
+ * count (an estimate in both directions: see the head of this file; none: no second file).
+ * Returns (plain candidates, carried candidates).
+ *
+ * @param uncounted  Receives, when given, the k-mers that the ceiling of the carriage
+ *                   count alone kept out of the second file (carriageUncounted).
  */
 inline std::pair<size_t, size_t> checkRefCarried(const UniqSketchConfig& cfg, const std::string& repPath,
                                                  size_t members, const BloomFilter& sbFilter,
                                                  const CarriageCounter* cc, const NodeKmers& nk,
-                                                 unsigned cap) {
+                                                 unsigned cap, size_t* uncounted = nullptr) {
     const std::string candPath = candidatePath(cfg.outdir, repPath);
     const std::string carrPath = carriedCandidatePath(candPath);
     // At least half the members, the representative included, and at least one
@@ -606,7 +664,7 @@ inline std::pair<size_t, size_t> checkRefCarried(const UniqSketchConfig& cfg, co
     // E. coli and by something in a human gut metagenome with no Escherichia, made
     // the node a family row of that sample: 125 hits on the two of them).
     const unsigned halfMembers = std::max<unsigned>(2, static_cast<unsigned>((members + 1) / 2));
-    size_t plain = 0, carried = 0, all = 0;
+    size_t plain = 0, carried = 0, all = 0, beyond = 0;
     bool candOk = false, carrOk = false;
     {
         CandidateWriter cand(candPath, cfg.kmerLen, repPath);
@@ -633,9 +691,11 @@ inline std::pair<size_t, size_t> checkRefCarried(const UniqSketchConfig& cfg, co
                         if (v && nk.repMult[*v] == 1) {
                             const unsigned in = nk.inNode[*v].load(std::memory_order_relaxed);
                             const unsigned total = cc->count(hVal);
-                            if (in >= halfMembers && total >= in && total - in <= cap) {
+                            if (carriedByFewOutside(in, total, halfMembers, cap)) {
                                 ++carried;
                                 carr.add(static_cast<uint32_t>(pos));
+                            } else if (carriageUncounted(in, total, halfMembers, cap)) {
+                                ++beyond;
                             }
                         }
                     }
@@ -646,6 +706,7 @@ inline std::pair<size_t, size_t> checkRefCarried(const UniqSketchConfig& cfg, co
         candOk = cand.close();
         carrOk = carr.close();
     }
+    if (uncounted) *uncounted = beyond;
     if (carried == 0 || !carrOk) std::remove(carrPath.c_str());
     // A file that could not be written ends the build, as in checkRef: the node
     // went on without signatures, or without its carried ones, to exit status 0.
@@ -702,6 +763,8 @@ inline std::vector<std::string> identifyGroupUniqKmersCarried(
     // pool, the part it shares most widely, without a word; from 131 071 members
     // on, no count reaches half the members and that part is the whole pool. The
     // carriage counter beside it saturates at 65 535.
+    // A count that has stopped there is not one, and no k-mer enters a carried pool on
+    // it (carriedByFewOutside); where that alone kept k-mers out, the level says so below.
     if (cap > 0)
         for (const auto& g : groups)
             if (g.size() > UINT16_MAX) {
@@ -757,6 +820,7 @@ inline std::vector<std::string> identifyGroupUniqKmersCarried(
         secChoice = secs(tc, Clock::now());
     }
     size_t totalPlain = 0, totalCarried = 0, nodesWithCarried = 0;
+    size_t totalUncounted = 0, nodesUncounted = 0;      // kept out by the ceiling of the carriage count alone
     for (size_t b = 0; b < nodes.size();) {
         std::vector<unsigned> batch;
         size_t kmers = 0;
@@ -843,16 +907,19 @@ inline std::vector<std::string> identifyGroupUniqKmersCarried(
         // The scan of each representative. The stat file records the plain count, as
         // identifyGroupUniqKmers does; the carried pool is found by its file.
         std::vector<std::pair<size_t, size_t>> res(batch.size());
+        std::vector<size_t> beyond(batch.size(), 0);
         #pragma omp parallel for schedule(dynamic)
         for (unsigned j = 0; j < batch.size(); j++) {
             const unsigned i = batch[j];
-            res[j] = checkRefCarried(cfg, groups[i][0], groups[i].size(), sbFilter, cc, nk[j], cap);
+            res[j] = checkRefCarried(cfg, groups[i][0], groups[i].size(), sbFilter, cc, nk[j], cap, &beyond[j]);
             refCount[i] = static_cast<int>(res[j].first);
         }
         for (unsigned j = 0; j < batch.size(); j++) {
             totalPlain += res[j].first;
             totalCarried += res[j].second;
             if (res[j].second) ++nodesWithCarried;
+            totalUncounted += beyond[j];
+            if (beyond[j]) ++nodesUncounted;
         }
         secScan += secs(ts, Clock::now());
     }
@@ -868,6 +935,13 @@ inline std::vector<std::string> identifyGroupUniqKmersCarried(
     std::cout << "Node candidates: " << totalPlain << " unique to their node; " << totalCarried
               << " carried by at most " << cap << " outside genomes, held for " << nodesWithCarried
               << " of " << nodes.size() << " nodes to fill a quota their unique ones leave short\n";
+    // Said where it happened: a level without a node of 65535 - cap members has no
+    // such k-mer, and its stderr is what it was.
+    if (totalUncounted)
+        std::cerr << "Node carriers: " << totalUncounted << " k-mer(s) of " << nodesUncounted << " node(s) are held by "
+                  << CarriageCounter::SATURATED << " genomes or more, where the count of the genomes that hold a k-mer "
+                     "stops; how many of them are outside the node is not known, so the k-mers are left out of its "
+                     "carried pool\n";
     std::ofstream tsvOut(cfg.refstat);
     for (size_t i = 0; i < refCount.size(); i++)
         tsvOut << candidatePath(cfg.outdir, groups[i][0]) << "\t" << refCount[i] << "\t" << i << "\n";
