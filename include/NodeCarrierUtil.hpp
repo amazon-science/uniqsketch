@@ -109,6 +109,7 @@
 #include "UniqSketchUtil.hpp"
 #include "TreeSketchUtil.hpp"
 #include "FileUtil.hpp"
+#include "MemoryUtil.hpp"
 
 /** Default carrier cap for an index of n leaves: 50, or a tenth of the leaves if smaller. */
 inline unsigned defaultNodeCarriers(size_t leaves) {
@@ -176,6 +177,8 @@ public:
     }
     size_t size() const { return size_; }
     size_t bytes() const { return size_ * sizeof(uint16_t); }
+    /** bytes() of a counter for `elements` distinct k-mers, before one is made. */
+    static size_t bytesFor(size_t elements) { return roundUp(std::max<size_t>(elements, 1) * 16) * sizeof(uint16_t); }
     /** Ask for the four counters add() or count() will touch for this k-mer (a hint, see forEachKmerAhead). */
     void prefetch(const uint64_t* hVal) const {
         for (unsigned h = 0; h < HASHES; h++) __builtin_prefetch(&counters_[hVal[h] & mask_]);
@@ -207,6 +210,41 @@ private:
     size_t size_, mask_;
     std::unique_ptr<std::atomic<uint16_t>[]> counters_;
 };
+
+/**
+ * The carriage counter of a tree build whose references hold `distinct` distinct
+ * k-mers, or the end of the build when the machine has no memory for it: one line
+ * that names the counter with its size and exit status 1 (endForMemory), where the
+ * build ended with an abort and no word of the counter. It is the largest single
+ * request of a build with carried node signatures (32 bytes for each distinct
+ * k-mer, rounded up to a power of two: CarriageCounter::bytesFor), and it is what
+ * --node-carriers=0 does without.
+ */
+inline std::unique_ptr<CarriageCounter> makeCarriageCounter(size_t distinct) {
+    try {
+        return std::unique_ptr<CarriageCounter>(new CarriageCounter(distinct));
+    } catch (const std::bad_alloc&) {
+        endForMemory(("the count of the genomes that hold each k-mer, which carried node signatures need (" +
+                      megabytes(CarriageCounter::bytesFor(distinct)) + ": 16 counters of 16 bits for each of " +
+                      std::to_string(distinct) + " distinct k-mers, rounded up to a power of two); --node-carriers=0 "
+                      "builds without it and without those signatures, and fewer references need less").c_str());
+    }
+}
+
+/**
+ * What is said of a filter of a build that the machine has no memory for
+ * (filterOrEnd): the filter of the distinct or of the repeated k-mers of the level
+ * that `cfg` is the configuration of (a tree level, or the leaf level and a flat
+ * build, which have no label), with its size and what it comes from, -b bits for
+ * each of `elements` k-mers, and what would need less.
+ */
+inline std::string filterOfBuild(const UniqSketchConfig& cfg, const char* kind, size_t elements) {
+    const std::string level = cfg.levelLabel.empty() ? std::string() : " of t" + cfg.levelLabel.substr(1);   // "Tree level 2"
+    return std::string("the Bloom filter of the ") + kind + " k-mers" + level + " (" +
+           megabytes(static_cast<size_t>(cfg.bits) * elements / 8) + ": " + std::to_string(cfg.bits) +
+           " bits, -b, for each of " + std::to_string(elements) + " k-mers); fewer bits per element (-b) or fewer "
+           "references need less";
+}
 
 /**
  * One pass over every genome into the carriage counter: each genome's distinct k-mers
@@ -778,7 +816,7 @@ inline std::vector<std::string> identifyGroupUniqKmersCarried(
     using Clock = std::chrono::steady_clock;
     auto secs = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double>(b - a).count(); };
     auto t0 = Clock::now();
-    BloomFilter sbFilter(cfg.m2(), cfg.nhash2, cfg.kmerLen);
+    BloomFilter sbFilter = filterOrEnd<BloomFilter>(cfg.m2(), cfg.nhash2, cfg.kmerLen, filterOfBuild(cfg, "repeated", cfg.sbfSize));
     loadBFfaGroups(cfg, groups, dbFilter, sbFilter);
     std::vector<int> refCount(groups.size());
     // Singles: the plain rule, as before.

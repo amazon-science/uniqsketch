@@ -15,6 +15,7 @@
 #include "BloomFilter.hpp"
 #include "ntHashIterator.hpp"
 #include "FileUtil.hpp"
+#include "MemoryUtil.hpp"
 #include "kseq_gz.h"
 
 /**
@@ -466,6 +467,43 @@ size_t refSet2BatchSize(size_t memBudgetGB, size_t largestGenome, size_t genomes
 }
 
 /**
+ * The table (-o) of the comparison, from the moment it is opened; empty until then.
+ * One for the process: the ending for want of memory (emptyTable) is taken where a
+ * request fails, or by std::terminate's handler, which has nothing else of the run.
+ */
+inline std::string& comparisonTable() {
+    static std::string table;
+    return table;
+}
+
+/**
+ * What a comparison that ends for want of memory takes back (endOnMemoryFailure):
+ * the rows it has written. The table is left without a row, as it is for a
+ * reference that cannot be compared (identifyDifference, stopOnDefects), so that
+ * what is found beside the error is not a table cut short. truncate() empties a
+ * regular file and fails on anything else, which stays as it is.
+ */
+inline void emptyTable() {
+    if (comparisonTable().empty()) return;
+    const bool emptied = truncate(comparisonTable().c_str(), 0) == 0;
+    (void)emptied;
+}
+
+/**
+ * What is said of a thread's filter that the machine has no memory for
+ * (filterOrEnd): its size, what the size comes from, and what would need less.
+ * Every thread of the comparison has a filter of its own, of the bits per element
+ * (-b, or what --fpr asks for) for each of the elements it is sized for (-g, or
+ * what --auto and --auto-gsize put in its place).
+ */
+inline std::string filterOfComparison(const CompareSketchConfig& cfg, size_t bits) {
+    return "the Bloom filter that each thread has (" + megabytes(bits / 8) + ": " + std::to_string(cfg.bits) +
+           " bits per element, -b or --fpr, for " + std::to_string(cfg.dbfSize) + " elements, -g, --auto or --auto-gsize; "
+           "threads, -t: " + std::to_string(cfg.threads) + "); fewer bits per element, fewer elements or fewer threads "
+           "need less";
+}
+
+/**
  * Pairwise similarity between two reference sets (M x N), under a memory budget.
  *
  * refSet2 is cached in batches sized to fit cfg.memBudgetGB, and refSet1 is
@@ -625,7 +663,11 @@ void identifyDifference(const CompareSketchConfig& cfg, const std::vector<std::s
 
         #pragma omp parallel
         {
-            BloomFilter dbFilter(bfBits, cfg.nhash, cfg.kmerLen);
+            // A filter the machine has no memory for ends the run here, on the thread
+            // that asked: the exception cannot leave the region, and unhandled it was
+            // an abort (-b 2147483647: "terminate called after throwing an instance
+            // of 'std::bad_alloc'"). No row has been written by then.
+            BloomFilter dbFilter = filterOrEnd<BloomFilter>(bfBits, cfg.nhash, cfg.kmerLen, filterOfComparison(cfg, bfBits));
             unsigned char* filterPtr = dbFilter.getFilter();
             size_t filterBytes = dbFilter.sizeBytes();   // the allocation: the blocked filter rounds up
 

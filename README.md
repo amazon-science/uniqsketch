@@ -121,7 +121,7 @@ make test
 ```
 Both run the seven unit suites and the tree query's rule-stack test (`test/tree_rules/`), which builds a
 small synthetic tree index with the freshly built binaries and checks 153 queries against
-`test/tree_rules/expected.tsv`; that test needs `python3` and takes about 12 s on the validation
+`test/tree_rules/expected.tsv`; that test needs `python3` and takes about 15 s on the validation
 machine (g++ 7.3.1, four OpenMP threads, idle).
 
 ## Quick Start
@@ -1295,6 +1295,64 @@ reference set does not contain enough distinct k-mers to size the Bloom filters.
 usual cause is reads shorter than `k`: with the default k=81, 75 bp reads yield no
 k-mers at all. Check your read length and, if it is short, rebuild the index with a
 smaller `-k`. Near-empty or truncated input files produce the same error.
+
+**`Error: not enough memory for ...` from `uniqsketch` or `comparesketch`.** The
+machine refused a request for memory, and the run ends there with exit status 1. The
+line names what the request was for and its size where the tool knows them, and what
+would need less. In a tree build that is the count of the genomes that hold each
+k-mer, from which the carried node signatures are decided: 32 bytes for each distinct
+k-mer of the references, rounded up to a power of two, so 2 GB on 120 *E. coli*
+genomes, 16 GB on 5493 and 32 GB on 300 genomes of 300 species;
+`--node-carriers=0` builds without it and without those signatures. Or it is a Bloom
+filter: in a build `-b` bits for each distinct k-mer, in a comparison `-b` bits for
+each of `-g` elements, once for every thread. Or what zlib needs to open a reference or
+to read it (`... for zlib to open <file>, in the build; ...`, `... for zlib's buffers
+for reading <file> (3072 kB), in the build; ...`). Any other request of the tool's own
+code, the sequence a reference is read into included, gets the general line (`... for
+the build; fewer bits per element (-b), ...`), on whatever thread it is refused.
+The size of a reference is taken before the file is read, and that of a gzip file
+whose last bytes do not state it (one of several members, as `bgzip` writes) is
+counted by decompressing the file: a request refused there ends the run with one of
+these lines too, where the file was sized by its compressed bytes and nothing was
+said. A limit on the address space of the process (`ulimit -v`) refuses what the
+machine would give. Not every refusal comes to the tool. The OpenMP runtime, refused
+a thread or memory of its own, ends the run itself with its own line (`libgomp: Thread
+creation failed: Resource temporarily unavailable`, `libgomp: Out of memory allocating
+16 bytes`) and exit status 1, and nothing of what follows is done then. A file that
+the C++ library cannot open for want of memory is to the tool a file that is not
+there, except where a reference is sized. The run then ends with the line of a file
+that is missing, cannot be written or is not what the build wrote (`Error: reference
+file not found: ...`, `Error: could not write ...`, `Error: <file>: not a uniqsketch
+candidate file`) and exit status 1, with nothing of what follows done; or, where the
+file is one the build wrote and reads back line by line, the build goes on without
+what was in it and can end with exit status 0 and another index. A tree build of 8
+gzip genomes on one thread opens 99 files so: refused each in turn, it ended with
+the tool's line for 15, with such a line of a file for 59, and completed with the
+whole index for 18 and with another for 7, as before (a level sketch or the leaf
+sketch of 0 bytes, or a group sketch, ancestor signatures or a reachability table
+that are not the whole index's). A line of a list, or of a file the build reads
+back, that the C++ library is refused the room for ends that file there, as if it
+had no more lines, and nothing is said either (a list with a line of 96 MB in a
+process that may have 128 MB: both tools go on with the references before that line
+and end with exit status 0, as before). And a build that the kernel ends because the
+memory it was given cannot be had after all says nothing. A tree build that ends
+with the tool's
+line after it has written its tree leaves `tree_index.tsv`, `build_params.tsv`,
+`leaves.tsv`, the level sketches it has finished and its candidate files in `-f`,
+none of which a query reads without the leaf sketch, and removes the sketch under
+`-o`, its own or an earlier build's, saying so (`uniqsketch: removed <sketch> (-o):
+the tree this build made in <directory> (-f) is not a whole index, ...`): beside that
+tree a query would read it as a whole index. It is removed whatever index it was the
+leaf sketch of: given as `-o` with another directory as `-f`, the sketch of a whole
+index elsewhere goes as well, as it would have at the end of the build, which writes
+its own sketch over it. What is removed is the name under `-o`: where that is a
+symbolic link, the file it named stays and the line says so, and a removal that fails
+is said as well (`uniqsketch: could not remove <sketch> (-o), <reason>: ...`); in both
+cases the sketch is still there and must not be queried with that directory. A file
+the build reads that `-o` names too (a reference, the list, the tree of `--tree-file`)
+is no sketch and is left where it is until the build writes its sketch there. A flat
+build removes a sketch it has begun and leaves one it has not touched, as a tree build
+does that ends before its tree; `comparesketch` leaves its table without a row.
 
 **`Warning: <file>: no k-mers of length 81 ...` or `... no unique k-mers ...`
 during a build.** The first means the file yielded nothing to index: it is empty,

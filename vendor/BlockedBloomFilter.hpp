@@ -101,7 +101,16 @@ public:
             m_size = m_blocks = m_heldBlocks = 0;
             void* p = nullptr;
             if (posix_memalign(&p, BLOCK_BYTES, blocks * BLOCK_BYTES) != 0 || !p)
+#ifdef UNIQSKETCH_READERS_END_FOR_MEMORY
+            {
+                // In uniqsketch and comparesketch (include/MemoryUtil.hpp): thrown as operator new has it
+                // thrown, by the handler the tool has set there, which marks the thread that was refused.
+                if (const std::new_handler refused = std::get_new_handler()) refused();
                 throw std::bad_alloc();
+            }
+#else
+                throw std::bad_alloc();
+#endif
             m_filter = static_cast<uint64_t*>(p);
             m_heldBlocks = blocks;
         }
