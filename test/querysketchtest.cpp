@@ -437,6 +437,158 @@ void testReadPass(QuerySketchConfig cfg) {
     std::cerr << "PASSED: Test read pass hash loop and blocks\n";
 }
 
+/*
+A read that has a single-base run one base too long or too short, the commonest error of a
+short read at such a run. The read pass takes the k-mers of a read as they are: a k-mer
+that holds the changed run is another k-mer, a hit where a reference has it as a signature
+and nothing elsewhere. Two references that are one sequence but for the length of one run,
+six T and seven, have as signatures here every k-mer of theirs that holds the run and a
+base on either side of it, 74 and 73 at k = 81: k-mers that the other does not have. (Which
+of them a build selects is the build's matter; this is what the query does with them.)
+Reads of 150 bases, each given on both strands:
+  as the genome has it      hits the first reference, at every k-mer of the read;
+  the run with seven T      hits the second reference and not the first: across the run
+                            it is a read of the second;
+  the run with five T       hits nothing, and neither does the run with eight T in a read
+                            of the second reference: that run is no reference's;
+  a base put in, or taken   hits the first reference at the k-mers that end before the
+  out, behind the run       change, and nothing after it.
+A third target has every k-mer that the two references share, as their node has them in a
+tree index, so that a read with the run one base off has something left to hit: the error
+costs a read the k-mers that hold it, and no other. Reads of 250 bases, which hold the run
+and 50 k-mers on one side and 46 on the other of the 74 that hold it:
+  as the genome has it      hits the shared target at those 96 k-mers, beside the first
+                            reference at the 74;
+  the run with seven T      the shared target at 95 and the second reference at 73;
+  the run with five T       the shared target at 95, and at 94 with eight T in a read of
+                            the second reference; neither reference. A read pass that
+                            dropped a read for a run of eight would count none.
+The shared sequence also has a run of ten A, and a read that holds it as the genome has it
+hits the shared target at each of its 70 k-mers, 63 of which hold eight A or more: a k-mer
+that holds a long run is a k-mer like any other.
+What is expected is counted here as well, by looking every signature up in the read.
+*/
+void testReadPassRunLength(QuerySketchConfig cfg) {
+    std::cerr << "START: Test read pass on a run one base off... \t";
+    const unsigned k = 81;
+    const size_t runAt = 200, run = 6, readAt = 126, readLen = 150;
+    const size_t longAt = 330, longRun = 10;                    // the run of ten A, behind every read that holds the run of T
+    const size_t wideAt = 76, wideLen = 250;
+    std::string six = randDNA(400, 6060);
+    six.replace(runAt - 1, run + 2, "G" + std::string(run, 'T') + "C");
+    six.replace(longAt - 1, longRun + 2, "C" + std::string(longRun, 'A') + "G");
+    const std::string seven = six.substr(0, runAt) + "T" + six.substr(runAt);
+    // A base behind the run that stands between two other bases, which differ: with the
+    // fourth base put in before it, or with it taken out, no run is longer or shorter.
+    size_t lone = runAt + run + 4;
+    auto distinct = [&](size_t p) { return six[p - 1] != six[p] && six[p] != six[p + 1] && six[p - 1] != six[p + 1]; };
+    while (!distinct(lone)) ++lone;
+    assert(lone < runAt + run + 20);
+    char fourth = 'A';
+    while (fourth == six[lone - 1] || fourth == six[lone] || fourth == six[lone + 1]) fourth = fourth == 'A' ? 'C' : fourth == 'C' ? 'G' : 'T';
+
+    // The signatures: of reference 0 the k-mers of `six` that hold the run and its two
+    // neighbours, of reference 1 those of `seven`, and of the third target, 2, every k-mer
+    // of `six` that `seven` has as well.
+    std::vector<std::vector<std::string>> sigs(3);
+    {
+        std::ofstream sketch("runlength_sketch.tsv");
+        for (unsigned ref = 0; ref < 2; ref++) {
+            const std::string& g = ref ? seven : six;
+            for (size_t p = runAt + run + ref + 1 - k; p < runAt; p++) {
+                sigs[ref].push_back(g.substr(p, k));
+                sketch << sigs[ref].back() << "\t" << ref << "\tref" << ref << "\t3\tcontig\t" << p << "\n";
+            }
+        }
+        for (size_t p = 0; p + k <= six.size(); p++) {
+            if (seven.find(six.substr(p, k)) == std::string::npos) continue;
+            sigs[2].push_back(six.substr(p, k));
+            sketch << sigs[2].back() << "\t2\tshared\t3\tcontig\t" << p << "\n";
+        }
+    }
+    assert(sigs[0].size() == k - run - 1 && sigs[1].size() == k - run - 2);
+    // Every k-mer of `six` is a signature: the first reference's own, or shared.
+    assert(sigs[0].size() + sigs[2].size() == six.size() - k + 1);
+    SketchIndex ix;
+    ix.open({{0u, "runlength_sketch.tsv"}}, "");
+    ix.load(k, 1);
+    cfg.kmerLen = k;
+    cfg.solid = 0;
+
+    // The hits of a read on the three targets: as the read pass counts them, which has
+    // to be what looking for every signature at every place of the read finds.
+    typedef std::vector<unsigned> Counts;
+    auto hits = [&](const std::string& read) {
+        { std::ofstream out("runlength.fq"); out << "@read\n" << read << "\n+\n" << std::string(read.size(), 'I') << "\n"; }
+        Counts counted(3), found(3);
+        std::vector<std::unordered_set<std::string>> refRead(3);
+        querySampleBatch(cfg, {"runlength.fq"}, ix, counted, refRead);
+        for (unsigned ref = 0; ref < 3; ref++) {
+            for (const std::string& sig : sigs[ref])
+                for (const std::string& form : {sig, revComp(sig)})
+                    for (size_t at = read.find(form); at != std::string::npos; at = read.find(form, at + 1)) ++found[ref];
+            assert(refRead[ref].size() == (counted[ref] ? 1u : 0u));
+        }
+        assert(counted == found);
+        return counted;
+    };
+    auto on = [](unsigned first, unsigned second, unsigned shared) { return Counts({first, second, shared}); };
+    const unsigned kmers = readLen - k + 1;                 // the k-mers of a read: every one holds the run
+    auto readOf = [&](const std::string& genome) { return genome.substr(readAt, readLen); };
+    const std::string fiveT = six.substr(0, runAt) + six.substr(runAt + 1);         // `six` with the run one base short
+    const std::string eightT = seven.substr(0, runAt) + "T" + seven.substr(runAt);  // `seven` with it one base long
+    const std::string asIs = readOf(six);
+    const std::string longer = readOf(six.substr(0, runAt) + "T" + six.substr(runAt));
+    const std::string shorter = readOf(fiveT);
+    const std::string eight = readOf(eightT);
+    const std::string putIn = readOf(six.substr(0, lone) + fourth + six.substr(lone));
+    const std::string takenOut = readOf(six.substr(0, lone) + six.substr(lone + 1));
+    const unsigned before = static_cast<unsigned>(lone - k + 1 - readAt);     // the k-mers of the read that end before `lone`
+    assert(longer == readOf(seven) && before > 0 && before < kmers);
+
+    // The reads of 250 bases. Their k-mers are of three kinds: the ones that end with the run
+    // or before it, the ones that hold the run and a base on either side of it, and the ones
+    // that begin with the run or behind it. The reads end before the run of ten A.
+    auto wideOf = [&](const std::string& genome) { return genome.substr(wideAt, wideLen); };
+    const unsigned wide = wideLen - k + 1;                                              // 170
+    const unsigned own6 = static_cast<unsigned>(sigs[0].size()), own7 = static_cast<unsigned>(sigs[1].size());     // 74, 73
+    const unsigned beside = wide - own6;                    // 96: the k-mers of the read of `six` that do not hold the run whole
+    assert(wide == 170 && beside == 96 && wideAt + wideLen < longAt - 1);
+    // The read that holds the run of ten A: the last 150 bases of `six`, from the k-mer that
+    // ends with the first A on.
+    const std::string longRead = six.substr(longAt + 1 - k, readLen);
+    unsigned eightA = 0;                                    // its k-mers that hold eight A or more
+    for (size_t p = 0; p + k <= longRead.size(); p++)
+        if (longRead.substr(p, k).find(std::string(8, 'A')) != std::string::npos) ++eightA;
+    assert(longAt + 1 - k + readLen == six.size() && eightA == 63);
+
+    for (int strand = 0; strand < 2; strand++) {
+        auto given = [&](const std::string& read) { return strand ? revComp(read) : read; };
+        assert(hits(given(asIs)) == on(kmers, 0, 0));
+        // The first k-mer of this read ends with the seventh T: it holds the run without
+        // the base behind it, and is no signature here.
+        assert(hits(given(longer)) == on(0, kmers - 1, 0));
+        assert(hits(given(shorter)) == on(0, 0, 0));
+        assert(hits(given(eight)) == on(0, 0, 0));
+        assert(hits(given(putIn)) == on(before, 0, 0));
+        assert(hits(given(takenOut)) == on(before, 0, 0));
+        assert(hits(given(wideOf(six))) == on(own6, 0, beside));
+        // With seven T two k-mers are no signature: the one that ends with the seventh T,
+        // as above, and the one that begins with the first of the seven.
+        assert(hits(given(wideOf(seven))) == on(0, own7, wide - own7 - 2));              // 73 and 95
+        // With five T the k-mers that hold the run and a base on either side of it are one
+        // more than with six, 75, and no reference has them.
+        assert(hits(given(wideOf(fiveT))) == on(0, 0, wide - own6 - 1));                 // 95
+        // With eight T they are 72, and four more hold seven T or more at one of their ends,
+        // which `six` does not have.
+        assert(hits(given(wideOf(eightT))) == on(0, 0, wide - (own7 - 1) - 4));          // 94
+        assert(hits(given(longRead)) == on(0, 0, kmers));
+    }
+    std::remove("runlength.fq");
+    std::remove("runlength_sketch.tsv");
+    std::cerr << "PASSED: Test read pass on a run one base off\n";
+}
+
 #include <fcntl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -3295,6 +3447,7 @@ int main() {
     testParallelSort();
     testParallelSortBuckets();
     testReadPass(cfg);
+    testReadPassRunLength(cfg);
     testCarrierStatus();
     testSampleWithoutKmers(cfg);
     testIndexDirectory();
