@@ -3,7 +3,7 @@
 
 usage: gen_fixture.py WORKDIR
 
-Writes WORKDIR/genomes/<name>.fa (17 genomes, 13 to 40 kb, 463 kb in all) and
+Writes WORKDIR/genomes/<name>.fa (19 genomes, 13 to 40 kb, 504 kb in all) and
 WORKDIR/list.txt. The list holds paths relative to WORKDIR, and the index is
 built from inside WORKDIR, so the path strings the build sees are the same
 wherever the repository is checked out (the leaf numbering follows them). No
@@ -39,6 +39,13 @@ expected.tsv for the samples that use it). Sizes in bases.
  unrelated                      T   = Tp tail(Z2)                 the second half of Z2: V's within-group
                                                                   signatures there have two carriers (U and
                                                                   T), those in the first half one (U)
+ node H      (level 1, orphan)  H6  = HC H6p                      HC holds one planted run of six T, and H7
+                                H7  = HC' H7p                     has it one base longer (HC' = HC with seven
+                                                                  T there): a read of either genome that has
+                                                                  the run one base off towards the other's
+                                                                  length holds the other's k-mers across it.
+                                                                  H6p and H7p are private, so that each keeps
+                                                                  signatures away from the run
  not indexed                    NEG = random                      negative control (reads only)
 
 Node X is the settlement case: its representative X1 has 517 node-unique
@@ -90,9 +97,12 @@ import os
 import sys
 
 MASK = (1 << 64) - 1
-NAMES = ["X1", "X1s", "X2", "X3", "SB", "SL", "Y1", "Y2", "A1", "A2", "B1", "B2", "D", "W", "V", "U", "T"]
+NAMES = ["X1", "X1s", "X2", "X3", "SB", "SL", "Y1", "Y2", "A1", "A2", "B1", "B2", "D", "W", "V", "U", "T", "H6", "H7"]
 SPLIT_NAMES = ["E1", "E2", "F1", "F2", "F3", "G", "H"]
 SPLIT_TOP_NAMES = SPLIT_NAMES + ["F4", "G2"]
+RUN_BASE = "T"             # the run H6 and H7 differ by the length of: RUN of this base in H6, RUN + 1 in H7,
+RUN = 6                    # at RUN_AT in both (their sequence is the same up to there)
+RUN_AT = 10000
 
 
 class Rng:
@@ -118,6 +128,13 @@ def substitute(seq, pos):
     return seq[:pos] + "CGTA"["ACGT".index(b)] + seq[pos + 1:]
 
 
+def plant_run(seq, pos, base, n):
+    """seq with a run of exactly n `base` at pos, in the place of as many bases: its neighbours are made other bases."""
+    def other(b):
+        return b if b != base else "CGTA"["ACGT".index(base)]
+    return seq[:pos - 1] + other(seq[pos - 1]) + base * n + other(seq[pos + n]) + seq[pos + n + 1:]
+
+
 def build():
     """The blocks and the genomes, as {name: sequence}."""
     # A block's seed is its place in this list: a new block goes at the end, or every
@@ -127,13 +144,14 @@ def build():
                     ("SBp1", 500), ("SBp2", 500), ("YC", 30000), ("Y1p", 1000),
                     ("RC", 20000), ("QA", 5000), ("QB", 2000), ("a1p", 1000), ("b1p", 1000),
                     ("Dp", 20000), ("WC", 16000), ("Z", 600), ("Vp", 2200), ("Up", 30000), ("NEG", 20000), ("Z2", 500),
-                    ("Tp", 20000)]:
+                    ("Tp", 20000), ("HC", 20000), ("H6p", 600), ("H7p", 600)]:
         B[name] = rand_dna(n, 1000 + len(B))
     rcp = B["RC"]
     for p in range(40, len(rcp), 81):
         rcp = substitute(rcp, p)
     cx = B["CXa"] + B["CXb"] + B["CXc"]
     x1 = cx + B["P1"]
+    hc = plant_run(B["HC"], RUN_AT, RUN_BASE, RUN)
     G = {
         "X1": x1,
         "X1s": substitute(x1, len(cx) + 300),
@@ -152,6 +170,8 @@ def build():
         "V": B["WC"] + B["Vp"] + B["Z2"],
         "U": B["Up"] + B["WC"][-100:] + B["Z"] + B["Vp"][-100:] + B["Z2"],
         "T": B["Tp"] + B["Z2"][-250:],
+        "H6": hc + B["H6p"],
+        "H7": hc[:RUN_AT] + RUN_BASE + hc[RUN_AT:] + B["H7p"],
     }
     assert list(G) == NAMES
     return B, G
