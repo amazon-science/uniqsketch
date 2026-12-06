@@ -1385,6 +1385,99 @@ void testHasLongHomopolymer() {
     std::cerr << "PASSED: Test hasLongHomopolymer\n";
 }
 
+// --max-homopolymer in a build. testHasLongHomopolymer asks the filter about
+// strings; nothing asked selection, and a build whose selection no longer called
+// hasLongHomopolymer passed every suite and the rule-stack test. Here a reference
+// of twelve windows has a run of eight G at the head of each, so that without a
+// cap the first candidate of a window, which is the one selection takes, holds
+// the run. With a cap of 6 the sketch has to hold no run above 6, and for each
+// window the first candidate that the cap and the entropy filter pass, which
+// lies behind the run: the place is given to the next usable candidate, not
+// lost. Selection asks the filters at three places, one for each way the margin
+// is held (none, a soft margin of 2, a strict one), so each is built.
+void testHomopolymerCapInSelection() {
+    std::cerr << "START: Test --max-homopolymer in selection... \t";
+    uint64_t x = 8086;
+    auto next = [&x]() { x = x * 6364136223846793005ULL + 1442695040888963407ULL; return x >> 33; };
+    auto dna = [&](size_t n) { std::string d(n, 'A'); for (char& c : d) c = "ACGT"[next() % 4]; return d; };
+    auto longestRun = [](const std::string& seq) {
+        size_t longest = 0, run = 0;
+        for (size_t i = 0; i < seq.size(); i++) {
+            run = (i > 0 && seq[i] == seq[i - 1]) ? run + 1 : 1;
+            longest = std::max(longest, run);
+        }
+        return longest;
+    };
+    const size_t windows = 12, windowLen = 400, cap = 6;
+    std::string capped = dna(windows * windowLen);
+    for (size_t w = 0; w < windows; w++) capped.replace(w * windowLen + 10, 8, "GGGGGGGG");
+    const std::vector<std::string> refs = {"hp_A.fa", "hp_B.fa"};
+    { std::ofstream o(refs[0]); o << ">a\n" << capped << "\n"; }
+    { std::ofstream o(refs[1]); o << ">b\n" << dna(3000) << "\n"; }
+
+    UniqSketchConfig cfg;                                   // k = 81
+    cfg.bits = 128;
+    cfg.dbfSize = 20000;
+    cfg.sbfSize = 2000;
+    cfg.sketchnum = static_cast<int>(windows);              // one signature a window
+    cfg.numRef = refs.size();
+    cfg.outdir = ".";
+    cfg.refstat = "hp_db_uniq_count.tsv";
+    cfg.outfile = "hp_sketch.tsv";
+
+    for (int mode = 0; mode < 3; mode++) {                  // 0: no margin, 1: soft margin 2, 2: strict margin 2
+        cfg.minMargin = mode == 0 ? 1 : 2;
+        cfg.strictMargin = mode == 2;
+        // The signatures of hp_A by position, built without the cap and with it.
+        std::map<size_t, std::string> built[2];
+        for (int with = 0; with < 2; with++) {
+            cfg.maxHomopolymer = with ? cap : 0;
+            BloomFilter dbFilter(cfg.m1(), cfg.nhash1, cfg.kmerLen);
+            identifyUniqKmers(cfg, refs, dbFilter);
+            buildSketch(cfg, cfg.refstat, dbFilter);
+            for (const std::string& line : fileLines(cfg.outfile)) {
+                std::istringstream ls(line);
+                std::string seq, id, name, numRef, contig;
+                size_t pos;
+                ls >> seq >> id >> name >> numRef >> contig >> pos;
+                assert(!ls.fail());
+                if (name == "hp_A") built[with][pos] = seq;
+            }
+            // What selection has to take: in each window, the first candidate that
+            // the filters pass, asked here one at a time.
+            CandidateSet cand;
+            assert(readCandidates(candidatePath(cfg.outdir, refs[0]), cand));
+            std::map<size_t, std::string> expected;
+            std::vector<char> supplied(windows, 0);
+            for (const uint32_t pos : cand.runs.at(0).pos) {
+                const size_t w = std::min(windows - 1, static_cast<size_t>(pos) * windows / capped.size());
+                const std::string kmer = get_canonical(capped.substr(pos, cfg.kmerLen));
+                if (supplied[w] || lowComplexity(cfg, kmer) || hasLongHomopolymer(cfg, kmer)) continue;
+                if (mode != 0 && !isTwoSafe(cfg, kmer, dbFilter)) continue;
+                supplied[w] = 1;
+                expected[pos] = kmer;
+            }
+            assert(expected.size() == windows && built[with] == expected);
+        }
+        // Without the cap every window gives the candidate at its head, run and all;
+        // with it no signature holds a run above the cap, and each window's is one
+        // of the candidates behind the first that is clear of the run.
+        assert(built[0].size() == windows && built[1].size() == windows);
+        auto plain = built[0].begin(), held = built[1].begin();
+        for (size_t w = 0; w < windows; w++, ++plain, ++held) {
+            assert(plain->first == w * windowLen && longestRun(plain->second) >= 8);
+            assert(held->first >= w * windowLen + 12 && held->first < (w + 1) * windowLen && longestRun(held->second) <= cap);
+        }
+    }
+    for (const std::string& ref : refs) {
+        std::remove(ref.c_str());
+        std::remove(candidatePath(cfg.outdir, ref).c_str());
+    }
+    std::remove(cfg.refstat.c_str());
+    std::remove(cfg.outfile.c_str());
+    std::cerr << "PASSED: Test --max-homopolymer in selection\n";
+}
+
 void testGetCanonical() {
     std::cerr << "START: Test get_canonical... \t";
 
@@ -2351,6 +2444,7 @@ int main() {
     testLowComplexity();
     testEntropyTable();
     testHasLongHomopolymer();
+    testHomopolymerCapInSelection();
     testGetCanonical();
     testGetBaseId();
     testSubstitutionHash();
