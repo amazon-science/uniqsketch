@@ -382,47 +382,67 @@ an empty sketch is. The tree build reads that from the sizes of its sketch files
 a leaf sketch that is no regular file (`-o /dev/null`) is not taken for an empty one.
 
 `--max-homopolymer=N` drops signature candidates containing a single-base run
-longer than N bp — a run of exactly N is kept, N+1 is rejected.
+longer than N bp — a run of exactly N is kept, N+1 is rejected. It is off by
+default (`0`), and no value is recommended: what follows is what was measured.
 
-Why this is worth doing: long homopolymer tracts are the least reliable part of a
-read. Sequencers lose track of run length in them, so the same genomic tract is
-reported as different lengths in different reads. An insertion or deletion inside a
+What it is for: long homopolymer tracts are the least reliable part of a read.
+Sequencers lose track of run length in them, so the same genomic tract is reported
+as different lengths in different reads. An insertion or deletion inside a
 signature shifts every base after it, and the k-mer no longer matches, which costs
-you real hits on a reference that is genuinely present. The existing entropy filter
-does not catch this, because it scores complexity across the whole k-mer: at k=81,
-a 7 bp poly-G tract is diluted by 74 well-behaved bases and comfortably passes.
-`--max-homopolymer` is a direct gate on the local run length instead.
+real hits on a reference that is genuinely present. The entropy filter does not
+catch this, because it scores complexity across the whole k-mer: at k=81 a run of
+exactly 37 bases set into random sequence passes the default threshold four times
+in five (in samples of 40000 random 81-mers, half with a run of A and half with one
+of G, nearly every one passes with a run of up to 30 bases and hardly any with one
+of 40). `--max-homopolymer` is a direct gate on the local run length instead.
 
-**A good starting point is `--max-homopolymer=6`:**
+What a cap refuses depends on base composition, because runs do. The share of the
+k-mer positions (k=81) of a set of genomes whose k-mer holds a run above the cap:
 
-```bash
-uniqsketch --sensitive -k81 --max-homopolymer=6 -o sketch_index.tsv @refs.txt
-```
+| genomes | `--max-homopolymer=6` | `--max-homopolymer=8` |
+|---|---|---|
+| 120 *E. coli* | 2.10 % | 0.045 % |
+| 300 genomes of 300 species | 3.21 % | 0.115 % |
+| of these, the 21 below 30 % GC | 11.8 % | 0.53 % |
+| the 25 at 50 to 55 % GC | 2.12 % | 0.069 % |
+| the 10 from 70 % GC | 0.29 % | 0.015 % |
+| *Buchnera aphidicola* (25 % GC), the most refused at 6 | 34.4 % | 6.2 % |
+| *Candidatus* Karelsulcia muelleri (24 % GC), the most refused at 8 | 30.7 % | 9.8 % |
 
-The reasoning behind 6 is that indel error rates stay low through short runs and
-climb once a tract reaches roughly 7–8 bp, while signatures containing runs that
-long are rare — so you remove the unreliable tail cheaply. In an 8-genome test set,
-about 92% of selected signatures had a longest run of 5 bp or less and only ~4%
-reached 7 bp or more; filtering at 6 cost a few percent of signatures. Your own
-distribution will differ with genome composition and `-k`, so treat 6 as a default
-to adjust rather than a universal constant.
+A position refused is not a signature lost. Selection takes the next usable
+candidate of the same stretch of genome where there is one, and a reference among
+unrelated ones has candidates to spare: in an index of 380 references of 110
+species that *Buchnera* genome loses 1714 of its 5000 leaf signatures at a cap of
+6 and gets 1699 in their place (4985). Close strains have few: what the margin
+leaves them lies in a few places, and a candidate refused there is seldom replaced.
+On the 120-genome *E. coli* tree index a cap of 6 removes 18202 of the 373001 leaf
+signatures and adds 6244 (3.2 % fewer; 26 of the 119 references with leaf
+signatures lose over 5 %, the worst 16.9 %), and on its 280 mixtures one of the 39
+contaminants reported as a strain at 0.01 % is lost, a row that stood on one read;
+no row is gained.
 
-Choosing a value:
+What a cap buys is not known. No read set at hand shows a gain from one: the
+mixtures are simulated without insertions or deletions, so they read every run as
+the assembly has it, and in the one real sample looked at (SRR061226, a human gut
+metagenome of 100-base reads, on a multi-species index of 720 references) the 513
+signatures with a run of 7 or more of the three strains reported with one hit a
+signature or more (of eight) collected 0.98 of the hits of their neighbours without
+one (0.88 to 1.08).
 
-- **`0` (default)** — filter off, behaviour identical to earlier versions.
-- **`6`** — recommended; removes the indel-prone tail at little cost.
-- **`4`–`5`** — stricter. Viable if your reads are homopolymer-error-prone, but it
-  starts cutting into signature yield noticeably.
-- **below `4`** — not advised. Runs of 3–4 bp are extremely common (they were ~72%
-  of signatures in the test set above), so you would discard most candidates and
-  weaken detection sensitivity.
+The long runs are another matter, and `--max-homopolymer=8` is the value that
+removes them alone. Selection favours them: a run of 9 or more is in 0.045 % of
+*E. coli* k-mer positions and in 0.41 %, 0.71 % and 0.93 % of the leaf signatures
+of the 120-, 1000- and 5493-genome indexes. A cap of 8 takes those and little
+else: on the 120 genomes 1545 leaf signatures go and 318 come (0.33 % fewer, no
+reference loses over 5 %); on the 1000, 14315 go and 1040 come (0.66 % fewer; 34
+references lose over 5 %, one all 41 of its leaf signatures, and 16 references
+instead of 13 are left with a family row only). No row of either 280-mixture sweep
+is gained or lost; the counts move (60 and 61 of the 280 tables are byte-identical).
+Whether those signatures mislead on real reads was not measured either, and no
+index of the 5493 genomes or of several species was built with a cap of 8.
 
-Rejected candidates are replaced from the same genomic slot wherever another
-candidate exists, so the net loss in signature count is much smaller than the
-number rejected, and genomic spacing is preserved. If a reference is left with too
-few signatures, raise N or turn the filter off for that run. The filter applies
-wherever signatures are selected, so it covers clustered (`--cluster`) builds on the
-same terms.
+The filter applies wherever signatures are selected, so it covers clustered
+(`--cluster`) builds and every level of a `--tree` build on the same terms.
 
 With `--tree=T1,T2,...`, `uniqsketch` builds a hierarchical index instead of a flat
 sketch: references are clustered at each threshold (sorted descending, so the first
@@ -1146,9 +1166,13 @@ In short: flat for full resolution on a reference set small enough to query
 directly, `--tree` for full resolution with the search narrowed, and `--cluster`
 only when you accept representative-level answers.
 
-**`--max-homopolymer` and `--min-margin`.** Both harden signatures against read
-errors and are described in detail above. `--max-homopolymer=6` is a reasonable
-default to adopt. `--min-margin=2 --strict-margin` is the default for `--tree`
+**`--max-homopolymer` and `--min-margin`.** Both are meant to harden signatures
+against read errors and are described in detail above. `--max-homopolymer` is off by
+default and no value is recommended: a cap of 6 costs 3.2 % of the leaf signatures
+of the 120-genome *E. coli* index and one of 39 detections at 0.01 %, far more
+k-mer positions in AT-rich genomes, and no read set has shown what it buys; a cap
+of 8 removes the runs of 9 bases or more alone and gained or lost no row of the 120-
+and 1000-genome sweeps. `--min-margin=2 --strict-margin` is the default for `--tree`
 builds; add it to flat builds too when your references include close relatives,
 since it removes the error-driven cross-hits that otherwise appear at the 0.01–0.1%
 level whenever one relative is abundant.
@@ -1209,8 +1233,10 @@ too close to separate reliably.
 **A reference gets called that should not be there.** Check `log_out_sample.tsv` for
 how many distinct signatures carried the hits. Many hits concentrated on one or two
 signatures suggests cross-mapping or a repeat, rather than genuine presence. Raising
-`-s, --rcutoff`, enabling `--solid`, or rebuilding with `--min-margin=2` and
-`--max-homopolymer=6` all reduce this class of false positive.
+`-s, --rcutoff`, enabling `--solid`, or rebuilding with `--min-margin=2` all reduce
+this class of false positive. `--max-homopolymer` is not known to: the 11 false rows
+of the 1000- and 5493-genome *E. coli* sweeps rest on 193 signatures, of which 2
+hold a run of 7 bases or more.
 
 ## Dependencies
 
