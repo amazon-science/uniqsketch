@@ -2748,6 +2748,34 @@ void testRecordEntropyThreshold() {
     std::cerr << "PASSED: Test recordEntropyThreshold\n";
 }
 
+// recordRunMargin adds its line to a build_params.tsv and takes nothing from it: the
+// file is the one writeTreeBuildParams wrote plus that line. The line is read back
+// (TreeBuildParams::runMargin), with LF and with CRLF line endings; a file without
+// it, that of a build without the option, loads to 0.
+void testRecordRunMargin() {
+    std::cerr << "START: Test recordRunMargin... \t";
+    const std::string path = treeBuildParamsPath(".");
+    TreeBuildParams p;
+    p.kmerLen = 81; p.sketchnum = 500; p.minMargin = 2; p.strictMargin = true; p.groupSignatures = true;
+    p.thresholds = "10000,1000,100"; p.bloomFilter = bloomFilterName(); p.nodeCarriers = 12; p.centralRepresentative = true;
+    p.runMargin = 9;                                        // not written by writeTreeBuildParams: the line is the option's
+    auto contents = [](const std::string& f) { std::ifstream in(f); return std::string((std::istreambuf_iterator<char>(in)), {}); };
+    writeTreeBuildParams(path, p);
+    const std::string plain = contents(path);
+    assert(plain.find("run_margin") == std::string::npos);  // the file of a build without the option names no run margin
+    assert(loadTreeBuildParams(path).loaded && loadTreeBuildParams(path).runMargin == 0);
+    recordRunMargin(path, 5);
+    assert(contents(path) == plain + "run_margin\t5\n");
+    const TreeBuildParams q = loadTreeBuildParams(path);
+    assert(q.runMargin == 5);
+    assert(q.loaded && q.kmerLen == 81 && q.sketchnum == 500 && q.minMargin == 2 && q.strictMargin && q.groupSignatures);
+    assert(q.thresholds == "10000,1000,100" && q.bloomFilter == bloomFilterName() && q.nodeCarriers == 12 && q.centralRepresentative);
+    { std::ofstream out(path, std::ios::binary); out << "kmer\t81\r\nrun_margin\t7\r\n"; }
+    assert(loadTreeBuildParams(path).runMargin == 7 && loadTreeBuildParams(path).kmerLen == 81);
+    std::remove(path.c_str());
+    std::cerr << "PASSED: Test recordRunMargin\n";
+}
+
 // A build_params.tsv with CRLF line endings loads to the record of its LF copy:
 // a carriage return before the line end is part of the line ending, for every
 // key. Left in the value, it made `1\r`, `central\r` and `blocked\r` of 1,
@@ -4231,6 +4259,7 @@ int main() {
     testSmallReferencesWarning();
     testRecordMinhashSize();
     testRecordEntropyThreshold();
+    testRecordRunMargin();
     testBuildParamsLineEndings();
     testIndexFormat();
     testCarriedPoolNodeOfTwo();

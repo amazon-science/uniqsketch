@@ -16,7 +16,7 @@ a given index.
 import gzip
 import os
 
-from gen_fixture import RUN, RUN_AT, RUN_BASE, rand_dna
+from gen_fixture import RUN, RUN_AT, RUN_BASE, RUN_SITES, rand_dna
 
 READ = 150
 K = 81
@@ -283,6 +283,10 @@ def samples(G, idx):
         "S41_V": cov("V", 20),
         "S42_V_T": cov("V", 20) + cov("T", 20),
         "S43_V_U": cov("V", 20) + cov("U", 20),
+        # H2 with one read that lost a base of the run of four at the first site of the pair, which is H1's
+        # sequence there, and H1 with one read that gained a base in its run of three, which is H2's.
+        "S50_H2_lost": cov("H2", 20) + window("H1", G["H1"], RUN_SITES[0] - 60, 1),
+        "S51_H1_gained": cov("H1", 20) + window("H2", G["H2"], RUN_SITES[0] - 60, 1),
         "EMPTY": [],
     }
     misreads, names = run_length_samples(G)
