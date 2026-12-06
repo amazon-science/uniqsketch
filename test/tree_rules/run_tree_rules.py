@@ -42,8 +42,9 @@ Four stages, so that a failure says what moved:
   RULE   counters on stderr and numbers in the table show that the rule the case
          is named for is what produced the rows;
   CLI    command lines of the three tools that have to be refused, and beside them
-         ones that have to be taken as before: exit status, message and what was
-         written (the block before main(); main() of a tool is in no suite).
+         ones that have to be taken as before and a build that ended in a fault and
+         has to complete: exit status, message and what was written (the block
+         before main(); main() of a tool is in no suite).
 A failed INDEX check means the build changed and the samples no longer test what
 they claim; the ROWS and RULE failures that follow it are consequences.
 
@@ -2325,6 +2326,49 @@ def cli_tree_twice(bindir, work):
               "exit %d; the message %s; written: %s" % (rc, "given" if want in said else "not given", ", ".join(left) or "nothing"))
 
 
+# The bytes that are no base and that vendor/nthash.hpp has a seed for all the same (seedTab[1], [3], [4] and [7], the
+# slots it reads the complements of A, C, T and G from), each with the base of genome D whose place it takes in
+# cli/seeded.fa. A flat build with -c1000 cuts the 40000 bases of D into windows of 40 and takes the first usable
+# candidate of each: the first byte stands at the head of a window, so that the window's first candidate has it as
+# its first base, and the others in the middle of one, so that the first candidates of two windows hold each
+# among their middle bases.
+SEEDED_BYTES = ((0x01, 5000), (0x03, 15020), (0x04, 25020), (0x07, 35020))
+
+
+def cli_seeded_bytes(bindir, work, G):
+    """CLI: a reference whose sequence holds a byte that is no base and that ntHash hashes all the same.
+
+    A k-mer with an N, another IUPAC letter or any other byte without a seed gets no hash and is no candidate. The
+    bytes 0x01, 0x03, 0x04 and 0x07 have a seed, so the k-mers of cli/seeded.fa that hold one are candidates, and
+    the selection of a flat build of it beside genome U asks the entropy filter about them. The filter counted
+    such a byte past its counters when it stood among the first three bases of the k-mer, and the build ended in a
+    segmentation fault; further on it read the byte as T, and the k-mer became a signature with the byte in it, or
+    with the N that the canonical form has in its place, in a sketch that querysketch refuses. The filter has to
+    refuse every such k-mer: the build ends with exit status 0, and its sketch holds signatures of both
+    references, of A, C, G and T alone, none of them over one of the four bytes.
+    """
+    seq = bytearray(G["D"].encode())
+    for byte, at in SEEDED_BYTES:
+        seq[at] = byte
+    with open(os.path.join(work, CLI, "seeded.fa"), "wb") as fh:
+        fh.write(b">seeded genome D with four bytes that are no base\n" +
+                 b"".join(bytes(seq[i:i + 70]) + b"\n" for i in range(0, len(seq), 70)))
+    rc, _, _ = cli_run(bindir, work, "seeded", "uniqsketch", BUILD[2:] + ["-t", "2", "-o", "@OUT@/sketch_uniq.tsv",
+                       "-f", "@OUT@/outdir", "-r", "@OUT@/db.tsv", "%s/seeded.fa" % CLI, "genomes/U.fa"])
+    # A line of the sketch: signature, number, reference, number of references, contig, position (from 0).
+    rows = [line.split(b"\t") for line in (cli_file(work, "seeded", "sketch_uniq.tsv") or b"").split(b"\n") if line]
+    whole = all(len(r) == 6 and r[5].isdigit() for r in rows)
+    held = [sum(1 for r in rows if r[2:3] == [name]) for name in (b"seeded", b"U")]
+    other = sum(1 for r in rows if r[0].strip(b"ACGT"))
+    over = sum(1 for r in rows if r[2:3] == [b"seeded"] and any(int(r[5]) <= at < int(r[5]) + KMER for _, at in SEEDED_BYTES)) \
+        if whole else -1
+    check("CLI", "-", "a flat build of genome D with the bytes %s in place of four bases, beside genome U: exit status 0, "
+          "signatures of both, each of A, C, G and T alone and none over one of the four bytes" %
+          ", ".join("0x%02X" % byte for byte, _ in SEEDED_BYTES), rc == 0 and whole and all(held) and not other and not over,
+          "exit %d; signatures: %d of the genome with the bytes, %d of U; %d with a byte other than A, C, G, T; %s over "
+          "one of the four bytes" % (rc, held[0], held[1], other, over if whole else "lines of other than six fields; none counted"))
+
+
 # A reference comparesketch cannot use: the list (cli_inputs), the file named after "Error: ", and the reason
 # ({base}: the first base of genome D). The three compression formats are told by the file's first bytes, before
 # anything is read or written.
@@ -2597,6 +2641,7 @@ def cli_checks(bindir, work, G, R, reads):
     cli_option_values(bindir, work, G)
     cli_flat_build_values(bindir, work)
     cli_tree_twice(bindir, work)
+    cli_seeded_bytes(bindir, work, G)
     cli_compare_inputs(bindir, work, G)
 
 

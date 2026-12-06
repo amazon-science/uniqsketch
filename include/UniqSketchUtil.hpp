@@ -1108,16 +1108,44 @@ bool hasLongHomopolymer(const UniqSketchConfig& cfg, const std::string& signatur
 /**
  * Check a signature for low-complexity content using aggregate Shannon entropy.
  *
+ * The answer is defined for every string. Where the aggregate is not, the string is
+ * low-complexity, which is the answer that keeps it out of a sketch:
+ *   - a string that holds a byte other than A, C, G, T (either case). For most
+ *     such bytes no pass of the build hands the k-mer on: forEachNtHash gives a
+ *     k-mer with an N, another IUPAC letter or a gap no hash and starts again
+ *     behind the byte, so it is no candidate. The bytes 0x01, 0x03, 0x04 and 0x07
+ *     are another matter: ntHash's seed table has a seed for them (the slots it
+ *     reads the complements of A, C, T and G from), so a k-mer of a reference
+ *     whose sequence holds one of them is hashed, is a candidate, and comes here
+ *     from selection with the byte as it stands, or as the N that get_canonical
+ *     makes of it. The spectra have no place for either: b2f gives 0xFF for it,
+ *     and the first k'-mer of a spectrum was counted without a mask. With the
+ *     byte among the first three bases the count went to a counter past the 1024,
+ *     up to 258 kB beyond them on the stack, and the build ended in a segmentation
+ *     fault; with the byte further on, it and the three bases before it were
+ *     counted as T, the k-mer passed as that other k-mer, and the sketch got a
+ *     signature with the byte or the N in it, which querysketch refuses to load.
+ *     Refused here, such a k-mer is never a signature, and the reference gets
+ *     its signatures from the k-mers beside it;
+ *   - a string of fewer than kRange bases, which lacks a k'-mer for some k', as
+ *     every string has been low-complexity for a k of kRange or less;
+ *   - any string for a kRange above 5, which the counters are not sized for
+ *     (kRange is 5 and no option sets it).
+ *
  * @param signature  Signature sequence to check.
  * @return True if the signature is low-complexity, false otherwise.
  */
 bool lowComplexity(const UniqSketchConfig& cfg, const std::string& signature) {
-    if (cfg.kmerLen <= cfg.kRange) {
+    // Max spectrum size for kRange=5 is 4^5 = 1024
+    static constexpr unsigned MAX_RANGE = 5;
+    static constexpr unsigned MAX_SPEC = 1024;
+    if (cfg.kmerLen <= cfg.kRange || cfg.kRange > MAX_RANGE || signature.size() < cfg.kRange) {
         return true;
     }
+    for (const char base : signature) {
+        if (b2f[static_cast<unsigned char>(base)] > 3) return true;
+    }
 
-    // Max spectrum size for kRange=5 is 4^5 = 1024
-    static constexpr unsigned MAX_SPEC = 1024;
     unsigned kmerSpec[MAX_SPEC];
 
     double aggEntropy = 0.0;
