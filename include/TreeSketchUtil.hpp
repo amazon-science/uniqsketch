@@ -540,6 +540,7 @@ struct TreeBuildParams {
     unsigned minMargin = 1;
     bool strictMargin = false;
     unsigned maxHomopolymer = 0;
+    unsigned runMargin = 0;      // --run-margin of the build; 0 when the file has no run_margin line (recordRunMargin)
     bool circular = false;
     unsigned nodeCarriers = 0;   // node signatures may be carried by up to this many outside genomes (NodeCarrierUtil.hpp)
     bool centralRepresentative = false;   // node signatures from the member the others carry most (chooseNodeRepresentative)
@@ -625,6 +626,21 @@ inline void recordMinhashSize(const std::string& buildParamsPath, unsigned sketc
 inline void recordEntropyThreshold(const std::string& buildParamsPath, double threshold) {
     std::ofstream out(buildParamsPath, std::ios::app);
     out << "entropy\t" << shortestNumber(threshold) << "\n";
+    closeWritten(out, buildParamsPath);
+}
+
+/**
+ * Record in build_params.tsv that the signatures of the index were selected with
+ * --run-margin=N (hasRunNeighbour, UniqSketchUtil.hpp): one line, `run_margin<TAB>N`,
+ * after those writeTreeBuildParams wrote. The build calls this only when the option
+ * is on, so the file of a build without it is the one it always was.
+ * loadTreeBuildParams reads the line into TreeBuildParams::runMargin, and a
+ * querysketch older than the key passes over it; no query rule depends on it. A line
+ * that cannot be added ends the build, as the file's other lines do.
+ */
+inline void recordRunMargin(const std::string& buildParamsPath, unsigned runMargin) {
+    std::ofstream out(buildParamsPath, std::ios::app);
+    out << "run_margin\t" << runMargin << "\n";
     closeWritten(out, buildParamsPath);
 }
 
@@ -891,6 +907,7 @@ inline TreeBuildParams loadTreeBuildParams(const std::string& path) {
             else if (key == "min_margin") p.minMargin = static_cast<unsigned>(std::stoul(val));
             else if (key == "strict_margin") p.strictMargin = (val == "1");
             else if (key == "max_homopolymer") p.maxHomopolymer = static_cast<unsigned>(std::stoul(val));
+            else if (key == "run_margin") p.runMargin = static_cast<unsigned>(std::stoul(val));
             else if (key == "circular") p.circular = (val == "1");
             else if (key == "node_carriers") p.nodeCarriers = static_cast<unsigned>(std::stoul(val));
             else if (key == "node_representative") p.centralRepresentative = (val == "central");
