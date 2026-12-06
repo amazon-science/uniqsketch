@@ -58,6 +58,8 @@ static const char USAGE_MESSAGE[] =
     "      --min-margin=N\tmin Hamming distance of signatures to other refs (1=off, 2) [1; 2 with --tree]\n"
     "      --max-homopolymer=N\tdrop signatures with a homopolymer run > N bp (0=off) [0]\n"
     "      --strict-margin\tenforce --min-margin as a hard requirement (no margin-1 fallback; may yield fewer signatures) [on with --tree unless --min-margin=1]\n"
+    "      --run-margin=N\tdrop signatures that a read of another reference shows after one base gained or lost in\n"
+    "\t\t\ta single-base run of N bp or more of that reference (0=off; N from 2 to k-1; README) [0]\n"
     "      --circular\treferences are circular: also take the k-1 k-mers spanning each contig's end-to-start join\n"
     "      --no-group-signatures\tdo not build within-group leaf signatures (with --tree; see README)\n"
     "      --node-carriers=N\tfill a tree node's signature quota, when its node-unique k-mers leave it short,\n"
@@ -77,7 +79,7 @@ static const char shortopts[] = "t:k:b:d:s:c:f:o:r:e:";
 
 enum { OPT_HELP = 1, OPT_VERSION, OPT_CLUSTER, OPT_MINMARGIN, OPT_EXACT, OPT_TREE,
        OPT_MAXHOMOP, OPT_STRICTMARGIN, OPT_NOGROUPSIGS , OPT_CIRCULAR, OPT_NODECARRIERS, OPT_NODEREP, OPT_DISCARDCAND,
-       OPT_TREEFILE, OPT_MINHASHSIZE };
+       OPT_TREEFILE, OPT_MINHASHSIZE, OPT_RUNMARGIN };
 
 // --sensitive / --very-sensitive are getopt flag entries, which store through a
 // pointer at parse time and so cannot target a struct member. They write here and
@@ -109,6 +111,7 @@ static const struct option longopts[] = {
     {"minhash-size",   required_argument, nullptr, OPT_MINHASHSIZE},
     {"max-homopolymer",required_argument, nullptr, OPT_MAXHOMOP},
     {"strict-margin",  no_argument,       nullptr, OPT_STRICTMARGIN},
+    {"run-margin",     required_argument, nullptr, OPT_RUNMARGIN},
     {"circular",       no_argument,       nullptr, OPT_CIRCULAR},
     {"no-group-signatures", no_argument,  nullptr, OPT_NOGROUPSIGS},
     {"node-carriers",  required_argument, nullptr, OPT_NODECARRIERS},
@@ -153,7 +156,8 @@ int main(int argc, char** argv) {
         // What is wrong with the argument of a numeric option, if anything (optionValue,
         // OptionUtil.hpp). The floors of -k, -b, -d, -s and -c, the clamping of
         // --min-margin and the meaning of 0 for --cluster, --max-homopolymer
-        // and --node-carriers are applied after the loop, as before.
+        // and --node-carriers are applied after the loop, as before, and so is the
+        // range of --run-margin.
         std::string refusal;
         switch (c) {
         case '?':
@@ -210,6 +214,7 @@ int main(int argc, char** argv) {
         case OPT_DISCARDCAND: cfg.keepCandidates = false; break;
         case OPT_MAXHOMOP: refusal = optionValue(arg, cfg.maxHomopolymer); break;
         case OPT_STRICTMARGIN: cfg.strictMargin = true; break;
+        case OPT_RUNMARGIN: refusal = optionValue(arg, cfg.runMargin); break;
         case OPT_NOGROUPSIGS: groupSignatures = false; treeOnly.push_back("--no-group-signatures"); break;
         // A count of genomes, kept in an int for the -1 that stands for the default: a
         // negative number given was taken for that default without a word.
@@ -299,6 +304,17 @@ int main(int argc, char** argv) {
             die = true;
         }
     }
+    // --run-margin counts the bases of the run that is misread, as the other reference
+    // has it (hasRunNeighbour). One base is no run: at 1 the rule would be asked about
+    // every base of a signature, and about a base lost where the signature has none,
+    // which is the margin against any single-base insertion or deletion and another
+    // rule. And a run of k bases or more has no k-mer that holds it with a base on
+    // either side, so from k on the option could refuse nothing.
+    if (cfg.runMargin == 1 || (cfg.runMargin > 1 && cfg.runMargin >= cfg.kmerLen)) {
+        std::cerr << PROGRAM ": --run-margin must be 0 (off) or at least 2 and less than k (" << cfg.kmerLen
+                  << "): the bases of the shortest run whose misreading by one base is guarded against\n";
+        die = true;
+    }
     // --cluster reduces the reference list to cluster representatives after the tree
     // is built, so the leaf sketch named fewer references than the tree has leaves
     // and numbered them differently: a query of such an index reported a member's
@@ -359,6 +375,10 @@ int main(int argc, char** argv) {
         std::cerr << "Try `" << PROGRAM << " --help' for more information.\n";
         exit(EXIT_FAILURE);
     }
+    // Said when the option is on only, so that the stderr of a default build is what it was.
+    if (cfg.runMargin > 0)
+        std::cerr << PROGRAM ": --run-margin=" << cfg.runMargin << ": a signature that a read of another reference "
+                     "shows after one base gained or lost in a run of " << cfg.runMargin << " bases or more is not selected\n";
     // Said for another size only, so that the stderr of a default build is what it was.
     if (sketchesReferences && minhashSize != MINHASH_SKETCH_SIZE)
         std::cerr << PROGRAM ": MinHash sketch size " << minhashSize << " (--minhash-size; default "
@@ -646,6 +666,9 @@ int main(int argc, char** argv) {
         // whether or not -e was given: the file had no word of it.
         if (cfg.entropyThreshold != UniqSketchConfig().entropyThreshold)
             recordEntropyThreshold(treeBuildParamsPath(cfg.outdir), cfg.entropyThreshold);
+        // A line for the run margin only when it is on: the file of a build without
+        // the option stays byte for byte the one it was.
+        if (cfg.runMargin > 0) recordRunMargin(treeBuildParamsPath(cfg.outdir), cfg.runMargin);
 
         // The main sketch is built from the leaf references (full-resolution level)
         std::unordered_set<std::string> uniqueRefs;

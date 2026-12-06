@@ -37,6 +37,10 @@ correctable read error.
 Indels would require edit distance, which is much costlier and is out of scope for
 now. The margin filter also stacks with the existing solid-read filter, which
 already suppresses low-coverage single-error k-mers on the query side.
+(One kind of indel has a margin of its own since 2.0, off by default: `--run-margin=N`
+refuses a signature that a read of another reference shows after one base gained or
+lost in a single-base run of N bases or more; see `hasRunNeighbour` in
+`UniqSketchUtil.hpp` and the README.)
 
 ## One implementation reality first
 

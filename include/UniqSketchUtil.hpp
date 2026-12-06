@@ -60,6 +60,7 @@ struct UniqSketchConfig {
     double entropyThreshold = 0.65;                     // low-complexity threshold (fraction of max entropy)
     unsigned minMargin = 1;                             // min Hamming distance to other references (1 = off)
     unsigned maxHomopolymer = 0;                        // max homopolymer run in a signature (0 = off)
+    unsigned runMargin = 0;                             // --run-margin: shortest run whose misreading by one base is guarded against (0 = off; hasRunNeighbour)
     bool strictMargin = false;                          // --min-margin is a hard requirement (no fallback)
     bool circular = false;                              // --circular: references are circular molecules
     bool keepCandidates = true;                         // false with --discard-candidates: remove each candidate file once selected from
@@ -1435,6 +1436,125 @@ bool isTwoSafe(const UniqSketchConfig& cfg, const std::string& sig, const BloomF
 }
 
 /**
+ * (a) and (b) of hasRunNeighbour, below, for one run of `sig`: the bases sig[i, j),
+ * all the same, with another base of `sig` before them and after them
+ * (0 < i < j < k); `least` is the N of --run-margin and `probe` is scratch.
+ */
+inline bool innerRunNeighbour(size_t least, const std::string& sig, size_t i, size_t j, const BloomFilter& dbFilter,
+                              std::string& probe) {
+    static const char BASES[4] = {'A', 'C', 'G', 'T'};
+    const size_t k = sig.size(), n = j - i;
+    if (n + 1 < least) return false;
+    probe.reserve(k + 1);
+    // (a) sig[0, j), one more of the run's base, sig[j, k)
+    probe.assign(sig, 0, j).append(1, sig[i]).append(sig, j, k - j);
+    if (dbFilter.contains(probe.c_str()) && dbFilter.contains(probe.c_str() + 1)) return true;
+    if (n < least + 1) return false;
+    // (b) sig without one base of the run, behind each base and then before each
+    probe.assign(1, sig[i]).append(sig, 0, i).append(sig, i + 1, k - i - 1);
+    for (char b : BASES) {
+        probe[0] = b;
+        if (dbFilter.contains(probe.c_str())) return true;
+    }
+    probe.erase(0, 1).append(1, sig[i]);
+    for (char b : BASES) {
+        probe[k - 1] = b;
+        if (dbFilter.contains(probe.c_str())) return true;
+    }
+    return false;
+}
+
+/**
+ * The margin against a run-length error (--run-margin=N, cfg.runMargin; 0 = off):
+ * whether the universe holds a sequence that a read shows as `sig` after one base
+ * gained or lost in a single-base run of N bases or more.
+ *
+ * isTwoSafe keeps a signature two substitutions away from every other k-mer of the
+ * universe and says nothing of an insertion or a deletion. The one a sequencer makes
+ * is a run of one base read a base too long or too short, the more often the longer
+ * the run, and the length of such a run is also what most often differs between two
+ * close genomes: the k-mers that tell them apart by it are unique, pass the
+ * substitution margin, and are what a read of the other genome with that one error
+ * shows.
+ *
+ * N counts the bases of the run as the other genome has it, the run that is misread,
+ * because that length is what the rate of the error depends on. A run of n bases of
+ * `sig`, with r its base, makes `sig` such a neighbour in three ways:
+ *   (a) a base lost. The run has a base of `sig` on either side, n + 1 >= N, and the
+ *       universe holds `sig` with the run one base longer: k + 1 bases, asked as
+ *       their two k-mers, both of which it must hold. A read of that sequence that
+ *       loses a base of its n + 1 shows `sig`.
+ *   (b) a base gained. The run has a base of `sig` on either side, n - 1 >= N, and
+ *       the universe holds `sig` with the run one base shorter: k - 1 bases, asked as
+ *       the eight k-mers that are those bases behind a base or before one, of which
+ *       it must hold one (whatever stands beside the k - 1 bases in the other genome,
+ *       the read that gains a base in its n - 1 shows `sig`).
+ *   (c) a base gained, at an end. The run is the first or the last n bases of `sig`,
+ *       n - 1 >= N, and the universe holds `sig` with that first or last base another
+ *       one than r: the other genome has n - 1 of r there and that base beside them,
+ *       and the read that gains a base in the run shows `sig`. This k-mer is one
+ *       substitution from `sig`, so isTwoSafe has refused the candidate already where
+ *       the substitution margin is on; it is asked here so that the answer does not
+ *       depend on that margin.
+ * A run at an end of `sig` is no neighbour by a base lost: the read that loses a base
+ * of the longer run shows, where its k-mer ends in the run, a k-mer of its own genome.
+ * So at --run-margin=N a run of N - 1 or N bases inside `sig` is asked about (a)
+ * alone, a longer one about (b) as well, and a run at an end from N + 1 bases on.
+ *
+ * Like isTwoSafe the test asks the distinct filter, which holds presence and not
+ * which reference: a neighbour inside the candidate's own reference, or inside its
+ * own node at a tree level, refuses it as well, and a false positive of the filter
+ * refuses a candidate and never admits one. The answer is the same for `sig` and for
+ * its reverse complement (the filter's hash is canonical). What is not asked: a run
+ * of the other genome that begins or ends a contig or lies in a contig shorter than
+ * k (a contig of k - 1 bases has no k-mer for the filter to hold, and a read of it
+ * that gains a base shows one), an insertion or deletion that is no step of a run of
+ * N or more (N = 1, every base, is not taken: uniqsketch.cpp), and a tandem repeat of
+ * a longer unit.
+ *
+ * A caller walking overlapping candidates can say which run to ask about first, as
+ * with isTwoSafe's hint: the candidates beside one that was refused for a run hold
+ * that run too, with the neighbour's next k-mer, until their k-mer begins or ends in
+ * it. innerRunNeighbour is the question for one run, and `inner` gives the run of a
+ * refusal by (a) or (b) back: its bases are sig[inner->first, inner->second), and
+ * {0, 0} says that there is none (no neighbour, or one by (c)).
+ *
+ * @param sig  Candidate signature (length cfg.kmerLen).
+ * @param dbFilter  Distinct Bloom filter over all universe k-mers.
+ * @param inner  Optional, out: the run inside `sig` at which a neighbour was found.
+ * @return True if the universe holds such a neighbour (the candidate is not usable).
+ */
+inline bool hasRunNeighbour(const UniqSketchConfig& cfg, const std::string& sig, const BloomFilter& dbFilter,
+                            std::pair<size_t, size_t>* inner = nullptr) {
+    static const char BASES[4] = {'A', 'C', 'G', 'T'};
+    const size_t least = cfg.runMargin, k = cfg.kmerLen;
+    if (inner) *inner = {0, 0};
+    if (least == 0 || sig.size() != k) return false;
+    std::string probe;                                    // a k-mer, or the k + 1 bases of (a)
+    for (size_t i = 0, j; i < k; i = j) {
+        for (j = i + 1; j < k && sig[j] == sig[i]; ++j) {}
+        if (i > 0 && j < k) {
+            if (innerRunNeighbour(least, sig, i, j, dbFilter, probe)) {
+                if (inner) *inner = {i, j};
+                return true;
+            }
+        } else if (j - i >= least + 1) {
+            // (c) the base of sig at the run's end of the k-mer, replaced
+            for (const size_t at : {size_t(0), k - 1}) {
+                if (at == 0 ? i != 0 : j != k) continue;
+                probe = sig;
+                for (char b : BASES) {
+                    if (b == sig[i]) continue;
+                    probe[at] = b;
+                    if (dbFilter.contains(probe.c_str())) return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+/**
  * A reference's candidates as selection takes them: the candidate file `fPath`
  * read back (readCandidates) and held against this build's k and against the
  * reference as it is now, with the reference's contigs, split as checkRef split
@@ -1605,9 +1725,10 @@ SketchStat getUniqSet(const UniqSketchConfig& cfg, const std::string& fPath, uns
     //
     // Candidates are examined lazily, and only as far as needed: a window is
     // walked in position order until one candidate is usable (low-complexity
-    // and homopolymer filters, and the margin when cfg.minMargin >= 2; see
-    // examine for the order they are tested in), so a dense window costs one
-    // margin check and a sparse one at most its size.
+    // and homopolymer filters, the run margin when cfg.runMargin is set, and
+    // the margin when cfg.minMargin >= 2; see examine for the order they are
+    // tested in), so a dense window costs one margin check and a sparse one at
+    // most its size.
     // In soft-margin mode a window with no 2-safe candidate takes its first
     // margin-1 one; strict mode leaves it empty.
     const size_t total = cands.size();
@@ -1648,6 +1769,23 @@ SketchStat getUniqSet(const UniqSketchConfig& cfg, const std::string& fPath, uns
     // covers that base probes it first (isTwoSafe's hint).
     uint32_t failRun = UINT32_MAX;
     uint64_t failBase = 0;
+    // Where the run margin last refused a candidate for a run inside it
+    // (hasRunNeighbour, (a) and (b)): the bases [nearBegin, nearEnd) of contig
+    // nearRun. The candidates that follow hold the same run, nearly all of them
+    // beside the neighbour's next k-mer, until their k-mer begins in it. Each is
+    // asked about that run first and refused on it: left to the order below it
+    // would first pass the margin's 3k probes, as a k-mer that differs from the
+    // other genome by a base of a run mostly does, and then be refused all the
+    // same. The candidates picked are the same, because the question is put only
+    // to a candidate of that contig whose k-mer holds the run with a base before
+    // it and a base behind it, and is then the one hasRunNeighbour puts for that
+    // run. innerRunNeighbour takes the bases it is given for a run of the
+    // signature: asked of a candidate of another contig, of a k-mer that begins
+    // or ends in the run, or at the offsets of the other strand, it would ask
+    // about a run that is not there and could refuse a candidate the rule keeps.
+    uint32_t nearRun = UINT32_MAX;
+    uint64_t nearBegin = 0, nearEnd = 0;
+    std::string nearProbe;
     // 0: unusable; 1: usable, margin 1 (or margin not required); 2: usable, 2-safe.
     //
     // `exact` says whether the caller needs to tell 0 from 1 when the margin is
@@ -1664,12 +1802,30 @@ SketchStat getUniqSet(const UniqSketchConfig& cfg, const std::string& fPath, uns
         const Cand& c = cands[i];
         const std::string fwd = contigs[c.run].substr(c.pos, cfg.kmerLen);
         useq = get_canonical(fwd);
-        auto unusable = [&]() { return lowComplexity(cfg, useq) || hasLongHomopolymer(cfg, useq); };
-        if (!checkMargin) return unusable() ? 0 : 1;
-        if (exact && unusable()) return 0;
         // The signature is the canonical k-mer: an offset into it counts from the
         // other end of the candidate when the canonical form is the reverse complement.
         const bool rc = (useq != fwd);
+        const size_t k = cfg.kmerLen;
+        if (cfg.runMargin != 0 && nearRun == c.run && c.pos < nearBegin && nearEnd < c.pos + k) {
+            const size_t b = nearBegin - c.pos, e = nearEnd - c.pos;      // the run in the candidate as the contig has it
+            if (innerRunNeighbour(cfg.runMargin, useq, rc ? k - e : b, rc ? k - b : e, dbFilter, nearProbe)) return 0;
+        }
+        // The run margin is asked last, and with the others only of a candidate that
+        // has passed the substitution margin wherever the caller needs no exact
+        // answer: it probes the filter, a memory round trip for every k-mer it asks.
+        auto unusable = [&]() {
+            if (lowComplexity(cfg, useq) || hasLongHomopolymer(cfg, useq)) return true;
+            std::pair<size_t, size_t> inner;
+            if (!hasRunNeighbour(cfg, useq, dbFilter, &inner)) return false;
+            if (inner.second != 0) {
+                nearRun = c.run;
+                nearBegin = c.pos + (rc ? k - inner.second : inner.first);
+                nearEnd = c.pos + (rc ? k - inner.first : inner.second);
+            }
+            return true;
+        };
+        if (!checkMargin) return unusable() ? 0 : 1;
+        if (exact && unusable()) return 0;
         const int last = static_cast<int>(cfg.kmerLen) - 1;
         int at = -1;
         if (failRun == c.run && failBase >= c.pos && failBase - c.pos < cfg.kmerLen) {
@@ -1963,8 +2119,8 @@ void buildSketch(const UniqSketchConfig& cfg, const std::string& statFile, const
         if (refCandidates[i] == 0 || coarse) continue;
         if (++consumed > namedMax) continue;
         std::cerr << "Warning: " << getBaseId(refPath[i]) << ": no signatures selected from "
-                  << refCandidates[i] << " unique k-mer(s) (entropy, homopolymer or margin "
-                     "filter consumed the pool)"
+                  << refCandidates[i] << " unique k-mer(s) (entropy, homopolymer"
+                  << (cfg.runMargin ? ", margin or run-margin" : " or margin") << " filter consumed the pool)"
                   << (cfg.treeBuild ? "; it has no leaf signatures of its own\n"
                                     : "; it can never be reported\n");
     }
@@ -1981,11 +2137,23 @@ void buildSketch(const UniqSketchConfig& cfg, const std::string& statFile, const
                   << " references hold no leaf signatures; they are reachable only through"
                      " within-group signatures and family rows\n";
     } else {
+        // What would reach them is said for each margin in force, side by side,
+        // because which filter consumed a pool is not known here: the remedies of
+        // the substitution margin, and before them that of the run margin when a
+        // pool that held candidates gave no signature. So a remedy is named where
+        // it reaches nothing: a lower --min-margin where the run margin alone
+        // consumed the pool, a larger --run-margin where another filter did, and
+        // at N = k - 1, the largest N. A pool that was empty to begin with is not
+        // the run margin's doing: with nothing but such pools it is not named.
+        const bool margin = cfg.strictMargin || cfg.minMargin >= 2;
+        const bool run = cfg.runMargin != 0 && consumed != 0;
         std::cerr << noSignature << " of " << refSelected.size()
                   << " references hold no signatures and can never be reported";
-        if (cfg.strictMargin || cfg.minMargin >= 2) {
-            std::cerr << "; a lower --min-margin, dropping --strict-margin or a --tree index"
-                         " (which adds within-group signatures and family-level calls) would reach them";
+        if (margin || run) {
+            std::cerr << ";";
+            if (run) std::cerr << " a larger --run-margin or none," << (margin ? "" : " or");
+            if (margin) std::cerr << " a lower --min-margin, dropping --strict-margin or";
+            std::cerr << " a --tree index (which adds within-group signatures and family-level calls) would reach them";
         }
         std::cerr << "\n";
     }

@@ -320,6 +320,8 @@ A list of files containing file names in each row can be passed with @ prefix.
       --min-margin=N    min Hamming distance of signatures to other references (1=off, 2) [1; 2 with --tree]
       --max-homopolymer=N  drop signatures with a homopolymer run > N bp (0=off) [0]
       --strict-margin   enforce --min-margin as a hard requirement (no margin-1 fallback) [on with --tree unless --min-margin=1]
+      --run-margin=N    drop signatures that a read of another reference shows after one base gained or lost in
+                        a single-base run of N bp or more of that reference (0=off; N from 2 to k-1; see below) [0]
       --circular        references are circular: also take the k-1 k-mers spanning each contig's end-to-start join
       --no-group-signatures  do not build within-group leaf signatures (with --tree)
       --node-carriers=N fill a tree node's signature quota, when its node-unique k-mers leave it short,
@@ -444,13 +446,105 @@ index of the 5493 genomes or of several species was built with a cap of 8.
 The filter applies wherever signatures are selected, so it covers clustered
 (`--cluster`) builds and every level of a `--tree` build on the same terms.
 
+`--run-margin=N` refuses a signature that a read of another reference shows after one
+base gained or lost in a single-base run of N bases or more of that reference. It is the
+counterpart of `--min-margin=2` for the insertion or deletion that a sequencer makes by
+habit: a run of one base read a base too long or too short, the more often the longer the
+run. `--min-margin=2` does not see it. A k-mer that tells two close genomes apart by the
+length of a run is unique, no k-mer of the other genome is one substitution away from it,
+and it is what a read of the other genome shows when it misreads that run.
+
+N counts the bases of the run as the other reference has it, the run that is misread,
+because the rate of the error goes with that length. A candidate with a run of n bases
+that has a base of the candidate on either side is refused when the references hold
+
+- the candidate's sequence with that run one base longer, and n + 1 >= N (a read of it
+  that loses a base of the run shows the candidate), or
+- the candidate's sequence with that run one base shorter, and n - 1 >= N (a read of it
+  that gains a base in the run shows the candidate).
+
+A candidate whose first or last n bases are a run, with n - 1 >= N, is refused when the
+references hold it with that first or last base replaced by another: the other
+reference's run of n - 1 then ends one base before the k-mer does, and a read that gains
+a base in it shows the candidate. (`--min-margin=2` refuses this one by itself, the two
+k-mers being one substitution apart.) So `--run-margin=5` asks of a run of 4 or 5 bases
+of a candidate whether the references hold it with 5 or 6, and of a run of 6 or more
+whether they hold it one base longer or one base shorter. Nothing else is asked: not a
+base gained or lost that is no step of a run of N or more (N = 1, every base, is not
+taken), not a unit of a tandem repeat, not a run that begins or ends a contig of the
+other reference or lies in a contig of it shorter than k.
+
+"The references hold" is asked of the Bloom filter of all their k-mers, as for
+`--min-margin`: the sequence one base longer through its two k-mers, the one a base
+shorter through the eight k-mers that have it behind a base or before one. The answer
+therefore errs towards refusing: a neighbour inside the candidate's own reference
+refuses it too, and at a level of a tree so does one inside its own node.
+
+The option is off by default (`0`) and takes N from 2 to k - 1. It holds wherever
+signatures are selected: for the leaf sketch, the node levels with their carried pools
+and the within-group signatures of a `--tree` build, and in flat and `--cluster` builds,
+whatever `--min-margin` and `--strict-margin` are. It is a requirement and not a
+preference: a window whose candidates all have such a neighbour gets no signature, and a
+reference whose unique k-mers all have one gets none of its own (in a tree index it is
+then reported through within-group signatures or a family row, or by no query
+when it has neither, as when the thresholds join it with no other reference;
+the build's `Reachability` line and `reachability.tsv` say which, and a `--tree`
+build that ends without a signature at any level is an error, as the paragraph
+on `-e` above says). A flat build cannot report such
+a reference: its warning `no signatures selected from <n> unique k-mer(s)` names the run
+margin among the filters that consumed the pool, and the build's last line says what
+would reach the references without signatures, a larger `--run-margin` or none before
+the rest. Neither line knows which filter consumed a pool: the last line names the
+remedies of the margins that are in force, and with the option on a larger
+`--run-margin` or none whenever a reference that had unique k-mers ends without a
+signature. That is named also where the entropy filter, the homopolymer filter or the
+substitution margin took them all, where a larger N reaches nothing, and at N = k - 1,
+above which there is no N. A tree build records the
+option in `build_params.tsv` as a line `run_margin`, written only when it is given, which
+`querysketch` reads back; no rule of the query depends on it.
+
+**Choosing N.** Measured outside the repository on the validation sets (3 December 2026)
+with reads that carry run-length errors at the rates of real NextSeq 2000 reads of a
+phage: per read that spans a run of 4, 5, 6 and 7 bases, a base lost in 2.2e-05, 9.7e-05,
+2.2e-04 and 7.8e-04 of them and a base gained in 3.7e-06, 1.5e-05, 1.1e-04 and 3.1e-04.
+One *E. coli* genome alone at about 165x then has 17, 65 and 131 false strain rows over 8
+genomes on the 120-, 1000- and 5493-genome tree indexes built without the option, and
+none when its reads carry no such error. With the option (120 / 1000 / 5493 genomes; a
+dash where no index was built or queried):
+
+| `--run-margin` | leaf signatures lost | references that keep no signature of their own | false strain rows left | strain rows lost over the 280 validation mixtures, whose reads carry no such error |
+|---|---|---|---|---|
+| 4 | 2.2 % / 5.7 % / - | 0 / 9 / - | 0 / 1 / - | 1 / 1 / - |
+| 5 | 1.8 % / 4.4 % / 6.1 % | 0 / 8 / 39 | 0 / 1 / 7 | 1 / 1 / 57 |
+| 6 | 1.3 % / 2.8 % / 3.5 % | 0 / 5 / 32 | 0 / 8 / 25 | 0 / 0 / 0 |
+| 7 | 0.8 % / 1.5 % / 1.7 % | 0 / 4 / 24 | 0 / 11 / 48 | 0 / 0 / 0 |
+
+On the 120 and 1000 genomes 5 leaves the false rows that 4 leaves (0 and 1) for fewer
+signatures. On the 5493 genomes no index was built at 4; 5 leaves 7 of the 131 there,
+three of them made by a base lost in a run of four, which 4 asks about and 5 does not,
+and 6 leaves 25. 6 leaves 8 on the 1000 genomes where 5 leaves 1, and what separates
+the two values is a run of 5 bases misread. 5 is also where a strain can lose its row.
+The 57 rows lost on the 5493 genomes are those of one genome
+of the mixtures, whose 74 leaf signatures there all hold one run of four bases where
+another reference has five; 38 of the 57 are answered by a family row. At 6 and at 7 that
+genome keeps its signatures, and no row of the 280 mixtures is lost on any of the three
+sets. Real NextSeq 2000 reads of phage AWS_Ec112, queried on the 8-phage index, have one
+false strain row without the option and at 7, from one read that gained a base in a run
+of 6, and none at 4, 5 and 6. What the option takes are the signatures that tell close
+references apart by the length of a run, so its cost grows with the density of the set,
+and a reference told from a relative by nothing else keeps a family row only. Selection
+does about the same work with the option as without: on 120 genomes its phases take
+9.2 s at 5 for 8.9 s, and at three node levels of the 5493 genomes it examines 1.2 to
+1.4 % more candidates at 5.
+
 With `--tree=T1,T2,...`, `uniqsketch` builds a hierarchical index instead of a flat
 sketch: references are clustered at each threshold (sorted descending, so the first
 is the coarsest level) into a nested tree. The tree is written to
 `<outdir>/tree_index.tsv`, a coarse sketch per level to
 `<outdir>/sketch_level_<L>.tsv`, the selection parameters (`k`, `-c`, margin,
-homopolymer filter, thresholds, Bloom filter layout, and the entropy threshold in a
-line `entropy` when it is not the default) to `<outdir>/build_params.tsv`, and the
+homopolymer filter, thresholds, Bloom filter layout, the entropy threshold in a
+line `entropy` when it is not the default, and the run margin in a line
+`run_margin` when `--run-margin` is given) to `<outdir>/build_params.tsv`, and the
 full-resolution leaf sketch to `-o`. Query it with `querysketch --tree=DIR`
 (pointing at that output directory) together with `--ref` set to the leaf sketch;
 the query narrows candidates from the coarsest level down to individual references.
@@ -1166,8 +1260,10 @@ In short: flat for full resolution on a reference set small enough to query
 directly, `--tree` for full resolution with the search narrowed, and `--cluster`
 only when you accept representative-level answers.
 
-**`--max-homopolymer` and `--min-margin`.** Both are meant to harden signatures
-against read errors and are described in detail above. `--max-homopolymer` is off by
+**`--max-homopolymer`, `--min-margin` and `--run-margin`.** All three are meant
+to harden signatures against read errors and are described in detail above;
+`--run-margin` is off by default, and the table under it says what each value
+cost and removed on the validation sets. `--max-homopolymer` is off by
 default and no value is recommended: a cap of 6 costs 3.2 % of the leaf signatures
 of the 120-genome *E. coli* index and one of 39 detections at 0.01 %, far more
 k-mer positions in AT-rich genomes, and no read set has shown what it buys; a cap
