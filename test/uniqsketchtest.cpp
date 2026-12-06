@@ -1158,6 +1158,56 @@ void testLowComplexity() {
     assert(lowComplexity(cfg, sig1) == true);
     assert(lowComplexity(cfg, sig2) == false);
 
+    // The answer is defined for every string. A byte other than A, C, G, T makes the
+    // k-mer low-complexity wherever it stands: among the first three bases its
+    // count went past the counters (the sanitizers of the CI stop there), and
+    // further on the k-mer was judged as another one, which sig2 with a run of T
+    // in it passes. A string of 2000 bases, longer than any k in use, is asked
+    // first and is judged the same way.
+    const std::string longSig = [] {
+        std::string s;
+        uint64_t x = 81;
+        for (int i = 0; i < 2000; i++) { x = x * 6364136223846793005ULL + 1442695040888963407ULL; s += "ACGT"[x >> 62]; }
+        return s;
+    }();
+    UniqSketchConfig longCfg;
+    longCfg.kmerLen = static_cast<unsigned>(longSig.size());
+    assert(lowComplexity(longCfg, longSig) == false);
+    for (const size_t at : {size_t(0), size_t(1), size_t(2), size_t(3), size_t(4), size_t(5), size_t(40), size_t(80)}) {
+        // The last four are the bytes that ntHash has a seed for beside the letters: a
+        // k-mer of a reference that holds one of them is hashed, is a candidate, and
+        // selection asks about it (the rule-stack test builds such a reference).
+        for (const char other : {'N', 'n', 'U', '-', '*', ' ', '\0', '\xff', '\x01', '\x03', '\x04', '\x07'}) {
+            std::string withOther = longSig;
+            withOther[at] = other;
+            assert(lowComplexity(longCfg, withOther) == true);
+            withOther = sig2;
+            withOther[at] = other;
+            assert(lowComplexity(cfg, withOther) == true);
+        }
+    }
+    // Lower case is the same base, and the answer the same.
+    std::string lower = sig2;
+    for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    assert(lowComplexity(cfg, lower) == false);
+    lower = sig1;
+    for (size_t i = 0; i < lower.size(); i += 2) lower[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(lower[i])));
+    assert(lowComplexity(cfg, lower) == true);
+    // A string without a k'-mer for every k' up to kRange has no aggregate: low-complexity,
+    // as every string is for a k of kRange or less. One of kRange bases has its aggregate.
+    assert(cfg.kRange == 5);
+    for (size_t n = 0; n < cfg.kRange; n++) assert(lowComplexity(cfg, sig2.substr(0, n)) == true);
+    UniqSketchConfig loose = cfg;
+    loose.entropyThreshold = 0.25;                          // ACGTA: 1.92 + 2 + 1.58 + 1 + 0 = 6.5 bits of 24.55
+    assert(lowComplexity(loose, "ACGTA") == false && lowComplexity(loose, "AAAAA") == true);
+    UniqSketchConfig tiny = loose;
+    tiny.kmerLen = 5;
+    assert(lowComplexity(tiny, "ACGTA") == true && lowComplexity(tiny, sig2) == true);
+    // Nor has any string for a kRange the counters are not sized for.
+    UniqSketchConfig wide = cfg;
+    wide.kRange = 6;
+    assert(lowComplexity(wide, sig2) == true);
+
     std::cerr << "PASSED: Test lowComplexity\n";
 }
 
