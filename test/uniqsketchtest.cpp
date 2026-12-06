@@ -1162,8 +1162,8 @@ void testLowComplexity() {
     // k-mer low-complexity wherever it stands: among the first three bases its
     // count went past the counters (the sanitizers of the CI stop there), and
     // further on the k-mer was judged as another one, which sig2 with a run of T
-    // in it passes. A string of 2000 bases, longer than any k in use, is asked
-    // first and is judged the same way.
+    // in it passes. A string of 2000 bases is asked first: one longer than the
+    // table of c log2 c serves takes the sum whose counters those are.
     const std::string longSig = [] {
         std::string s;
         uint64_t x = 81;
@@ -1209,6 +1209,146 @@ void testLowComplexity() {
     assert(lowComplexity(wide, sig2) == true);
 
     std::cerr << "PASSED: Test lowComplexity\n";
+}
+
+// lowComplexity answers from a table (EntropyTable) what the sum it always took
+// (aggregateEntropy) answers, for every string and every threshold: by the table's
+// sum where that is clear of the threshold, by the old sum within the guard and for
+// a string longer than the table serves.
+void testEntropyTable() {
+    std::cerr << "START: Test lowComplexity from the table of c log2 c... \t";
+    uint64_t x = 2026;
+    auto next = [&x]() { x = x * 6364136223846793005ULL + 1442695040888963407ULL; return x >> 33; };
+    // Low-complexity in places: random stretches between tandem repeats of period 1
+    // to 12, with a substitution every few bases or none, so that the rate falls
+    // anywhere between 0 and the highest, the thresholds' neighbourhood included.
+    auto sequence = [&](size_t n, bool plain) {
+        std::string s;
+        while (s.size() < n) {
+            if (plain || next() % 4 == 0) {
+                for (size_t len = plain ? n : 5 + next() % 60; len > 0; len--) s += "ACGT"[next() % 4];
+            } else {
+                std::string unit;
+                for (size_t p = 1 + next() % 12; p > 0; p--) unit += "ACGT"[next() % 4];
+                const size_t len = 5 + next() % 120, every = 2 + next() % 12;
+                for (size_t i = 0; i < len; i++) s += (every < 10 && next() % every == 0) ? "ACGT"[next() % 4] : unit[i % unit.size()];
+            }
+        }
+        s.resize(n);
+        return s;
+    };
+    const EntropyTable table;
+    size_t compared = 0, refused = 0;
+    for (const unsigned k : {6u, 7u, 21u, 31u, 81u, 150u, 1024u, 1025u, 1500u}) {
+        for (const double threshold : {0.5, 0.65, 0.8, 0.9}) {
+            UniqSketchConfig cfg;
+            cfg.kmerLen = k;
+            cfg.entropyThreshold = threshold;
+            for (int i = 0; i < (k <= 150 ? 1500 : 40); i++) {
+                const std::string sig = sequence(k, i % 3 == 0);
+                const bool expected = aggregateEntropy(cfg, sig) / cfg.maxEntropy() <= threshold;
+                assert(lowComplexity(cfg, sig) == expected);
+                ++compared;
+                refused += expected;
+            }
+        }
+    }
+    assert(refused > compared / 20 && refused < compared - compared / 20);      // both answers, many times
+
+    // At the threshold. The two sums are not the same double for most strings, so
+    // the table's alone would answer otherwise than the old sum for a threshold set
+    // on the string's own rate, or one double below it; within the guard the old sum
+    // decides, and beyond it the two agree.
+    size_t apart = 0;
+    for (const unsigned k : {31u, 81u}) {
+        UniqSketchConfig cfg;
+        cfg.kmerLen = k;
+        for (int i = 0; i < 300; i++) {
+            const std::string sig = sequence(k, i % 3 == 0);
+            const double exact = aggregateEntropy(cfg, sig) / cfg.maxEntropy();
+            const double fromTable = table.aggregate(sig.data(), sig.size(), cfg.kRange) / cfg.maxEntropy();
+            assert(std::fabs(fromTable - exact) < 1e-12);
+            apart += fromTable != exact;
+            for (const double t : {exact, std::nextafter(exact, -1.0), std::nextafter(exact, 2.0), fromTable,
+                                   std::nextafter(fromTable, -1.0), std::nextafter(fromTable, 2.0),
+                                   exact - 5e-10, exact + 5e-10, exact - 2e-9, exact + 2e-9}) {
+                cfg.entropyThreshold = t;
+                assert(lowComplexity(cfg, sig) == (exact <= t));
+            }
+        }
+    }
+    assert(apart > 100);
+
+    // To the end of the table. A k'-mer met for the (c+1)-th time takes step[c], and
+    // the strings above meet none more than a few hundred times, so a table that is
+    // wrong from some count on would pass them. One base repeated n times is a single
+    // 1-mer met n times: its sum is all of step[0] to step[n - 1], and its aggregate is
+    // 0 only if they add up to n log2(n). Every length the table serves is asked, so
+    // that each entry of step and of log2of is the last one of a sum; with one other
+    // base in the string the counts stop short of its length by a few to many.
+    for (unsigned n = 6; n <= EntropyTable::LONGEST; n++) {
+        UniqSketchConfig cfg;
+        cfg.kmerLen = n;
+        std::string s(n, "ACGT"[n % 4]);
+        assert(aggregateEntropy(cfg, s) == 0.0);
+        assert(std::fabs(table.aggregate(s.data(), n, cfg.kRange)) < 1e-10);
+        const size_t at = next() % n;
+        s[at] = "ACGT"[(n + 1 + next() % 3) % 4];
+        assert(std::fabs(table.aggregate(s.data(), n, cfg.kRange) - aggregateEntropy(cfg, s)) < 1e-10);
+    }
+    // And the answers there, for strings of 300 to 1024 bases whose k'-mers are met
+    // hundreds of times: one base throughout, the same but for up to three bases, nine
+    // bases in ten one base, and two letters at random. Each is asked at its own rate,
+    // 2e-9 to either side of it (beyond the guard, where the table alone answers), and
+    // at 0.65 and 0.1.
+    size_t highLow = 0, highClear = 0;
+    for (const unsigned n : {300u, 513u, 800u, 1000u, 1023u, 1024u}) {
+        UniqSketchConfig cfg;
+        cfg.kmerLen = n;
+        std::vector<std::string> strings;
+        for (const char base : {'A', 'C', 'G', 'T'}) {
+            std::string s(n, base);
+            strings.push_back(s);
+            for (int others = 1; others <= 3; others++) {
+                const size_t at = next() % n;
+                s[at] = "ACGT"[next() % 4];
+                strings.push_back(s);
+            }
+        }
+        for (int i = 0; i < 20; i++) {
+            std::string s(n, 'A');
+            for (char& c : s) c = next() % 10 ? "GC"[i % 2] : "ACGT"[next() % 4];
+            strings.push_back(s);
+        }
+        for (int i = 0; i < 20; i++) {
+            std::string s(n, 'A');
+            for (char& c : s) c = "AT"[next() % 2];
+            strings.push_back(s);
+        }
+        for (const std::string& s : strings) {
+            const double aggregate = aggregateEntropy(cfg, s);
+            assert(std::fabs(table.aggregate(s.data(), s.size(), cfg.kRange) - aggregate) < 1e-10);
+            const double exact = aggregate / cfg.maxEntropy();
+            for (const double t : {exact, exact + 2e-9, exact - 2e-9, 0.65, 0.1}) {
+                cfg.entropyThreshold = t;
+                assert(lowComplexity(cfg, s) == (exact <= t));
+                (exact <= t ? highLow : highClear) += 1;
+            }
+        }
+    }
+    assert(highLow > 600 && highClear > 400);                                    // both answers, many times
+
+    // What the table gives where the aggregate is known: none for a single base
+    // repeated, and for ACGT repeated the 2 bits of its bases and of its four
+    // 2-mers, 3-mers, 4-mers and 5-mers, less what the 81 bases are short of
+    // whole repeats.
+    assert(std::fabs(table.aggregate(std::string(81, 'G').data(), 81, 5)) < 1e-12);
+    std::string acgt;
+    for (int i = 0; i < 81; i++) acgt += "ACGT"[i % 4];
+    UniqSketchConfig cfg;
+    assert(std::fabs(table.aggregate(acgt.data(), 81, 5) - aggregateEntropy(cfg, acgt)) < 1e-12);
+    assert(table.aggregate(acgt.data(), 81, 5) > 9.99 && table.aggregate(acgt.data(), 81, 5) < 10.0);
+    std::cerr << "PASSED: Test lowComplexity from the table of c log2 c\n";
 }
 
 void testHasLongHomopolymer() {
@@ -2209,6 +2349,7 @@ int main() {
     testHeaderWithoutName();
     testBuildSketch(cfg);
     testLowComplexity();
+    testEntropyTable();
     testHasLongHomopolymer();
     testGetCanonical();
     testGetBaseId();

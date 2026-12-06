@@ -1106,46 +1106,18 @@ bool hasLongHomopolymer(const UniqSketchConfig& cfg, const std::string& signatur
 }
 
 /**
- * Check a signature for low-complexity content using aggregate Shannon entropy.
+ * The aggregate entropy of a string, in bits: the sum over k' = 1..kRange of the
+ * Shannon entropy of its k'-mer spectrum, each from a scan of the spectrum's 4^k'
+ * counters with one logarithm for every k'-mer present (194 on average for an
+ * 81-mer of a genome). This is the sum lowComplexity always took, and the one it
+ * still takes where the table (EntropyTable) does not decide.
  *
- * The answer is defined for every string. Where the aggregate is not, the string is
- * low-complexity, which is the answer that keeps it out of a sketch:
- *   - a string that holds a byte other than A, C, G, T (either case). For most
- *     such bytes no pass of the build hands the k-mer on: forEachNtHash gives a
- *     k-mer with an N, another IUPAC letter or a gap no hash and starts again
- *     behind the byte, so it is no candidate. The bytes 0x01, 0x03, 0x04 and 0x07
- *     are another matter: ntHash's seed table has a seed for them (the slots it
- *     reads the complements of A, C, T and G from), so a k-mer of a reference
- *     whose sequence holds one of them is hashed, is a candidate, and comes here
- *     from selection with the byte as it stands, or as the N that get_canonical
- *     makes of it. The spectra have no place for either: b2f gives 0xFF for it,
- *     and the first k'-mer of a spectrum was counted without a mask. With the
- *     byte among the first three bases the count went to a counter past the 1024,
- *     up to 258 kB beyond them on the stack, and the build ended in a segmentation
- *     fault; with the byte further on, it and the three bases before it were
- *     counted as T, the k-mer passed as that other k-mer, and the sketch got a
- *     signature with the byte or the N in it, which querysketch refuses to load.
- *     Refused here, such a k-mer is never a signature, and the reference gets
- *     its signatures from the k-mers beside it;
- *   - a string of fewer than kRange bases, which lacks a k'-mer for some k', as
- *     every string has been low-complexity for a k of kRange or less;
- *   - any string for a kRange above 5, which the counters are not sized for
- *     (kRange is 5 and no option sets it).
- *
- * @param signature  Signature sequence to check.
- * @return True if the signature is low-complexity, false otherwise.
+ * For a string lowComplexity has not answered already: kRange bases or more, of
+ * A, C, G, T only, and a kRange of 5 at most.
  */
-bool lowComplexity(const UniqSketchConfig& cfg, const std::string& signature) {
+inline double aggregateEntropy(const UniqSketchConfig& cfg, const std::string& signature) {
     // Max spectrum size for kRange=5 is 4^5 = 1024
-    static constexpr unsigned MAX_RANGE = 5;
     static constexpr unsigned MAX_SPEC = 1024;
-    if (cfg.kmerLen <= cfg.kRange || cfg.kRange > MAX_RANGE || signature.size() < cfg.kRange) {
-        return true;
-    }
-    for (const char base : signature) {
-        if (b2f[static_cast<unsigned char>(base)] > 3) return true;
-    }
-
     unsigned kmerSpec[MAX_SPEC];
 
     double aggEntropy = 0.0;
@@ -1177,7 +1149,122 @@ bool lowComplexity(const UniqSketchConfig& cfg, const std::string& signature) {
         }
         aggEntropy += entropy;
     }
-    return (aggEntropy / cfg.maxEntropy() <= cfg.entropyThreshold);
+    return aggEntropy;
+}
+
+/**
+ * The aggregate entropy without a logarithm at run time.
+ *
+ * The entropy of a spectrum of n k'-mers with counts c is log2(n) - sum(c log2 c) / n.
+ * A k'-mer met for the (c+1)-th time adds (c+1) log2(c+1) - c log2(c) to that sum,
+ * which is one entry of a table, so the five sums are taken in one pass over the
+ * string, the k'-mer that ends at a base being the low 2k' bits of one rolling
+ * code, and no counter is read back: 395 table entries and five divisions for an
+ * 81-mer, where aggregateEntropy reads 1364 counters back and takes its 194
+ * logarithms.
+ *
+ * The two sums differ by their rounding and by nothing else. Each addition rounds
+ * by at most 2^-53 of a partial sum that n log2(n) bounds, so for a string of up
+ * to LONGEST bases each sum is within 1e-11 bit of the aggregate, and the two
+ * rates, the sums over maxEntropy() (14.58 bits or more), are within 2e-12 of
+ * each other; the largest difference seen is 2e-14 bit over 18.5 million 81-mers
+ * of 320 genomes. GUARD is 500 times that bound: lowComplexity takes this sum's
+ * answer only for a rate that is not within GUARD of the threshold, and
+ * aggregateEntropy's otherwise, so its answer is the one aggregateEntropy gives,
+ * for every string and every threshold.
+ */
+struct EntropyTable {
+    static constexpr unsigned LONGEST = 1024;       // bases of the longest string the table serves
+    static constexpr unsigned MAX_RANGE = 5;        // k' = 1..5: 4 + 16 + 64 + 256 + 1024 counters
+    static constexpr double GUARD = 1e-9;           // of the rate, the aggregate over maxEntropy()
+
+    double step[LONGEST];                           // step[c] = (c + 1) log2(c + 1) - c log2(c)
+    double log2of[LONGEST + 1];                     // log2of[n] = log2(n) for n >= 1
+
+    EntropyTable() {
+        double below = 0.0;                         // c log2(c) of the count before: 0 for 0 and for 1
+        log2of[0] = 0.0;
+        for (unsigned c = 0; c < LONGEST; c++) {
+            log2of[c + 1] = std::log2(static_cast<double>(c + 1));
+            const double here = (c + 1) * log2of[c + 1];
+            step[c] = here - below;
+            below = here;
+        }
+    }
+
+    /**
+     * The aggregate entropy of the n bases at s, for kRange <= n <= LONGEST,
+     * kRange <= MAX_RANGE and bases A, C, G, T only (as for aggregateEntropy).
+     */
+    double aggregate(const char* s, size_t n, unsigned kRange) const {
+        static const unsigned first[MAX_RANGE] = {0, 4, 20, 84, 340};      // where the counters of the k'-mers begin
+        uint16_t count[4 + 16 + 64 + 256 + 1024];
+        std::memset(count, 0, sizeof count);
+        double sum[MAX_RANGE] = {0.0, 0.0, 0.0, 0.0, 0.0};                  // sum(c log2 c) of each spectrum so far
+        unsigned code = 0;
+        for (size_t i = 0; i < n; i++) {
+            code = ((code << 2) | b2f[static_cast<unsigned char>(s[i])]) & 1023u;
+            const unsigned ends = i + 1 < kRange ? static_cast<unsigned>(i + 1) : kRange;   // the k'-mers that end here
+            for (unsigned k = 0; k < ends; k++) {
+                uint16_t& c = count[first[k] + (code & ((4u << (2 * k)) - 1))];
+                sum[k] += step[c];
+                ++c;
+            }
+        }
+        double aggEntropy = 0.0;
+        for (unsigned k = 0; k < kRange; k++) {
+            const size_t kmers = n - k;
+            aggEntropy += log2of[kmers] - sum[k] / static_cast<double>(kmers);
+        }
+        return aggEntropy;
+    }
+};
+
+/**
+ * Check a signature for low-complexity content using aggregate Shannon entropy.
+ *
+ * The answer is defined for every string. Where the aggregate is not, the string is
+ * low-complexity, which is the answer that keeps it out of a sketch:
+ *   - a string that holds a byte other than A, C, G, T (either case). For most
+ *     such bytes no pass of the build hands the k-mer on: forEachNtHash gives a
+ *     k-mer with an N, another IUPAC letter or a gap no hash and starts again
+ *     behind the byte, so it is no candidate. The bytes 0x01, 0x03, 0x04 and 0x07
+ *     are another matter: ntHash's seed table has a seed for them (the slots it
+ *     reads the complements of A, C, T and G from), so a k-mer of a reference
+ *     whose sequence holds one of them is hashed, is a candidate, and comes here
+ *     from selection with the byte as it stands, or as the N that get_canonical
+ *     makes of it. The spectra have no place for either: b2f gives 0xFF for it,
+ *     and the first k'-mer of a spectrum was counted without a mask. With the
+ *     byte among the first three bases the count went to a counter past the 1024,
+ *     up to 258 kB beyond them on the stack, and the build ended in a segmentation
+ *     fault; with the byte further on, it and the three bases before it were
+ *     counted as T, the k-mer passed as that other k-mer, and the sketch got a
+ *     signature with the byte or the N in it, which querysketch refuses to load.
+ *     Refused here, such a k-mer is never a signature, and the reference gets
+ *     its signatures from the k-mers beside it;
+ *   - a string of fewer than kRange bases, which lacks a k'-mer for some k', as
+ *     every string has been low-complexity for a k of kRange or less;
+ *   - any string for a kRange above 5, which the counters are not sized for
+ *     (kRange is 5 and no option sets it).
+ *
+ * @param signature  Signature sequence to check.
+ * @return True if the signature is low-complexity, false otherwise.
+ */
+bool lowComplexity(const UniqSketchConfig& cfg, const std::string& signature) {
+    if (cfg.kmerLen <= cfg.kRange || cfg.kRange > EntropyTable::MAX_RANGE || signature.size() < cfg.kRange) {
+        return true;
+    }
+    for (const char base : signature) {
+        if (b2f[static_cast<unsigned char>(base)] > 3) return true;
+    }
+
+    const double ceiling = cfg.maxEntropy();
+    if (signature.size() <= EntropyTable::LONGEST) {
+        static const EntropyTable table;
+        const double rate = table.aggregate(signature.data(), signature.size(), cfg.kRange) / ceiling;
+        if (std::fabs(rate - cfg.entropyThreshold) >= EntropyTable::GUARD) return rate <= cfg.entropyThreshold;
+    }
+    return (aggregateEntropy(cfg, signature) / ceiling <= cfg.entropyThreshold);
 }
 
 /**
@@ -1469,9 +1556,9 @@ SketchStat getUniqSet(const UniqSketchConfig& cfg, const std::string& fPath, uns
     // conditions are independent, so they are then tested cheapest-to-refute first:
     // the margin, which the hint settles in three probes for a candidate beside one
     // that failed (most of a dense lineage's candidates), before the entropy, which
-    // is five k'-mer spectra and a few hundred logarithms per candidate and used to
-    // be computed for every candidate the margin then rejected. The candidates
-    // picked are the same.
+    // was five k'-mer spectra and a few hundred logarithms per candidate until it
+    // was taken from a table (EntropyTable), and used to be computed for every
+    // candidate the margin then rejected. The candidates picked are the same.
     auto examine = [&](size_t i, bool checkMargin, bool exact, std::string& useq) -> int {
         const Cand& c = cands[i];
         const std::string fwd = contigs[c.run].substr(c.pos, cfg.kmerLen);
