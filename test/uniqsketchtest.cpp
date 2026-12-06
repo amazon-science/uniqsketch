@@ -1351,6 +1351,144 @@ void testEntropyTable() {
     std::cerr << "PASSED: Test lowComplexity from the table of c log2 c\n";
 }
 
+// The entropy thresholds a build can use (entropyThresholdDefect): at a k above
+// kRange those below the highest rate a k-mer of that k can have, which is
+// highestEntropy() over maxEntropy(), and those within the rounding of the sums
+// above it; at a smaller k none.
+void testEntropyThresholdRange() {
+    std::cerr << "START: Test the range of the entropy threshold... \t";
+    const auto top = [](unsigned k) { UniqSketchConfig cfg; cfg.kmerLen = k; return cfg.highestEntropy() / cfg.maxEntropy(); };
+    const auto defect = [](unsigned k, double threshold) {
+        UniqSketchConfig cfg;
+        cfg.kmerLen = k;
+        cfg.entropyThreshold = threshold;
+        return entropyThresholdDefect(cfg);
+    };
+    // The lowest threshold refused at a k, among the doubles: the rate itself is
+    // taken, the rate and 1e-9 is not, and the one refusal follows the other.
+    const auto lowestRefused = [&top, &defect](unsigned k) {
+        double taken = top(k), refused = taken + 1e-9;
+        assert(defect(k, taken).empty() && !defect(k, refused).empty());
+        while (std::nextafter(taken, 2.0) < refused) {
+            const double between = taken + (refused - taken) / 2;
+            (defect(k, between).empty() ? taken : refused) = between;
+        }
+        return refused;
+    };
+    // Every k-mer of 6, 7 and 8 bases. The highest aggregate among them is
+    // highestEntropy(); with the threshold just under the rate of that k-mer some
+    // k-mer passes and the threshold is taken, and just over it none passes and it
+    // is refused. None passes at the lowest threshold refused, and none has a rate
+    // that reaches it, by the sum that decides there.
+    for (const unsigned k : {6u, 7u, 8u}) {
+        UniqSketchConfig cfg;
+        cfg.kmerLen = k;
+        UniqSketchConfig under = cfg, over = cfg, least = cfg;
+        under.entropyThreshold = top(k) - 1e-9;
+        over.entropyThreshold = top(k) + 1e-9;
+        least.entropyThreshold = lowestRefused(k);
+        double highest = 0.0;
+        size_t passUnder = 0, passOver = 0, passLeast = 0;
+        std::string kmer(k, 'A');
+        for (uint64_t code = 0; code < (uint64_t(1) << (2 * k)); code++) {
+            for (unsigned i = 0; i < k; i++) kmer[i] = "ACGT"[(code >> (2 * i)) & 3];
+            highest = std::max(highest, aggregateEntropy(cfg, kmer));
+            passUnder += !lowComplexity(under, kmer);
+            passOver += !lowComplexity(over, kmer);
+            passLeast += !lowComplexity(least, kmer);
+        }
+        assert(std::fabs(highest - cfg.highestEntropy()) < 1e-12);
+        assert(passUnder > 0 && passOver == 0 && passLeast == 0);
+        assert(highest / cfg.maxEntropy() < least.entropyThreshold);
+        assert(entropyThresholdDefect(under).empty() && !entropyThresholdDefect(over).empty());
+    }
+    // The rate's ceiling at the k of the validation and at its ends: 0.9969 at
+    // 81, where a threshold of 0.99 is taken and 0.9969 is not; under the default
+    // 0.65 at 6 and again from 138254.
+    assert(std::fabs(top(81) - 0.996893) < 1e-6 && std::fabs(top(31) - 0.945703) < 1e-6);
+    assert(std::fabs(top(6) - 0.605088) < 1e-6 && std::fabs(top(7) - 0.670009) < 1e-6);
+    assert(top(138253) > 0.65 && top(138254) < 0.65 && top(4294967295u) < 0.4);
+    for (const double taken : {0.65, 0.99, 0.9968, 0.0, -1.0, -1e300, 1e-320}) assert(defect(81, taken).empty());
+    for (const double refused : {0.9969, 1.0, 2.0, 1e300}) {
+        const std::string why = defect(81, refused);
+        assert(why.find("refuses every k-mer at -k 81: ") == 0 && why.find("at most 0.996893 for 81 bases") != std::string::npos);
+    }
+    assert(defect(7, 0.65).empty() && defect(138253, 0.65).empty());
+    assert(defect(6, 0.65).find("at most 0.605089 for 6 bases") != std::string::npos && defect(6, 0.6).empty());
+    assert(defect(138254, 0.65).find("refuses every k-mer at -k 138254: ") == 0);
+    // The bound the message gives entails the refusal: it is not below the lowest
+    // threshold refused, which no rate reaches, and not above the threshold
+    // refused. Six places where they do, as above; nine or twelve for a threshold
+    // between the rate and its six places, and that lowest threshold in full for
+    // one closer to it than twelve places, written as the threshold is before it
+    // (shortestNumber), so that a threshold that is the bound reads as the bound.
+    const auto bound = [&defect](unsigned k, double threshold) {
+        const std::string why = defect(k, threshold);
+        const size_t at = why.find("at most "), end = why.find(" for " + std::to_string(k) + " bases");
+        assert(at != std::string::npos && end != std::string::npos && end > at + 8);
+        return why.substr(at + 8, end - at - 8);
+    };
+    assert(bound(81, 0.996893) == "0.996893" && bound(81, 0.9968929) == "0.996892609");
+    assert(bound(81, 0.9968927) == "0.996892609" && bound(81, 0.99689261) == "0.996892609");
+    assert(bound(81, 0.996892609) == "0.996892609" && bound(81, 0.9968926085) == "0.996892608436");
+    const double least81 = lowestRefused(81);
+    assert(bound(81, least81) == shortestNumber(least81) && std::strtod(bound(81, least81).c_str(), nullptr) == least81);
+    assert(bound(81, least81 + 5e-15) == bound(81, least81));                   // under twelve places of it, and not fifteen
+    assert(bound(138254, 0.65) == "0.650000" && bound(6, 0.6050881) == "0.605088044");
+    // The margin over the rate, at nine values of k: what the rounding of the sums
+    // can come to (2e-13 of the rate) and not ten times that. Below it every
+    // threshold is taken, the rate itself too; from it on every one is refused, with
+    // a bound between the two. At the last k, 142538, the lowest threshold refused
+    // is 0.64876208932300006 and its twelve places, 0.648762089323, read back one
+    // double below it: they are not the bound given for it.
+    for (const unsigned k : {6u, 7u, 21u, 31u, 81u, 150u, 1000u, 138254u, 142538u}) {
+        const double rate = top(k), least = lowestRefused(k);
+        assert(rate * (1 + 2e-13) <= least && least <= rate * (1 + 2e-12));
+        assert(defect(k, rate).empty() && defect(k, std::nextafter(least, 0.0)).empty());
+        for (const double above : {0.0, 1e-16, 1e-14, 3e-13, 1e-12, 4e-10, 1e-9, 2e-7, 1e-6, 1e-3, 0.3}) {
+            const double refused = above == 0.0 ? least : std::max(least + above, std::nextafter(least, 2.0));
+            const double said = std::strtod(bound(k, refused).c_str(), nullptr);
+            assert(least <= said && said <= refused);
+        }
+    }
+    // At a k of kRange or less the filter takes no k-mer, whatever the threshold.
+    for (const unsigned k : {1u, 4u, 5u})
+        for (const double any : {0.65, 0.0, -1.0})
+            assert(defect(k, any).find("-k must be at least 6") != std::string::npos);
+    // A k-mer at the ceiling, for k = 81, 100 and 31 (found by a search): it passes
+    // just under the ceiling and not just over it. And no threshold is refused at
+    // which it passes, among the 81 doubles around the ceiling: the sum that decides
+    // there gives the 81-mer a rate 5 doubles above highestEntropy() / maxEntropy()
+    // and the 100-mer one 9 doubles above (with the log2 of glibc 2.26), and at the
+    // doubles between they pass.
+    for (const std::string& best : {std::string("GATTCGTTATGGATACCTGACAGGTACTAACGCAGTGCTCCGGGCCCTCTTAGTTTGCATGTCGAGAAATCACCAAAGCGG"),
+                                    std::string("ATTATGCCAGGGGCAAGCCTATCACCGAATGTAGGTGACACTCTTTGTGGTCTCATTTAAGATACGAGCTACCCGGAAAACGGCGTTCGCATCCTGAGTC"),
+                                    std::string("TCTGTATTGCATACTTCCACCGGCGAAAGAG")}) {
+        UniqSketchConfig cfg;
+        cfg.kmerLen = static_cast<unsigned>(best.size());
+        assert(std::fabs(aggregateEntropy(cfg, best) - cfg.highestEntropy()) < 1e-12);
+        const double ceiling = cfg.highestEntropy() / cfg.maxEntropy();
+        cfg.entropyThreshold = ceiling - 1e-9;
+        assert(lowComplexity(cfg, best) == false && entropyThresholdDefect(cfg).empty());
+        cfg.entropyThreshold = ceiling + 1e-9;
+        assert(lowComplexity(cfg, best) == true && !entropyThresholdDefect(cfg).empty());
+        cfg.entropyThreshold = ceiling;
+        for (int i = 0; i < 40; i++) cfg.entropyThreshold = std::nextafter(cfg.entropyThreshold, 0.0);
+        for (int i = 0; i <= 80; i++) {
+            assert(lowComplexity(cfg, best) || entropyThresholdDefect(cfg).empty());
+            cfg.entropyThreshold = std::nextafter(cfg.entropyThreshold, 2.0);
+        }
+    }
+    // A negative threshold switches the filter off: one base repeated, whose rate
+    // is 0, passes; at 0 it is the one k-mer refused.
+    UniqSketchConfig off;
+    off.entropyThreshold = -1.0;
+    assert(lowComplexity(off, std::string(81, 'A')) == false);
+    off.entropyThreshold = 0.0;
+    assert(lowComplexity(off, std::string(81, 'A')) == true && lowComplexity(off, std::string(80, 'A') + "C") == false);
+    std::cerr << "PASSED: Test the range of the entropy threshold\n";
+}
+
 void testHasLongHomopolymer() {
     std::cerr << "START: Test hasLongHomopolymer... \t";
 
@@ -2443,6 +2581,7 @@ int main() {
     testBuildSketch(cfg);
     testLowComplexity();
     testEntropyTable();
+    testEntropyThresholdRange();
     testHasLongHomopolymer();
     testHomopolymerCapInSelection();
     testGetCanonical();

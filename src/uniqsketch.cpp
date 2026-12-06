@@ -143,6 +143,7 @@ int main(int argc, char** argv) {
     bool clusterGiven = false;      // --cluster
     unsigned minhashSize = MINHASH_SKETCH_SIZE;   // --minhash-size: hashes in a reference's MinHash sketch
     bool minhashGiven = false;
+    bool entropyGiven = false;      // -e
     std::vector<std::string> treeOnly;   // options given that only a --tree build reads
 
     bool die = false;
@@ -167,7 +168,7 @@ int main(int argc, char** argv) {
         case 'o': arg >> cfg.outfile;          break;
         case 'f': arg >> cfg.outdir;           break;
         case 'r': arg >> cfg.refstat;          break;
-        case 'e': refusal = optionValue(arg, cfg.entropyThreshold); break;
+        case 'e': refusal = optionValue(arg, cfg.entropyThreshold); entropyGiven = true; break;
         case OPT_CLUSTER: refusal = optionValue(arg, clusterThreshold); clusterGiven = true; break;
         case OPT_MINMARGIN: refusal = optionValue(arg, cfg.minMargin); marginGiven = true; break;
         case OPT_EXACT: useExactCluster = true; break;
@@ -286,6 +287,17 @@ int main(int argc, char** argv) {
     if (cfg.kmerLen < 1 || cfg.bits < 1 || cfg.nhash1 < 1 || cfg.nhash2 < 1 || cfg.sketchnum < 1) {
         std::cerr << PROGRAM ": -k, -b, -d, -s and -c must be at least 1\n";
         die = true;
+    }
+    // An entropy threshold with which the filter refuses every k-mer of this k
+    // (entropyThresholdDefect): the build ran, a flat one to an empty sketch and
+    // exit status 1, a tree build to an index without a signature and exit status 0.
+    if (cfg.kmerLen >= 1) {
+        const std::string defect = entropyThresholdDefect(cfg);
+        if (!defect.empty()) {
+            std::cerr << PROGRAM ": -e " << shortestNumber(cfg.entropyThreshold) << (entropyGiven ? " " : ", the default, ")
+                      << defect << "\n";
+            die = true;
+        }
     }
     // --cluster reduces the reference list to cluster representatives after the tree
     // is built, so the leaf sketch named fewer references than the tree has leaves
@@ -630,6 +642,10 @@ int main(int argc, char** argv) {
         // for byte with those of earlier builds (cmp_index.sh).
         if (sketchesReferences && minhashSize != MINHASH_SKETCH_SIZE)
             recordMinhashSize(treeBuildParamsPath(cfg.outdir), minhashSize);
+        // And a line for the entropy threshold only when it is not the default,
+        // whether or not -e was given: the file had no word of it.
+        if (cfg.entropyThreshold != UniqSketchConfig().entropyThreshold)
+            recordEntropyThreshold(treeBuildParamsPath(cfg.outdir), cfg.entropyThreshold);
 
         // The main sketch is built from the leaf references (full-resolution level)
         std::unordered_set<std::string> uniqueRefs;
@@ -870,6 +886,42 @@ int main(int argc, char** argv) {
             if (probe.good()) builtLevels.push_back(level);
         }
         reportReachability(cfg, tree, refFiles, builtLevels, nodeCarriers > 0);
+        // A tree index without a single signature, in the leaf sketch, in a level
+        // sketch or in the within-group sketch, can report nothing, as a flat index
+        // with an empty sketch cannot: the same error, where the build ended with
+        // exit status 0 behind a reachability line that has every reference under
+        // "nothing at any level" (--max-homopolymer=1 on the 17 genomes of
+        // test/tree_rules, or an entropy threshold just below the one refused).
+        // The directory may hold no sketch at all then (no level sketch is built
+        // where no two references merged, and no within-group sketch without a
+        // group), so the message says what no sketch there holds, not that they
+        // are empty.
+        //
+        // One signature anywhere and the build ends as it did. A tree whose leaf
+        // sketch is empty reports its references through the level sketches
+        // (genomes too close for a leaf signature under the strict margin, which
+        // is the common case and a valid index), and one whose only signatures
+        // are within-group ones still ends with exit status 0, though querysketch
+        // takes no index without a signature in its leaf or level sketches.
+        //
+        // What a sketch holds is read from the size of its file, which only a
+        // regular file has: a leaf sketch that is a device or a pipe (-o /dev/null,
+        // of size 0 whatever was written to it) is not known to be empty, and a
+        // tree build with one ends as it did, with exit status 0. (The flat
+        // build's error above takes such a sketch for an empty one, as it did.)
+        auto holdsNothing = [](const std::string& path) {
+            struct stat st;
+            if (stat(path.c_str(), &st) != 0) return true;                  // no such sketch
+            return S_ISREG(st.st_mode) && st.st_size == 0;
+        };
+        bool noSignature = holdsNothing(cfg.outfile) && holdsNothing(groupSketchPath(cfg.outdir));
+        for (unsigned level : builtLevels)
+            noSignature = noSignature && holdsNothing(cfg.outdir + "/sketch_level_" + std::to_string(level) + ".tsv");
+        if (noSignature) {
+            std::cerr << "Error: no reference got a signature at any level of the tree; the sketch " << cfg.outfile
+                      << " is empty and no sketch under " << cfg.outdir << " holds a signature\n";
+            exit(EXIT_FAILURE);
+        }
     }
 
 #ifdef _OPENMP

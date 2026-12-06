@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <cerrno>
 #include <climits>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <functional>
@@ -544,6 +546,8 @@ struct TreeBuildParams {
     bool groupSignatures = false; // within-group leaf signatures built (sketch_group.tsv)
     std::string thresholds;      // comma-separated, coarsest first
     std::string bloomFilter;     // filter layout the index was built with (see bloomFilterName)
+    bool entropyRecorded = false; // the file has a line for the entropy threshold (recordEntropyThreshold)
+    double entropyThreshold = 0;  // the threshold of that line (-e); a file without it: the default, or an older build
     bool loaded = false;         // false when the file is absent (pre-2.0 index)
 };
 
@@ -599,6 +603,28 @@ inline void writeTreeBuildParams(const std::string& path, const TreeBuildParams&
 inline void recordMinhashSize(const std::string& buildParamsPath, unsigned sketchSize) {
     std::ofstream out(buildParamsPath, std::ios::app);
     out << "minhash_size\t" << sketchSize << "\n";
+    closeWritten(out, buildParamsPath);
+}
+
+/**
+ * Record in build_params.tsv the entropy threshold the signatures were selected
+ * with (-e): one line, `entropy<TAB>F`, after those writeTreeBuildParams wrote, F
+ * being the threshold as shortestNumber gives it. The build calls this only for a
+ * threshold that is not the default 0.65, so the file of a default build is the
+ * one it always was. Until this line the file said nothing of the threshold: that
+ * of a build with -e 1 was the file of the default build, byte for byte.
+ *
+ * So a file without the line is that of a build with the default threshold, or of
+ * a uniqsketch older than the line, with whatever threshold it was given.
+ * loadTreeBuildParams reads the line into entropyRecorded and entropyThreshold
+ * when its value is a number as this function writes it, and passes over it
+ * otherwise; querysketch says the threshold of an index that records one. A
+ * querysketch older than the line passes over it, as over every key it does not
+ * know. A line that cannot be added ends the build, as the file's other lines do.
+ */
+inline void recordEntropyThreshold(const std::string& buildParamsPath, double threshold) {
+    std::ofstream out(buildParamsPath, std::ios::app);
+    out << "entropy\t" << shortestNumber(threshold) << "\n";
     closeWritten(out, buildParamsPath);
 }
 
@@ -871,6 +897,20 @@ inline TreeBuildParams loadTreeBuildParams(const std::string& path) {
             else if (key == "group_signatures") p.groupSignatures = (val == "1");
             else if (key == "tree") p.thresholds = val;
             else if (key == "bloom_filter") p.bloomFilter = val;
+            else if (key == "entropy") {
+                // The number as the build writes it (shortestNumber of a finite
+                // threshold) and nothing else; any other value leaves the threshold
+                // unrecorded: text that is no number, and text that strtod reads as
+                // one and no build writes, as 0x1p-1 (0.5), 1e-999 (0), 0.80, +0.8,
+                // -0 or 1e+01 (10). Read with strtod, not std::stod, which throws on
+                // 1e-320, a threshold -e takes. Of two such lines the later one
+                // counts, as for every key of the file; a build writes one.
+                const double threshold = std::strtod(val.c_str(), nullptr);
+                if (std::isfinite(threshold) && shortestNumber(threshold) == val) {
+                    p.entropyThreshold = threshold;
+                    p.entropyRecorded = true;
+                }
+            }
         } catch (const std::exception&) {
             // A malformed value leaves that field at its default; the record is
             // advisory, so this must never take the query down.

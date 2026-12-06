@@ -364,6 +364,23 @@ nothing. The selection parameters are recorded in `<outdir>/build_params.tsv`, w
 `querysketch --tree` reads to choose its read cutoff (see
 [querysketch](#querysketch-1)).
 
+`-e, --entropy=F` is the threshold of the low-complexity filter. A candidate is
+dropped when its aggregate entropy rate is at or below F: the Shannon entropies of
+its 1-mer to 5-mer spectra, taken over the whole k-mer and added up, as a share of
+12 + log2(k-3) + log2(k-4) bits (24.55 at k=81). No k-mer has that many bits, so
+the rate stays below 1: at most 0.9969 at k=81 and 0.9457 at k=31. A threshold above
+that highest rate would drop every candidate, and `uniqsketch` refuses it for the
+`-k` in use before it reads a reference (`-e 1`, or `-e 0.9969` at k=81); a build
+with it used to run to an index without a signature. The refusal begins a millionth
+of a millionth above the rate, which is more than the rounding of the sums comes to:
+a threshold closer to the rate than that is taken and left to the build. The default
+0.65 is in range from k=7 to k=138253; at `-k 6`, where no rate is above 0.6051, it
+takes a smaller `-e`, and below `-k 6` the filter passes nothing at all, so `-k` is
+refused there. A negative F drops nothing and switches the filter off. A `--tree`
+build that ends without a signature at any level is an error, as a flat build with
+an empty sketch is. The tree build reads that from the sizes of its sketch files, and
+a leaf sketch that is no regular file (`-o /dev/null`) is not taken for an empty one.
+
 `--max-homopolymer=N` drops signature candidates containing a single-base run
 longer than N bp — a run of exactly N is kept, N+1 is rejected.
 
@@ -412,7 +429,8 @@ sketch: references are clustered at each threshold (sorted descending, so the fi
 is the coarsest level) into a nested tree. The tree is written to
 `<outdir>/tree_index.tsv`, a coarse sketch per level to
 `<outdir>/sketch_level_<L>.tsv`, the selection parameters (`k`, `-c`, margin,
-homopolymer filter, thresholds, Bloom filter layout) to `<outdir>/build_params.tsv`, and the
+homopolymer filter, thresholds, Bloom filter layout, and the entropy threshold in a
+line `entropy` when it is not the default) to `<outdir>/build_params.tsv`, and the
 full-resolution leaf sketch to `-o`. Query it with `querysketch --tree=DIR`
 (pointing at that output directory) together with `--ref` set to the leaf sketch;
 the query narrows candidates from the coarsest level down to individual references.
@@ -744,7 +762,10 @@ distinguishing loci. `querysketch --tree` therefore reads the index's
 An explicit `--rcutoff` always wins, and indexes built without a strict margin or by
 an earlier version keep the cutoff at 2, with a note on stderr saying so. A carriage
 return before a line feed in `build_params.tsv` is part of the line ending: a copy of
-the file saved with CRLF line endings is read as the file. On the 8-genome test set
+the file saved with CRLF line endings is read as the file. A file that names an entropy
+threshold (a line `entropy`, which a build with another `-e` than the default leaves)
+has the query say that threshold on stderr; the index is read as any other. A line that
+holds anything but the number as a build writes it is passed over. On the 8-genome test set
 this took strain-level detection of close members at 0.01% from 3 of 28 mixtures to 16
 of 28, which is every mixture whose reads carried any evidence at all, at the price of
 2 false calls in 280 mixtures, one on one read and one on two (both below 0.1%

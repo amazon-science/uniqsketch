@@ -5,6 +5,8 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iomanip>
 #include <memory>
@@ -80,6 +82,36 @@ struct UniqSketchConfig {
     double maxEntropy() const {
         double e = 12.0;                                // 2 + 4 + 6 for k' = 1, 2, 3
         for (unsigned i = 4; i <= kRange; i++) e += std::log2(kmerLen - i + 1);
+        return e;
+    }
+
+    /**
+     * The largest aggregate entropy a signature of kmerLen bases can have, for a
+     * kmerLen above kRange. A spectrum of n = kmerLen - k' + 1 k'-mers has its
+     * largest entropy when the counts of the 4^k' possible ones are as equal as
+     * they can be: log2(n) while n is at most 4^k', and beyond that the entropy of
+     * 4^k' counts that are n / 4^k' rounded down or up. This is the sum of the five.
+     *
+     * maxEntropy(), the A_K the aggregate is divided by, is above it: its 2k' for
+     * k' <= 3 is reached only where n is a multiple of 4^k', and its log2(n) for
+     * k' = 4 and 5 only up to n = 256 and 1024. So the rate that lowComplexity
+     * holds against the threshold is at most highestEntropy() / maxEntropy(), to
+     * the rounding of its sums, and a threshold past that refuses every k-mer
+     * (entropyThresholdDefect): 0.6051 at k = 6, 0.6700 at 7, 0.9457 at 31, 0.9969
+     * at 81, 0.9963 to 0.99999 from 64 to 260, 0.9384 at 1000, and below 0.65
+     * again from k = 138254.
+     */
+    double highestEntropy() const {
+        double e = 0.0;
+        for (unsigned i = 1; i <= kRange; i++) {
+            const uint64_t n = static_cast<uint64_t>(kmerLen) - i + 1, bins = uint64_t(1) << (2 * i);
+            e += std::log2(static_cast<double>(n));
+            if (n <= bins) continue;
+            const uint64_t low = n / bins, more = n % bins;         // `more` counts of low + 1, the others of low
+            const double sum = static_cast<double>(bins - more) * low * std::log2(static_cast<double>(low)) +
+                               static_cast<double>(more) * (low + 1) * std::log2(static_cast<double>(low + 1));
+            e -= sum / static_cast<double>(n);
+        }
         return e;
     }
 };
@@ -1265,6 +1297,75 @@ bool lowComplexity(const UniqSketchConfig& cfg, const std::string& signature) {
         if (std::fabs(rate - cfg.entropyThreshold) >= EntropyTable::GUARD) return rate <= cfg.entropyThreshold;
     }
     return (aggregateEntropy(cfg, signature) / ceiling <= cfg.entropyThreshold);
+}
+
+/**
+ * What is wrong with the entropy threshold of a build (-e) at its k, if anything:
+ * an empty string, or why lowComplexity refuses every k-mer of cfg.kmerLen bases
+ * with it, so that the build can select no signature. The text follows the
+ * threshold in the message of uniqsketch ("-e 1 refuses every k-mer at -k 81: ...").
+ *
+ * The threshold was taken whatever it was. With -e 0.99 or -e 1 a flat build of the
+ * 8 phages ran to its end and stopped there with an empty sketch and exit status
+ * 1, and their tree build ended with exit status 0 and an index without one
+ * signature (the same on the 17 genomes of test/tree_rules).
+ *
+ * What is taken, for every k from 1 on:
+ *   - at a k of kRange (5) or less, nothing: lowComplexity refuses every k-mer
+ *     there whatever the threshold, a negative one too, so -k is refused;
+ *   - at a larger k, every number below highestEntropy() / maxEntropy(), the
+ *     highest rate a k-mer of k bases can have, and the numbers up to a
+ *     millionth of a millionth of it above (ROUNDING): a k-mer passes when its
+ *     rate is above the threshold, and the rate is a rounded sum. The sum
+ *     lowComplexity decides by near a threshold (aggregateEntropy) gives a most
+ *     even k-mer a rate up to a few doubles above that quotient (5 at k = 81 and
+ *     9 at k = 100, with the log2 of glibc 2.26), and with a threshold among
+ *     those doubles that k-mer passes and is a signature, so the refusal cannot
+ *     begin at the quotient. The sum adds at most 4, 16, 64, 256 and 1024
+ *     terms of spectra of at most 2, 4, 6, 8 and 10 bits, each addition rounding
+ *     by at most 2^-53 of its partial sum: within 1.5e-12 bit in all of an
+ *     aggregate that is 8.8 bits or more at its highest, 2e-13 of the rate, and
+ *     ROUNDING is five times that. So a threshold is refused only where no k-mer
+ *     passes it, and one in the margin is taken and left to the build, which
+ *     ends without a signature if nothing passes. That is -e below 0.9969 at the
+ *     default k of 81, and it leaves the default 0.65 refused at k = 6 and from
+ *     k = 138254. A k-mer with the highest rate exists for every k from 6 to 13
+ *     (all 4^k k-mers tried) and for the 25 values of k tried from 14 to 151
+ *     (found by a search), so there the range is, to that margin, exactly the
+ *     thresholds at which something passes.
+ * A negative threshold is taken: no rate is below 0, the rate of one base
+ * repeated, so it refuses no k-mer and switches the filter off; 0 refuses that
+ * k-mer alone.
+ *
+ * The message gives the lowest threshold refused, which no rate reaches, rounded
+ * up, so that "at most" holds: to six places where that number is at or below the
+ * threshold given, and otherwise to nine, to twelve, or in full, as shortestNumber
+ * writes it, which is how uniqsketch writes the threshold before it: the two
+ * numbers of the message are written alike, and a threshold that is the bound
+ * reads as the bound. A threshold between the rate and its six places
+ * (-e 0.9968927 at k = 81, where the rate is 0.99689261 and six places make
+ * 0.996893 of it) is refused with a bound that is not above it, so that the
+ * reason given entails the refusal.
+ */
+inline std::string entropyThresholdDefect(const UniqSketchConfig& cfg) {
+    static constexpr double ROUNDING = 1e-12;       // of the highest rate: what the sums' rounding stays within
+    const std::string k = std::to_string(cfg.kmerLen);
+    if (cfg.kmerLen <= cfg.kRange)
+        return "refuses every k-mer at -k " + k + ", as any -e does: the low-complexity filter takes no k-mer of " +
+               std::to_string(cfg.kRange) + " bases or fewer; -k must be at least " + std::to_string(cfg.kRange + 1);
+    const double least = cfg.highestEntropy() / cfg.maxEntropy() * (1.0 + ROUNDING);    // the lowest threshold refused
+    if (cfg.entropyThreshold < least) return std::string();
+    std::string shown = shortestNumber(least);                          // that number itself, which the threshold is not below
+    static const struct { int places; double unit; } rounding[] = {{12, 1e12}, {9, 1e9}, {6, 1e6}};
+    for (const auto& r : rounding) {                                    // the fewest places that hold are the last to be tried
+        char text[40];
+        std::snprintf(text, sizeof text, "%.*f", r.places, std::ceil(least * r.unit) / r.unit);
+        const double said = std::strtod(text, nullptr);
+        if (least <= said && said <= cfg.entropyThreshold) shown = text;
+    }
+    return "refuses every k-mer at -k " + k + ": a k-mer is low-complexity when its aggregate entropy rate is at or "
+           "below -e, and that rate is at most " + shown + " for " + k + " bases; give a smaller -e (a negative one "
+           "refuses no k-mer) or another -k";
 }
 
 /**

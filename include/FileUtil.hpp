@@ -6,6 +6,7 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -323,6 +324,34 @@ inline void closeWritten(std::ofstream& out, const std::string& path) {
         std::cerr << "Error: could not write " + path + " (disk full or not writable?)\n";
         exit(EXIT_FAILURE);
     }
+}
+
+/**
+ * A number as the tools write one that is read again, by a person or from a file
+ * (the entropy threshold of a build, and the bound it is held to): text that reads
+ * back as the same double, with the fewest significant digits at which %g gives
+ * such a text. 0.8 is 0.8 and not the 0.80000000000000004 that 17 digits make of
+ * it, and 1e-320 is that. A whole number of magnitude below 1e15 is written out,
+ * 10 and -10 where %g with one digit gives 1e+01 and -1e+01, and zero is 0
+ * whatever its sign.
+ *
+ * That is the shortest decimal that reads back, but for 46 powers of two: 2^-24
+ * is written with 17 digits, 5.9604644775390625e-08, where 5.960464477539063e-08
+ * reads back too (the doubles below a power of two are closer to it than those
+ * above, and the 16 digits nearest to it are not the 16 that read back as it).
+ */
+inline std::string shortestNumber(double value) {
+    char text[40];
+    if (value == 0) return "0";
+    if (std::fabs(value) < 1e15 && std::floor(value) == value) {
+        std::snprintf(text, sizeof text, "%.0f", value);
+        return text;
+    }
+    for (int digits = 1; digits <= 17; digits++) {
+        std::snprintf(text, sizeof text, "%.*g", digits, value);
+        if (std::strtod(text, nullptr) == value) break;
+    }
+    return text;
 }
 
 /**

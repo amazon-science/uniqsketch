@@ -2521,6 +2521,69 @@ void testRecordMinhashSize() {
     std::cerr << "PASSED: Test recordMinhashSize\n";
 }
 
+// recordEntropyThreshold adds its line to a build_params.tsv and takes nothing from
+// it; the threshold is written as shortestNumber gives it, a text that reads back
+// as itself (a whole number of magnitude below 1e15 written out, zero as 0), and
+// loadTreeBuildParams gives it back. A file without the line records none.
+void testRecordEntropyThreshold() {
+    std::cerr << "START: Test recordEntropyThreshold... \t";
+    const std::string path = treeBuildParamsPath(".");
+    TreeBuildParams p;
+    p.kmerLen = 81; p.sketchnum = 500; p.minMargin = 2; p.strictMargin = true; p.groupSignatures = true;
+    p.thresholds = "10000,1000,100"; p.bloomFilter = bloomFilterName(); p.nodeCarriers = 12; p.centralRepresentative = true;
+    auto contents = [](const std::string& f) { std::ifstream in(f); return std::string((std::istreambuf_iterator<char>(in)), {}); };
+    writeTreeBuildParams(path, p);
+    const std::string plain = contents(path);
+    assert(plain.find("entropy") == std::string::npos);     // the file of a default build names no threshold
+    const TreeBuildParams none = loadTreeBuildParams(path);
+    assert(none.loaded && !none.entropyRecorded);
+    for (const auto& [threshold, text] : std::vector<std::pair<double, std::string>>{
+             {0.8, "0.8"}, {0.9, "0.9"}, {0.9968, "0.9968"}, {0.0, "0"}, {-1.0, "-1"}, {0.1 + 0.2, "0.30000000000000004"},
+             {1e-320, "1e-320"}, {0.65, "0.65"}, {1.0 / 3.0, "0.3333333333333333"}, {-10.0, "-10"}, {-100.0, "-100"},
+             {-123456789012345.0, "-123456789012345"}, {-1e15, "-1e+15"}, {-1e300, "-1e+300"}, {-2.5, "-2.5"},
+             {-0.0, "0"}}) {
+        assert(shortestNumber(threshold) == text && std::strtod(text.c_str(), nullptr) == threshold);
+        writeTreeBuildParams(path, p);
+        recordEntropyThreshold(path, threshold);
+        assert(contents(path) == plain + "entropy\t" + text + "\n");
+        const TreeBuildParams q = loadTreeBuildParams(path);
+        assert(q.entropyRecorded && q.entropyThreshold == threshold);
+        assert(q.loaded && q.kmerLen == 81 && q.sketchnum == 500 && q.minMargin == 2 && q.strictMargin && q.groupSignatures);
+        assert(q.thresholds == "10000,1000,100" && q.bloomFilter == bloomFilterName() && q.nodeCarriers == 12 && q.centralRepresentative);
+    }
+    // The numbers of a message, which no build records: a whole number of magnitude
+    // below 1e15 is written out, where one digit of %g gives 1e+01 for 10.
+    assert(shortestNumber(10.0) == "10" && shortestNumber(100.0) == "100" && shortestNumber(1.0) == "1");
+    assert(shortestNumber(999999999999999.0) == "999999999999999" && shortestNumber(1e15) == "1e+15");
+    assert(shortestNumber(1e300) == "1e+300" && shortestNumber(0.5) == "0.5" && shortestNumber(1e-5) == "1e-05");
+    // With CRLF line endings the line is read as its number. A value that is not
+    // the number as a build writes it records no threshold and stops nothing: text
+    // that is no number, and text that strtod reads as one and shortestNumber never
+    // gives (0.5 as a hexadecimal number, the 0 that 1e-999 is read as, 0.8 with a
+    // digit more, a sign or a digit less, or its 17 digits, a zero with a sign, 10
+    // with an exponent or a decimal point).
+    { std::ofstream out(path); out << "kmer\t81\r\nentropy\t0.8\r\nstrict_margin\t1\r\n"; }
+    TreeBuildParams q = loadTreeBuildParams(path);
+    assert(q.entropyRecorded && q.entropyThreshold == 0.8 && q.kmerLen == 81 && q.strictMargin);
+    for (const char* bad : {"", "abc", "0.8x", "0.8 ", " 0.8", "nan", "inf", "-inf", "1e999", "0,8", "--1",
+                            "0x1p-1", "1e-999", "0.80", "+0.8", ".8", "8e-1", "0.80000000000000004",
+                            "-0", "-0.0", "1e+01", "-1e+01", "1e1", "10.0", "-1e+02"}) {
+        { std::ofstream out(path); out << "kmer\t81\nentropy\t" << bad << "\nstrict_margin\t1\n"; }
+        q = loadTreeBuildParams(path);
+        assert(q.loaded && !q.entropyRecorded && q.kmerLen == 81 && q.strictMargin);
+    }
+    // Of two lines the later one counts, as for every key (a build writes one); a
+    // later line that is no such number leaves the earlier one standing.
+    { std::ofstream out(path); out << "kmer\t31\nentropy\t0.3\nkmer\t81\nentropy\t0.9\nstrict_margin\t1\n"; }
+    q = loadTreeBuildParams(path);
+    assert(q.entropyRecorded && q.entropyThreshold == 0.9 && q.kmerLen == 81 && q.strictMargin);
+    { std::ofstream out(path); out << "kmer\t81\nentropy\t0.3\nentropy\t0.90\nstrict_margin\t1\n"; }
+    q = loadTreeBuildParams(path);
+    assert(q.entropyRecorded && q.entropyThreshold == 0.3 && q.kmerLen == 81 && q.strictMargin);
+    std::remove(path.c_str());
+    std::cerr << "PASSED: Test recordEntropyThreshold\n";
+}
+
 // A build_params.tsv with CRLF line endings loads to the record of its LF copy:
 // a carriage return before the line end is part of the line ending, for every
 // key. Left in the value, it made `1\r`, `central\r` and `blocked\r` of 1,
@@ -3053,6 +3116,7 @@ int main() {
     testParseMinhashSize();
     testMinhashSketchSize();
     testRecordMinhashSize();
+    testRecordEntropyThreshold();
     testBuildParamsLineEndings();
     testIndexFormat();
     testCarriedPoolNodeOfTwo();
