@@ -42,9 +42,11 @@ Four stages, so that a failure says what moved:
   RULE   counters on stderr and numbers in the table show that the rule the case
          is named for is what produced the rows;
   CLI    command lines of the three tools that have to be refused, and beside them
-         ones that have to be taken as before and a build that ended in a fault and
-         has to complete: exit status, message and what was written (the block
-         before main(); main() of a tool is in no suite).
+         ones that have to be taken as before, a build that ended in a fault and
+         has to complete, and tree builds that run to their last file and have to
+         end with exit status 1, having selected no signature: exit status,
+         message and what was written (the block before main(); main() of a tool
+         is in no suite).
 A failed INDEX check means the build changed and the samples no longer test what
 they claim; the ROWS and RULE failures that follow it are consequences.
 
@@ -2093,6 +2095,13 @@ KMER = int(next(o for o in BUILD if o.startswith("-k"))[2:])      # the fixture'
 # it is run on tools from before the values were checked or on a change that lost a ceiling.
 REFUSAL_SECONDS = 20
 REFUSAL_THREADS = 8
+# What follows "-e <value>" when the entropy filter would refuse every k-mer of the build's k with that threshold:
+# the k, and the lowest threshold refused, which is the highest rate a k-mer of that length can have and a millionth
+# of a millionth of it, rounded up: to six places, or to nine or twelve where fewer make a number above the value
+# refused (0.9968927 is between the rate at k = 81, 0.99689261, and its 0.996893). The value is written as it reads
+# back, a whole number of magnitude below 1e15 written out.
+NO_KMER_PASSES = "refuses every k-mer at -k %d: a k-mer is low-complexity when its aggregate entropy rate is at or below " \
+                 "-e, and that rate is at most %s for %d bases; give a smaller -e (a negative one refuses no k-mer) or another -k"
 REFUSED_VALUES = [
     ("uniqsketch", ["-t", "-1"], "is negative"),
     ("uniqsketch", ["--threads=-4"], "is negative"),
@@ -2110,6 +2119,14 @@ REFUSED_VALUES = [
     ("uniqsketch", ["-c", ""], "is not an integer"),
     ("uniqsketch", ["-e", "1e999"], "is not a number"),
     ("uniqsketch", ["-e", ""], "is not a number"),
+    ("uniqsketch", ["-e", "1"], "=-e 1 " + NO_KMER_PASSES % (KMER, "0.996893", KMER)),
+    ("uniqsketch", ["--entropy=0.9969"], "=-e 0.9969 " + NO_KMER_PASSES % (KMER, "0.996893", KMER)),
+    ("uniqsketch", ["-e", "0.9968927"], "=-e 0.9968927 " + NO_KMER_PASSES % (KMER, "0.996892609", KMER)),
+    ("uniqsketch", ["-e", "0.9968926085"], "=-e 0.9968926085 " + NO_KMER_PASSES % (KMER, "0.996892608436", KMER)),
+    ("uniqsketch", ["-e", "10"], "=-e 10 " + NO_KMER_PASSES % (KMER, "0.996893", KMER)),
+    ("uniqsketch", ["-k", "6"], "=-e 0.65, the default, " + NO_KMER_PASSES % (6, "0.605089", 6)),
+    ("uniqsketch", ["-k", "5"], "=-e 0.65, the default, refuses every k-mer at -k 5, as any -e does: the low-complexity "
+                               "filter takes no k-mer of 5 bases or fewer; -k must be at least 6"),
     ("uniqsketch", ["--cluster=-5"], "is negative"),
     ("uniqsketch", ["--min-margin=-1"], "is negative"),
     ("uniqsketch", ["--max-homopolymer=-1"], "is negative"),
@@ -2292,16 +2309,242 @@ def cli_option_values(bindir, work, G):
 
 
 def cli_flat_build_values(bindir, work):
-    """CLI: a flat build of two genomes with -t 0 and the zeros that mean "off" spelled out is the build without them."""
+    """CLI: a flat build of two genomes with -t 0 and the zeros that mean "off" spelled out is the build without them.
+
+    And a flat build is refused an entropy threshold that no k-mer passes as a tree build is (the command lines of
+    REFUSED_VALUES are tree builds): it used to run and end with exit status 1 behind an empty sketch.
+    """
+    files = ["-o", "@OUT@/sketch_uniq.tsv", "-f", "@OUT@/outdir", "-r", "@OUT@/db.tsv", "genomes/D.fa", "genomes/U.fa"]
+
     def build(name, options):
-        rc, _, _ = cli_run(bindir, work, name, "uniqsketch", BUILD[2:] + options +
-                           ["-o", "@OUT@/sketch_uniq.tsv", "-f", "@OUT@/outdir", "-r", "@OUT@/db.tsv", "genomes/D.fa", "genomes/U.fa"])
+        rc, _, _ = cli_run(bindir, work, name, "uniqsketch", BUILD[2:] + options + files)
         return rc, cli_file(work, name, "sketch_uniq.tsv")
     plain = build("flat_plain", [])
     zeros = build("flat_zeros", ["-t", "0", "--cluster=0", "--min-margin=0", "--max-homopolymer=0"])
     check("CLI", "-", "uniqsketch -t 0 --cluster=0 --min-margin=0 --max-homopolymer=0 is taken: the sketch of the flat build "
           "without them", plain[0] == 0 and zeros[0] == 0 and plain[1] and plain[1] == zeros[1],
           "exit %d and %d; the sketch %s" % (plain[0], zeros[0], "is the same" if plain[1] == zeros[1] else "differs or is missing"))
+    want = "uniqsketch: -e 1 %s\n" % (NO_KMER_PASSES % (KMER, "0.996893", KMER))
+    rc, said, left = cli_run(bindir, work, "flat_refused", "uniqsketch", BUILD[2:] + ["-t", "2", "-e", "1"] + files, refusal=True)
+    check("CLI", "-", "uniqsketch -e 1 is refused in a flat build as in a tree build: exit status 1, \"%s\", nothing written" %
+          want.strip(), rc == 1 and want in said and not left,
+          "exit %d; the message %s; written: %s" % (rc, "given" if want in said else "not given", ", ".join(left) or "nothing"))
+
+
+def cli_entropy_threshold(bindir, work):
+    """CLI: the entropy threshold (-e) in a tree build, past the values that are refused (REFUSED_VALUES).
+
+    Three tree builds of the three genomes of 300 bases (tiny_build), which have a node, that select no signature:
+    one with a threshold just below the one refused for the index's k, which no k-mer of a genome passes, and two
+    with --max-homopolymer=1, which no k-mer of these genomes passes either. Each ended with exit status 0 and an
+    index of empty sketches; it has to end as a flat build without a signature does. The first has to leave the
+    threshold in build_params.tsv, which is otherwise the file of the build with the default options
+    (variants/tiny_tree); the second, with the default threshold spelled out, has to leave no such line, as the
+    builds with the default options leave none; the third, with a threshold a ten-thousandth above the default, has
+    to leave its line, as every threshold but the default does. The line is written in uniqsketch's main().
+
+    The other side of that error: tree builds, -e and --max-homopolymer at their defaults, whose leaf sketch is
+    empty and that have to end with exit status 0, as they did. With the driver's options, one of a genome under
+    three names, whose signatures are those of the node in a level sketch (the common case: genomes too close for a
+    leaf signature), and one of three genomes that have within-group signatures and no other. And two that leave
+    two level sketches of which one is of no byte, the second and the first: the error is for a tree without a
+    signature in any sketch, and a build that looked at one level sketch would end these with it.
+
+    The error again where the output directory holds no sketch file (two genomes too close for a leaf signature
+    under a tree that does not join them: no level sketch is built and no within-group one): a sketch that is not
+    there holds no signature. And not where the leaf sketch is no regular file (-o /dev/null on two unrelated
+    genomes, whose only signatures are leaf ones): the size of a device says nothing of what was written to it, and
+    the build has to end with exit status 0, as it did.
+
+    Two tree builds of the three genomes of 300 bases with thresholds on the other side of the default, 0.3 and
+    -1, which select what the default selects there: each has to leave its line in build_params.tsv, and a query
+    of each index has to say the threshold. And a query of a copy of the fixture's index whose build_params.tsv
+    names a threshold has to give the index's table and say the threshold, which a query of the index does not.
+    """
+    listed = ["-t", "2", "-o", "@OUT@/sketch_uniq.tsv", "-f", "@OUT@/outdir", "-r", "@OUT@/db.tsv", "@list_tiny.txt"]
+    what = "a build with the default threshold names none: the build_params.tsv of the index and that of the tree build " \
+           "of the three genomes of 300 bases have no line \"entropy\""
+    tiny = os.path.join(work, "variants", TINY_TREE, "outdir", "build_params.tsv")
+    if not os.path.exists(tiny):
+        check("CLI", "-", what, False, "no %s: the tree build of the three genomes wrote none" % tiny)
+        return
+    with open(tiny) as fh:
+        default = fh.read()
+    with open(os.path.join(work, "idx", "outdir", "build_params.tsv")) as fh:
+        named = [line.rstrip("\n") for line in (default + fh.read()).splitlines() if line.startswith("entropy")]
+    check("CLI", "-", what, not named, "; ".join(named).replace("\t", " "))
+
+    def sketch_sizes(name):
+        """The bytes of the sketches a tree build left under cli/<name>: {file name: bytes}, the leaf sketch first."""
+        out = os.path.join(work, CLI, name, "outdir")
+        sketches = [os.path.join(work, CLI, name, "sketch_uniq.tsv")] + \
+                   ([os.path.join(out, f) for f in sorted(os.listdir(out)) if f.startswith("sketch_")] if os.path.isdir(out) else [])
+        return {os.path.basename(f): os.path.getsize(f) if os.path.exists(f) else -1 for f in sketches}
+
+    def no_signature_error(name):
+        return "Error: no reference got a signature at any level of the tree; the sketch %s/%s/sketch_uniq.tsv is empty and " \
+               "no sketch under %s/%s/outdir holds a signature\n" % (CLI, name, CLI, name)
+
+    def empty_index(name, options, params, what):
+        rc, said, left = cli_run(bindir, work, name, "uniqsketch", BUILD + options + listed)
+        want = no_signature_error(name)
+        sizes = sketch_sizes(name)
+        levels = sum(1 for f in sizes if f.startswith("sketch_level_"))
+        check("CLI", "-", "a tree build with %s selects no signature and ends as a flat build does: exit status 1 and "
+              "\"%s\", behind a leaf sketch and a level sketch of no byte" % (" ".join(options), want.strip()),
+              rc == 1 and want in said and levels >= 1 and not any(sizes.values()),
+              "exit %d; the error %s; %d level sketch(es); bytes of its %d sketches: %s" %
+              (rc, "given" if want in said else "not given", levels, len(sizes), list(sizes.values())))
+        got = cli_file(work, name, "outdir/build_params.tsv")
+        check("CLI", "-", what, got == params.encode(), "build_params.tsv: %s" % (got or b"none").decode(errors="replace").replace("\n", " | "))
+
+    empty_index("entropy_below_ceiling", ["-e", "0.9968"], default + "entropy\t0.9968\n",
+                "its build_params.tsv is that of the build with the default options and the line \"entropy 0.9968\" after it")
+    empty_index("homopolymer_1", ["--max-homopolymer=1", "--entropy=0.65"], default.replace("max_homopolymer\t0\n", "max_homopolymer\t1\n"),
+                "its build_params.tsv is that of the build with the default options but for max_homopolymer: the default "
+                "threshold, spelled out, leaves no line")
+    empty_index("homopolymer_1_near", ["--max-homopolymer=1", "-e", "0.6501"],
+                default.replace("max_homopolymer\t0\n", "max_homopolymer\t1\n") + "entropy\t0.6501\n",
+                "its build_params.tsv is that file with the line \"entropy 0.6501\" after it: a threshold a ten-thousandth "
+                "off the default is recorded")
+
+    # The other side: tree builds with an empty leaf sketch that are no error.
+    def write_genome(genome, sequences):
+        """cli/<genome>.fa: one sequence, or one after the other."""
+        with open(os.path.join(work, CLI, "%s.fa" % genome), "w") as fh:
+            for i, seq in enumerate([sequences] if isinstance(sequences, str) else sequences):
+                fh.write(">%s%s synthetic\n" % (genome, "_%d" % (i + 1) if i else "") +
+                         "".join(seq[j:j + 70] + "\n" for j in range(0, len(seq), 70)))
+
+    def no_leaf_signature(name, genomes, what, holds, options=BUILD):
+        """A tree build of `genomes` ((name, sequence or sequences)...) with the driver's options, or with `options`:
+        exit status 0, no "Error:" line, a leaf sketch of no byte, and `holds` (given the bytes of the level sketches,
+        the coarsest level first, and of the within-group sketch, -1 where the build wrote none)."""
+        for genome, sequences in genomes:
+            write_genome(genome, sequences)
+        with open(os.path.join(work, CLI, "list_%s.txt" % name), "w") as fh:
+            fh.write("".join("%s/%s.fa\n" % (CLI, genome) for genome, _ in genomes))
+        rc, said, _ = cli_run(bindir, work, name, "uniqsketch", options + listed[:-1] + ["@%s/list_%s.txt" % (CLI, name)])
+        sizes = sketch_sizes(name)
+        levels = [n for f, n in sizes.items() if f.startswith("sketch_level_")]
+        errors = [line for line in said.split("\n") if line.startswith("Error:")]
+        check("CLI", "-", "a tree build of %s%s ends as it did: exit status 0 and no error, with a leaf sketch of no byte and %s" %
+              (" and ".join(", ".join(genome for genome, _ in genomes).rsplit(", ", 1)),
+               "" if options is BUILD else " with " + " ".join(options), what),
+              rc == 0 and not errors and sizes.get("sketch_uniq.tsv") == 0 and holds(levels, sizes.get("sketch_group.tsv", -1)),
+              "exit %d; %s; bytes of its sketches: %s" %
+              (rc, errors[-1] if errors else "no \"Error:\" line", ", ".join("%s %d" % item for item in sizes.items())))
+
+    blocks, genomes = gen_fixture.build()
+    no_leaf_signature("same_genome", [("same%d" % i, genomes["D"]) for i in (1, 2, 3)],
+                      "the node's signatures in a level sketch (one genome under three names: no k-mer is one reference's alone)",
+                      lambda levels, group: any(n > 0 for n in levels))
+    # Genome W of the fixture is the blocks WC and Z. With WC' for WC with a substitution every 81 bases, gW = WC Z,
+    # gV = WC and gU = WC' Z have no signature but within-group ones: every k-mer of WC is in gW and in gV, every
+    # k-mer of WC' is one substitution from one of theirs, and Z is in gW and in gU, so no k-mer is one reference's
+    # alone with the margin (no leaf signature); the node of gW and gV has none against gU for the same reasons
+    # (a level sketch of no byte); and within that node the k-mers of Z are gW's alone.
+    wc, z = blocks["WC"], blocks["Z"]
+
+    def substituted(seq, first, every=KMER):
+        for at in range(first, len(seq), every):
+            seq = gen_fixture.substitute(seq, at)
+        return seq
+    decoy = substituted(wc, 40)
+    no_leaf_signature("only_group", [("gW", wc + z), ("gV", wc), ("gU", decoy + z)],
+                      "level sketches of no byte, its only signatures being within-group ones (gW = WC Z, gV = WC and gU = WC' Z, "
+                      "WC' being WC with a substitution every %d bases)" % KMER,
+                      lambda levels, group: bool(levels) and not any(levels) and group > 0)
+    # Two level sketches of which one is of no byte. The same three genomes under four thresholds, the first of
+    # which joins all three, and without within-group signatures: the node of all three has signatures in the first
+    # level sketch (k-mers over Z, which it holds against no other node), and the level of gW and gV beside gU has
+    # none, as above.
+    no_leaf_signature("first_level", [("gW", wc + z), ("gV", wc), ("gU", decoy + z)],
+                      "two level sketches of which the first alone holds signatures (the node of all three; no within-group sketch)",
+                      lambda levels, group: len(levels) == 2 and levels[0] > 0 and levels[1] == 0 and group == -1,
+                      ["--tree=40000,12000,4000,300", "--no-group-signatures"] + BUILD[2:])
+    # And the other way round. hC is two sequences, WC with a substitution every 81 bases from base 40 and from base
+    # 20; hA1 and hA2 are both WC Z. The tree is read (--tree-file): hA1 and hA2 under a node at its second level, hC
+    # and that node under the root. With the largest member as a node's representative the root is represented by
+    # hC, whose every k-mer is one substitution from a k-mer of hA1 (no signature under the strict margin: a first
+    # level sketch of no byte), and at the second level the node of hA1 and hA2 has k-mers over Z, which hC lacks.
+    with open(os.path.join(work, CLI, "tree_second_level.tsv"), "w") as fh:
+        fh.write("node_id\tname\tlevel\tparent_id\tis_leaf\tchildren\tfile_path\n"
+                 "0\thC\t2\t4\tyes\t\t%s/hC.fa\n1\thA1\t2\t3\tyes\t\t%s/hA1.fa\n2\thA2\t2\t3\tyes\t\t%s/hA2.fa\n"
+                 "3\tnodeA\t1\t4\tno\t1,2\t%s/hA1.fa\n4\tnodeM\t0\t-1\tno\t0,3\t%s/hC.fa\n" % ((CLI,) * 5))
+    no_leaf_signature("second_level", [("hC", [decoy, substituted(wc, 20)]), ("hA1", wc + z), ("hA2", wc + z)],
+                      "two level sketches of which the second alone holds signatures (the node of hA1 and hA2, both WC Z, beside "
+                      "hC, which is WC' and WC with its substitutions 20 bases earlier; no within-group sketch)",
+                      lambda levels, group: len(levels) == 2 and levels[0] == 0 and levels[1] > 0 and group == -1,
+                      ["--tree=40000,300", "--tree-file=%s/tree_second_level.tsv" % CLI, "--node-representative=largest",
+                       "--no-group-signatures"] + BUILD[2:])
+
+    # No sketch file under the output directory, and no signature: genome D and D with a substitution every 2000
+    # bases share every k-mer or differ in one base of it (no leaf signature under the strict margin), and thresholds
+    # of 100, 50 and 10 k-mers do not join them, so there is no node, no level sketch and no within-group sketch.
+    write_genome("D_near", substituted(genomes["D"], 1000, 2000))
+    files = ["-f", "@OUT@/outdir", "-r", "@OUT@/db.tsv"]
+    apart = ["--tree=100,50,10"] + BUILD[2:] + ["-t", "2"]
+    rc, said, _ = cli_run(bindir, work, "no_sketch_file", "uniqsketch",
+                          apart + ["-o", "@OUT@/sketch_uniq.tsv"] + files + ["genomes/D.fa", "%s/D_near.fa" % CLI])
+    want, sizes = no_signature_error("no_sketch_file"), sketch_sizes("no_sketch_file")
+    check("CLI", "-", "a tree build with %s of genome D and of D with a substitution every 2000 bases, which the tree does not "
+          "join, selects no signature and ends as a flat build does: exit status 1 and \"%s\", behind a leaf sketch of no "
+          "byte and no other sketch file" % (apart[0], want.strip()),
+          rc == 1 and want in said and sizes == {"sketch_uniq.tsv": 0},
+          "exit %d; the error %s; bytes of its sketches: %s" %
+          (rc, "given" if want in said else "not given", ", ".join("%s %d" % item for item in sizes.items())))
+    # A leaf sketch that is no regular file: two unrelated genomes under the same thresholds have leaf signatures and
+    # no other, and with -o /dev/null nothing the build can look at holds one.
+    rc, said, _ = cli_run(bindir, work, "leaf_to_device", "uniqsketch", apart + ["-o", "/dev/null"] + files + ["genomes/D.fa", "genomes/U.fa"])
+    errors = [line for line in said.split("\n") if line.startswith("Error:")]
+    others = [f for f in sketch_sizes("leaf_to_device") if f != "sketch_uniq.tsv"]
+    check("CLI", "-", "a tree build with %s of two unrelated genomes, whose only signatures are leaf ones, ends as it did with "
+          "-o /dev/null: exit status 0 and no error, and no sketch file under its output directory" % apart[0],
+          rc == 0 and not errors and not others,
+          "exit %d; %s; sketch files: %s" % (rc, errors[-1] if errors else "no \"Error:\" line", ", ".join(others) or "none"))
+
+    # Thresholds on the other side of the default: 0.3 and -1 (the filter switched off) select on the three genomes
+    # of 300 bases what the default selects, their k-mers being random sequence. Each is recorded, and said by a query.
+    with open(os.path.join(work, "variants", TINY_TREE, "sketch_uniq.tsv"), "rb") as fh:
+        tiny_sketch = fh.read()
+    for name, value in (("entropy_low", "0.3"), ("entropy_off", "-1")):
+        rc, _, _ = cli_run(bindir, work, name, "uniqsketch", BUILD + ["-e", value] + listed)
+        sketch, got = cli_file(work, name, "sketch_uniq.tsv"), cli_file(work, name, "outdir/build_params.tsv")
+        check("CLI", "-", "a tree build of the three genomes of %d bases with -e %s: exit status 0, the leaf sketch of the build "
+              "with the default options, and its build_params.tsv with the line \"entropy %s\" after it" % (TINY, value, value),
+              rc == 0 and bool(tiny_sketch) and sketch == tiny_sketch and got == (default + "entropy\t%s\n" % value).encode(),
+              "exit %d; the leaf sketch %s; build_params.tsv: %s" %
+              (rc, "is the same" if sketch == tiny_sketch else "differs or is missing",
+               (got or b"none").decode(errors="replace").replace("\n", " | ")))
+        index = "%s/%s" % (CLI, name)
+        rc, said, _ = cli_run(bindir, work, name + "_query", "querysketch", ["-t", "2", "--tree=%s/outdir" % index, "--ref",
+                              "%s/sketch_uniq.tsv" % index, "--r1", "reads/S01_X2.fq", "--out", "@OUT@/out.tsv"])
+        want = "Tree query: index built with --entropy=%s (the default is 0.65)\n" % value
+        check("CLI", "-", "a query of that index says its threshold: exit status 0 and \"%s\"" % want.strip(),
+              rc == 0 and want in said, "exit %d; the threshold %s" % (rc, "said" if want in said else "not said"))
+
+    # The index with a threshold named in its build_params.tsv, as a build with -e 0.8 leaves it.
+    top = os.path.join(work, CLI, "entropy_index")
+    os.makedirs(os.path.join(top, "outdir"))
+    shutil.copy(os.path.join(work, "idx", "sketch_uniq.tsv"), top)
+    for f in QUERY_FILES:
+        shutil.copy(os.path.join(work, "idx", "outdir", f), os.path.join(top, "outdir"))
+    with open(os.path.join(top, "outdir", "build_params.tsv"), "a") as fh:
+        fh.write("entropy\t0.8\n")
+    index = "%s/entropy_index" % CLI
+    rc, said, _ = cli_run(bindir, work, "entropy_query", "querysketch", ["-t", "2", "--tree=%s/outdir" % index, "--ref",
+                          "%s/sketch_uniq.tsv" % index, "--r1", "reads/S01_X2.fq", "--out", "@OUT@/out.tsv"])
+    want = "Tree query: index built with --entropy=0.8 (the default is 0.65)\n"
+    table, plain = cli_file(work, "entropy_query", "out.tsv"), cli_file(work, "taken_querysketch", "out.tsv")
+    with open(os.path.join(work, CLI, "taken_querysketch.log"), errors="replace") as fh:
+        quiet = "--entropy=" not in fh.read()
+    check("CLI", "-", "a query of the index with the line \"entropy 0.8\" added to its build_params.tsv: exit status 0, the "
+          "table of the index, and \"%s\", which the query of the index does not say" % want.strip(),
+          rc == 0 and bool(plain) and table == plain and want in said and quiet,
+          "exit %d; the table %s; the threshold %s; the query of the index %s" %
+          (rc, "is the same" if table == plain else "differs or is missing", "said" if want in said else "not said",
+           "says none" if quiet else "says one"))
 
 
 def cli_samples_without_kmers(R, reads):
@@ -2640,6 +2883,7 @@ def cli_checks(bindir, work, G, R, reads):
         return
     cli_option_values(bindir, work, G)
     cli_flat_build_values(bindir, work)
+    cli_entropy_threshold(bindir, work)
     cli_tree_twice(bindir, work)
     cli_seeded_bytes(bindir, work, G)
     cli_compare_inputs(bindir, work, G)

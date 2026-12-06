@@ -196,6 +196,12 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
                   << " Bloom filter, this binary uses the " << bloomFilterName()
                   << "; results are valid but will not match an index built by this binary\n";
     }
+    // The entropy threshold of the build, when the index records one: it is not the
+    // default then (recordEntropyThreshold), and nothing else of the index says so.
+    // Said only; the query reads the signatures as they are.
+    if (bp.entropyRecorded)
+        std::cerr << "Tree query: index built with --entropy=" << shortestNumber(bp.entropyThreshold)
+                  << " (the default is " << shortestNumber(UniqSketchConfig().entropyThreshold) << ")\n";
     if (!readCutoffGiven) {
         if (bp.loaded && bp.minMargin >= 2 && bp.strictMargin) {
             cfg.readCutoff = 0;
