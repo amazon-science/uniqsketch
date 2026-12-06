@@ -91,13 +91,13 @@ e2etest: test/e2etest.cpp
 	$(CXX) $(TESTFLAGS) $(INCLUDEPATH) $(OWNFLAGS) $(CPPFLAGS) $(OPENMP) $(STD) -o test/$@ $^ $(LDFLAGS) $(LIBPATH)
 
 # Rule-stack test of the tree query, through the binaries: runTreeQuery lives in
-# src/querysketch.cpp, where no in-process suite can call it. Generates 28
+# src/querysketch.cpp, where no in-process suite can call it. Generates 30
 # synthetic genomes and their reads, builds a tree index of 19 of them, three of
 # seven others, with two thresholds, with one and with two that part them alike,
-# and two of those seven with the last two, with two thresholds and with three,
-# and checks 179 queries against test/tree_rules/expected.tsv (about 18 s; needs
-# python3). Its last stage runs command lines of all three tools that main()
-# has to refuse.
+# and two of those seven with two more, with two thresholds and with three,
+# and checks 182 queries against test/tree_rules/expected.tsv (about 19 s; needs
+# python3; the two other genomes are for the builds with --run-margin). Its last
+# stage runs command lines of all three tools that main() has to refuse.
 # The tools are file targets here, so they are rebuilt only when a source is
 # newer than the binary (the uniqsketch and querysketch targets always compile).
 # The file targets wait for `all` or a tool target named in the same call and

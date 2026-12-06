@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -2546,6 +2547,657 @@ void testSelectionShareCap() {
     std::cerr << "PASSED: Test selection caps a window's share and lays it over the window\n";
 }
 
+// The reverse complement of a sequence of A, C, G and T.
+static std::string reverseComplement(const std::string& s) {
+    std::string rc(s.rbegin(), s.rend());
+    for (char& c : rc) c = (c == 'A') ? 'T' : (c == 'T') ? 'A' : (c == 'C') ? 'G' : 'C';
+    return rc;
+}
+
+// hasRunNeighbour (--run-margin=N) against the rule it states: a candidate is refused
+// when the universe holds a sequence that a read shows as the candidate after one
+// base gained or lost in a run of N bases or more, N counted on the run of that
+// sequence, the one that is misread, and not on the candidate's.
+//
+// First on hand-made k-mers: a candidate with one run written into sequence that has
+// no run of two, and a universe of one other sequence between flanks of its own, the
+// candidate's with that run a base longer or shorter. Each case is asked of the
+// candidate and of its reverse complement, with the other sequence on either strand,
+// and the four answers have to be one. Then against the errors themselves, on a
+// universe of related genomes: every k-mer that a read shows across one base gained or
+// lost in a run of N or more of one of the genomes is made by editing the genome, and
+// the function has to refuse those k-mers and no other. The filter is sized so that
+// false positives cannot occur at this scale.
+void testRunNeighbour() {
+    std::cerr << "START: Test hasRunNeighbour... \t";
+    UniqSketchConfig cfg;
+    cfg.kmerLen = 31;
+    cfg.dbfSize = 100000;
+    const unsigned k = cfg.kmerLen;
+    uint64_t x = 20261203;
+    auto next = [&x]() { x = x * 6364136223846793005ULL + 1442695040888963407ULL; return x >> 33; };
+    // n bases without a run of two, the first another base than `notFirst`.
+    auto plain = [&](size_t n, char notFirst = 0) {
+        std::string d;
+        while (d.size() < n) {
+            const char c = "ACGT"[next() % 4];
+            if (c != (d.empty() ? notFirst : d.back())) d += c;
+        }
+        return d;
+    };
+    // A sequence as a genome holds it: behind 40 bases that end with another base than
+    // `notBefore` and before 40 that begin with another base than `notAfter`.
+    auto between = [&](const std::string& core, char notBefore, char notAfter) {
+        std::string before = plain(41);
+        if (before.back() == notBefore) before.pop_back();
+        return before + core + plain(40, notAfter);
+    };
+    auto within = [&](const std::string& core) { return between(core, core.front(), core.back()); };
+    // The answer for `sig` at --run-margin=least in the universe of `genomes`.
+    auto asked = [&](const std::string& sig, const std::vector<std::string>& genomes, unsigned least) {
+        UniqSketchConfig c = cfg;
+        c.runMargin = least;
+        int refused = 0;
+        for (int strand = 0; strand < 2; strand++) {
+            BloomFilter dbf(c.m1(), c.nhash1, k);
+            for (const std::string& g : genomes) {
+                const std::string s = strand ? reverseComplement(g) : g;
+                for (size_t p = 0; p + k <= s.size(); p++) dbf.insert(s.substr(p, k).c_str());
+            }
+            refused += hasRunNeighbour(c, sig, dbf) + hasRunNeighbour(c, reverseComplement(sig), dbf);
+        }
+        assert(refused == 0 || refused == 4);               // one answer, on both strands of either
+        return refused == 4;
+    };
+    // a bases, the base r of a run, b bases: the a end and the b begin with another base than r.
+    struct Flanks { std::string left, right; char r; };
+    auto flanks = [&](size_t a, size_t b) {
+        Flanks f;
+        f.left = plain(a);
+        do { f.r = "ACGT"[next() % 4]; } while (!f.left.empty() && f.r == f.left.back());
+        f.right = plain(b, f.r);
+        return f;
+    };
+    auto with = [](const Flanks& f, size_t n) { return f.left + std::string(n, f.r) + f.right; };
+
+    // Every length m of the other sequence's run from 1 to 9 against every N from 2 to 7: the candidate is
+    // refused when m >= N and kept below, whatever its own run has, which is m - 1 bases where the read loses a
+    // base (a), m + 1 where it gains one, inside the k-mer (b) or at an end of it (c).
+    for (unsigned least = 2; least <= 7; least++) {
+        for (size_t m = 1; m <= 9; m++) {
+            if (m >= 2) {
+                const Flanks f = flanks(10, k - 10 - (m - 1));
+                assert(asked(with(f, m - 1), {within(with(f, m))}, least) == (m >= least));                    // (a)
+            }
+            const Flanks f = flanks(10, k - 10 - (m + 1));
+            assert(asked(with(f, m + 1), {within(with(f, m))}, least) == (m >= least));                        // (b)
+            const Flanks last = flanks(k - (m + 1), 0), first = flanks(0, k - (m + 1));
+            assert(asked(with(last, m + 1), {within(with(last, m))}, least) == (m >= least));                  // (c), the last bases
+            assert(asked(with(first, m + 1), {within(with(first, m))}, least) == (m >= least));                // (c), the first
+        }
+    }
+    {
+        // The two cases on either side of N = 4 once more, spelled out, with the option off and with a k-mer of
+        // another length than k (not asked about).
+        const Flanks f = flanks(10, k - 10 - 3);
+        const std::string three = with(f, 3), four = within(with(f, 4));
+        assert(asked(three, {four}, 4) && !asked(three, {four}, 5) && !asked(three, {four}, 0));
+        const Flanks g = flanks(10, k - 10 - 4);
+        assert(!asked(with(g, 4), {within(with(g, 3))}, 4) && asked(with(g, 4), {within(with(g, 3))}, 3));
+        UniqSketchConfig on = cfg;
+        on.runMargin = 4;
+        BloomFilter dbf(on.m1(), on.nhash1, k);
+        for (size_t p = 0; p + k <= four.size(); p++) dbf.insert(four.substr(p, k).c_str());
+        assert(hasRunNeighbour(on, three, dbf) && !hasRunNeighbour(on, three + "A", dbf) && !hasRunNeighbour(on, three.substr(1), dbf));
+        // The run of a refusal by (a) or (b) is given back, as it lies in the k-mer asked about, and is
+        // refused when asked about alone (the hint of selection); there is none without a neighbour.
+        std::pair<size_t, size_t> inner(7, 7);
+        std::string probe;
+        assert(hasRunNeighbour(on, three, dbf, &inner) && inner == std::make_pair(size_t(10), size_t(13)));
+        assert(innerRunNeighbour(4, three, 10, 13, dbf, probe) && !innerRunNeighbour(5, three, 10, 13, dbf, probe));
+        assert(hasRunNeighbour(on, reverseComplement(three), dbf, &inner) && inner == std::make_pair(size_t(k - 13), size_t(k - 10)));
+        assert(!hasRunNeighbour(on, with(g, 4), dbf, &inner) && inner == std::make_pair(size_t(0), size_t(0)));
+    }
+    {
+        // A run at an end of the candidate is no neighbour by a base lost: the k-mer is the other sequence's own.
+        const Flanks last = flanks(k - 5, 0), first = flanks(0, k - 5);
+        for (unsigned least = 2; least <= 6; least++) {
+            assert(!asked(with(last, 5), {within(with(last, 6))}, least));
+            assert(!asked(with(first, 5), {within(with(first, 6))}, least));
+        }
+        // A refusal by (c) gives no run back: it is none that lies inside the k-mer.
+        UniqSketchConfig on = cfg;
+        on.runMargin = 4;
+        BloomFilter dbf(on.m1(), on.nhash1, k);
+        const std::string four = within(with(last, 4));
+        for (size_t p = 0; p + k <= four.size(); p++) dbf.insert(four.substr(p, k).c_str());
+        std::pair<size_t, size_t> inner(7, 7);
+        assert(hasRunNeighbour(on, with(last, 5), dbf, &inner) && inner == std::make_pair(size_t(0), size_t(0)));
+        // And only the end that the run is at is asked about: the candidate with its other end base replaced.
+        std::string other = with(last, 5);
+        other[0] = other[0] == 'A' ? 'C' : 'A';
+        assert(!asked(with(last, 5), {within(other)}, 4));
+        other = with(first, 5);
+        other[k - 1] = other[k - 1] == 'A' ? 'C' : 'A';
+        assert(!asked(with(first, 5), {within(other)}, 4));
+    }
+    {
+        // (a) asks the two k-mers of the k + 1 bases, and both have to be held: a sequence that holds the first
+        // and goes on with another base, or holds the second behind another base, is no neighbour.
+        const Flanks f = flanks(10, k - 10 - 3);
+        const std::string sig = with(f, 3), longer = with(f, 4);
+        const char z = longer[k] == 'A' ? 'C' : 'A', y = longer[0] == 'A' ? 'C' : 'A';
+        const std::string firstOnly = between(longer.substr(0, k) + z, longer[0], z);
+        const std::string secondOnly = between(y + longer.substr(1), y, longer[k]);
+        assert(!asked(sig, {firstOnly}, 4) && !asked(sig, {secondOnly}, 4));
+        assert(asked(sig, {firstOnly, secondOnly}, 4) && asked(sig, {within(longer)}, 4));
+    }
+    {
+        // (b) asks the k - 1 bases behind every base and before every base: they are found where they begin a
+        // contig, whatever follows them, and where they end one, whatever precedes them.
+        const Flanks f = flanks(10, k - 10 - 5);
+        const std::string sig = with(f, 5), shorter = with(f, 4);
+        for (const char b : {'A', 'C', 'G', 'T'}) {
+            assert(asked(sig, {shorter + b + plain(40, b)}, 4));
+            std::string before = plain(41);
+            if (before.back() == b) before.pop_back();
+            assert(asked(sig, {before + b + shorter}, 4));
+        }
+    }
+
+    // The errors themselves. Genomes with runs of up to nine bases (long ones more often than chance), none at
+    // an end of a contig, and relatives of them that differ by a base of some runs, of every length.
+    using Runs = std::vector<std::pair<char, size_t>>;
+    auto joined = [](const Runs& runs) {
+        std::string d;
+        for (const auto& run : runs) d.append(run.second, run.first);
+        return d;
+    };
+    auto genome = [&](size_t n) {
+        Runs runs;
+        for (size_t bases = 0; bases < n;) {
+            char c;
+            do { c = "ACGT"[next() % 4]; } while (!runs.empty() && c == runs.back().first);
+            size_t len = 1;
+            while (len < 9 && next() % 2 == 0) ++len;
+            runs.emplace_back(c, len);
+            bases += len;
+        }
+        runs.front().second = runs.back().second = 1;
+        return runs;
+    };
+    auto relative = [&](Runs runs, size_t edits) {
+        for (size_t i = 0; i < edits; i++) {
+            // a run of at least 1, 2, .. 8 bases in turn (not the first or the last), a base longer or shorter
+            size_t at = 1 + next() % (runs.size() - 2);
+            for (size_t tries = 0; runs[at].second < 1 + i % 8 && tries < runs.size(); tries++) at = 1 + at % (runs.size() - 2);
+            if (runs[at].second >= 2 && next() % 2) --runs[at].second; else ++runs[at].second;
+        }
+        return runs;
+    };
+    const Runs a = genome(600), d = genome(600), b = relative(a, 16);
+    const std::vector<std::string> genomes = {joined(a), joined(b), joined(relative(a, 16)), joined(relative(b, 8)),
+                                              joined(d), joined(relative(d, 16))};
+    BloomFilter dbf(cfg.m1(), cfg.nhash1, k);
+    std::set<std::string> asks;                             // the k-mers asked about: those of the genomes ...
+    for (const std::string& g : genomes) {
+        for (size_t p = 0; p + k <= g.size(); p++) {
+            dbf.insert(g.substr(p, k).c_str());
+            asks.insert(g.substr(p, k));
+        }
+    }
+    // The k-mers a read of a genome shows across one base lost or gained in a run of `least` bases or more:
+    // with a base lost, those that hold what is left of the run and a base on either side of it; with a base
+    // gained, those that hold all of the longer run.
+    auto shownBy = [&](unsigned least) {
+        std::set<std::string> shown;
+        for (const std::string& g : genomes) {
+            for (size_t s = 0, e; s < g.size(); s = e) {
+                for (e = s + 1; e < g.size() && g[e] == g[s]; ++e) {}
+                const size_t m = e - s;
+                if (m < least) continue;
+                const std::string lost = g.substr(0, s) + g.substr(s + 1);
+                for (size_t w = 0; w + k <= lost.size(); w++)
+                    if (w + 1 <= s && w + k >= s + m) shown.insert(get_canonical(lost.substr(w, k)));
+                const std::string gained = g.substr(0, s) + g[s] + g.substr(s);
+                for (size_t w = 0; w + k <= gained.size(); w++)
+                    if (w <= s && w + k >= s + m + 1) shown.insert(get_canonical(gained.substr(w, k)));
+            }
+        }
+        return shown;
+    };
+    // ... those that an error at a run of two or more shows, on both strands, and 300 that are neither.
+    for (const std::string& s : shownBy(2)) {
+        asks.insert(s);
+        asks.insert(reverseComplement(s));
+    }
+    for (int i = 0; i < 300; i++) asks.insert(joined(genome(k)).substr(0, k));
+    size_t refusedBefore = asks.size();
+    for (const unsigned least : {2u, 3u, 4u, 5u, 7u}) {
+        const std::set<std::string> shown = shownBy(least);
+        UniqSketchConfig c = cfg;
+        c.runMargin = least;
+        size_t refused = 0, refusedOfGenomes = 0, keptOfGenomes = 0;
+        std::string probe;
+        for (const std::string& s : asks) {
+            const bool neighbour = shown.count(get_canonical(s)) != 0;
+            std::pair<size_t, size_t> inner;
+            assert(hasRunNeighbour(c, s, dbf, &inner) == neighbour);
+            // The run given back is a run of the k-mer with a base on either side, refused when asked about alone.
+            if (inner.second != 0) {
+                assert(neighbour && inner.first >= 1 && inner.second < k && s[inner.first - 1] != s[inner.first] &&
+                       s[inner.second] != s[inner.first] &&
+                       s.find_first_not_of(s[inner.first], inner.first) == inner.second);
+                assert(innerRunNeighbour(least, s, inner.first, inner.second, dbf, probe));
+            }
+            refused += neighbour;
+        }
+        for (const std::string& g : genomes) {
+            for (size_t p = 0; p + k <= g.size(); p++) {
+                const bool neighbour = shown.count(get_canonical(g.substr(p, k))) != 0;
+                refusedOfGenomes += neighbour;
+                keptOfGenomes += !neighbour;
+            }
+        }
+        // The universe is one in which the rule decides: k-mers of the genomes themselves are refused and kept
+        // at every N, and fewer are refused as N grows.
+        assert(refusedOfGenomes >= 20 && keptOfGenomes >= 20 && refused < refusedBefore);
+        refusedBefore = refused;
+    }
+    std::cerr << "PASSED: Test hasRunNeighbour (" << asks.size() << " k-mers at each of five N)\n";
+}
+
+// Selection with the run margin (cfg.runMargin, --run-margin=N), through the candidate
+// files and buildSketch. With a quota of one the rule is short enough to state: the
+// pick is the first candidate that is usable, which now says that it has no such
+// neighbour either, and 2-safe; failing that, in soft-margin mode, the first usable
+// one; without a margin, the first usable one. The run margin is no preference: a
+// reference whose every candidate has such a neighbour gets no signature in any mode.
+//
+// rm_A and rm_B are one sequence but for a run, of three bases in A and of four in B,
+// and a private end each; rm_C and rm_D are such a pair without private ends. The
+// k-mers that tell a pair apart hold the run, and they come first among the candidates.
+// At N = 4 those of A and C are what a read of B or D shows after a base lost from its
+// four, and those of B and D are kept (a base gained in a run of three is not asked
+// about); at N = 3 all four references lose them. rm_C has a carried pool as well, a
+// second candidate file of the same k-mers, which selection draws from when the first
+// leaves the quota short: it is held to the margin like the first.
+//
+// rm_F is told apart by a run of three as well, but rm_G holds its sequence with a run
+// of four only as far as 20 bases behind the run: the first candidates of F that hold
+// the run have that neighbour, the last ones reach beyond it and have none. Selection
+// asks a candidate about the run its predecessor was refused for before anything else
+// (the hint in examine), and has to take the first that has no neighbour there.
+void testRunMarginSelection() {
+    std::cerr << "START: Test selection with the run margin... \t";
+    uint64_t x = 3141592;
+    auto next = [&x]() { x = x * 6364136223846793005ULL + 1442695040888963407ULL; return x >> 33; };
+    auto plain = [&](size_t n, char notFirst = 0) {         // no run of two, the first base another than `notFirst`
+        std::string d;
+        while (d.size() < n) {
+            const char c = "ACGT"[next() % 4];
+            if (c != (d.empty() ? notFirst : d.back())) d += c;
+        }
+        return d;
+    };
+    UniqSketchConfig cfg;
+    cfg.kmerLen = 31;
+    cfg.bits = 128;
+    cfg.dbfSize = 20000;
+    cfg.sbfSize = 2000;
+    cfg.sketchnum = 1;                                      // one window: the whole genome
+    cfg.outdir = ".";
+    cfg.refstat = "rm_db_uniq_count.tsv";
+    cfg.outfile = "rm_sketch.tsv";
+    const size_t shared = 120;
+    auto pair = [&](const std::string& endOfFirst, const std::string& endOfSecond) {
+        const std::string left = plain(shared);
+        const char r = left.back() == 'G' ? 'T' : 'G';
+        const std::string right = plain(shared, r);
+        return std::make_pair(left + std::string(3, r) + right + endOfFirst, left + std::string(4, r) + right + endOfSecond);
+    };
+    const auto ab = pair(plain(150), plain(150)), cd = pair("", "");
+    // F: 120 bases that H has too, a run of three, 120 bases of its own. G: the last 60 of the 120, the run
+    // with four bases and the next 20, between sequence of its own.
+    const std::string before = plain(shared);
+    const char r = before.back() == 'G' ? 'T' : 'G';
+    const std::string behind = plain(shared, r);
+    std::string gHead = plain(101);
+    if (gHead.back() == before[59]) gHead.pop_back();
+    const std::string f = before + std::string(3, r) + behind;
+    const std::string g = gHead + before.substr(60) + std::string(4, r) + behind.substr(0, 20) + plain(100, behind[20]);
+    const std::string h = before + plain(150, r);
+    const std::vector<std::string> refs = {"rm_A.fa", "rm_B.fa", "rm_C.fa", "rm_D.fa", "rm_E.fa", "rm_F.fa", "rm_G.fa", "rm_H.fa"};
+    const std::vector<std::string> seqs = {ab.first, ab.second, cd.first, cd.second, plain(400), f, g, h};
+    for (size_t i = 0; i < refs.size(); i++) { std::ofstream o(refs[i]); o << ">" << getBaseId(refs[i]) << "\n" << seqs[i] << "\n"; }
+    cfg.numRef = refs.size();
+
+    // picks[N][mode][reference]: the position of its one signature, or -1 when it has none.
+    std::map<unsigned, std::map<int, std::map<std::string, long>>> picks;
+    for (const unsigned least : {0u, 3u, 4u}) {
+        for (int mode = 0; mode < 3; mode++) {              // 0: no margin, 1: soft margin 2, 2: strict margin 2
+            cfg.runMargin = least;
+            cfg.minMargin = mode == 0 ? 1 : 2;
+            cfg.strictMargin = mode == 2;
+            BloomFilter dbFilter(cfg.m1(), cfg.nhash1, cfg.kmerLen);
+            identifyUniqKmers(cfg, refs, dbFilter);
+            {
+                // C's carried pool: its candidates once more (the scan above removes a pool left beside them).
+                CandidateSet cand;
+                assert(readCandidates(candidatePath(cfg.outdir, refs[2]), cand));
+                CandidateWriter w(carriedCandidatePath(candidatePath(cfg.outdir, refs[2])), cfg.kmerLen, refs[2]);
+                w.beginContig(cand.runs.at(0).name, cand.runs.at(0).seqLen);
+                for (uint32_t pos : cand.runs.at(0).pos) w.add(pos);
+                w.endContig();
+                assert(cand.total >= 20 && w.close());
+            }
+            buildSketch(cfg, cfg.refstat, dbFilter);
+            std::map<std::string, std::pair<std::string, long>> got;    // reference -> its signature and position
+            for (const std::string& line : fileLines(cfg.outfile)) {
+                std::istringstream ls(line);
+                std::string seq, id, name, numRef, contig;
+                long pos = -1;
+                ls >> seq >> id >> name >> numRef >> contig >> pos;
+                assert(!got.count(name));
+                got[name] = {seq, pos};
+            }
+            // The expectation, from the candidate file with the filters called one at a time.
+            for (size_t i = 0; i < refs.size(); i++) {
+                CandidateSet cand;
+                assert(readCandidates(candidatePath(cfg.outdir, refs[i]), cand));
+                std::string firstSafe, firstUsable;
+                for (uint32_t pos : cand.runs.at(0).pos) {
+                    const std::string kmer = get_canonical(seqs[i].substr(pos, cfg.kmerLen));
+                    const bool usable = !lowComplexity(cfg, kmer) && !hasRunNeighbour(cfg, kmer, dbFilter);
+                    const bool safeKmer = isTwoSafe(cfg, kmer, dbFilter);
+                    if (usable && firstUsable.empty()) firstUsable = kmer;
+                    if (usable && safeKmer && firstSafe.empty()) firstSafe = kmer;
+                }
+                const std::string expect = mode == 0 ? firstUsable
+                                         : mode == 1 ? (firstSafe.empty() ? firstUsable : firstSafe)
+                                         : firstSafe;
+                const std::string name = getBaseId(refs[i]);
+                assert((expect.empty() && !got.count(name)) || (got.count(name) && got[name].first == expect));
+                picks[least][mode][name] = got.count(name) ? got[name].second : -1;
+            }
+        }
+    }
+    for (int mode = 0; mode < 3; mode++) {
+        const auto& off = picks[0][mode];
+        const auto& four = picks[4][mode];
+        const auto& three = picks[3][mode];
+        // A k-mer that holds the run begins before it; the next candidates are those of a private end, which
+        // begin well behind it (the k-mers between are both references').
+        const auto holdsRun = [&](long pos) { return pos >= 0 && pos < static_cast<long>(shared); };
+        const auto ofPrivateEnd = [&](long pos) { return pos > static_cast<long>(shared + cfg.kmerLen); };
+        // Without the option the four related references are told apart by the run.
+        for (const char* name : {"rm_A", "rm_B", "rm_C", "rm_D"}) assert(holdsRun(off.at(name)));
+        // At 4, A's signature is of its private end and C has none; B and D keep theirs.
+        assert(ofPrivateEnd(four.at("rm_A")) && four.at("rm_C") == -1);
+        assert(four.at("rm_B") == off.at("rm_B") && four.at("rm_D") == off.at("rm_D"));
+        // At 3, B's is of its private end as well and D has none either.
+        assert(three.at("rm_A") == four.at("rm_A") && three.at("rm_C") == -1);
+        assert(ofPrivateEnd(three.at("rm_B")) && three.at("rm_D") == -1);
+        // The unrelated reference has its first candidate throughout.
+        assert(off.at("rm_E") == 0 && four.at("rm_E") == 0 && three.at("rm_E") == 0);
+        // F: at 4 a later k-mer that holds the run, the first that reaches beyond what G holds of it
+        // (the run begins at `shared` and G's copy ends 20 bases behind its three bases).
+        assert(holdsRun(off.at("rm_F")) && holdsRun(four.at("rm_F")) && four.at("rm_F") > off.at("rm_F"));
+        assert(four.at("rm_F") + static_cast<long>(cfg.kmerLen) > static_cast<long>(shared + 3 + 20));
+    }
+    for (const std::string& ref : refs) {
+        std::remove(ref.c_str());
+        std::remove(candidatePath(cfg.outdir, ref).c_str());
+        std::remove(carriedCandidatePath(candidatePath(cfg.outdir, ref)).c_str());
+    }
+    std::remove(cfg.refstat.c_str());
+    std::remove(cfg.outfile.c_str());
+    std::cerr << "PASSED: Test selection with the run margin\n";
+}
+
+// The hint of selection (examine in getUniqSet: a candidate is asked first about the run its predecessor was
+// refused for) changes no pick. With a quota of the genome's length every window holds one position, so
+// selection examines every candidate in walking order with the hint carried from one to the next, and the
+// sketch has to be exactly the candidates that pass the filters called one at a time: a refusal the hint makes
+// where the rule has none is a missing line.
+//
+// The universe is made for the cases in which a hint that asks about the wrong bases finds something: a genome
+// of many short contigs with runs of up to four bases, and relatives that are the genome with single bases
+// doubled (a run of any length one base longer, a run of three among them, which --run-margin=4 refuses) and a
+// few substitutions, which end a neighbour a few bases behind a run. A candidate behind such an end holds the
+// run of the last refusal and has no neighbour there; the bases the hint would ask about in another contig, at
+// the other end of a reverse-complement signature or of a k-mer that begins with the run are, somewhere in such a
+// universe, what a relative has with a base doubled. (A k-mer that ends with the run is not met with a hint for
+// it in this order: runMarginHintWalkBack below.)
+static void runMarginHintUniverse(uint64_t seed, size_t& refusedByRun, size_t& behindRefusal, size_t& kept) {
+    const unsigned CONTIGS = 24, RELATIVES = 6;
+    uint64_t x = seed;
+    auto next = [&x]() { x = x * 6364136223846793005ULL + 1442695040888963407ULL; return x >> 33; };
+    UniqSketchConfig cfg;
+    cfg.kmerLen = 31;
+    cfg.bits = 128;
+    cfg.dbfSize = 400000;                                   // no false positive at this scale
+    cfg.sbfSize = 400000;
+    cfg.sketchnum = 1000000;                                // more than a genome's bases: every window is one position
+    cfg.outdir = ".";
+    cfg.refstat = "rh_db_uniq_count.tsv";
+    cfg.outfile = "rh_sketch.tsv";
+    const unsigned k = cfg.kmerLen;
+    // A contig of about n bases: runs of one to four bases, the longer the rarer, none at its ends.
+    auto contig = [&](size_t n) {
+        std::string d;
+        while (d.size() < n) {
+            char c;
+            do { c = "ACGT"[next() % 4]; } while (!d.empty() && c == d.back());
+            size_t len = 1;
+            while (len < 4 && next() % 3 == 0) ++len;
+            if (d.empty()) len = 1;
+            d.append(len, c);
+        }
+        while (d.size() >= 2 && d[d.size() - 1] == d[d.size() - 2]) d.pop_back();
+        return d;
+    };
+    // A relative of a contig: one base in `every` doubled, one in 4 * `every` replaced.
+    auto relative = [&](const std::string& g, unsigned every) {
+        std::string out;
+        for (size_t i = 0; i < g.size(); i++) {
+            char c = g[i];
+            if (next() % (4 * every) == 0) { do { c = "ACGT"[next() % 4]; } while (c == g[i]); }
+            out += c;
+            if (i > 0 && i + 1 < g.size() && next() % every == 0) out += c;
+        }
+        return out;
+    };
+    std::vector<std::vector<std::string>> genomes(1 + RELATIVES);
+    for (unsigned c = 0; c < CONTIGS; c++) {
+        genomes[0].push_back(contig(140 + next() % 60));
+        for (unsigned r = 1; r <= RELATIVES; r++) genomes[r].push_back(relative(genomes[0][c], 30));
+    }
+    std::vector<std::string> refs;
+    for (size_t g = 0; g < genomes.size(); g++) {
+        refs.push_back("rh_" + std::string(1, static_cast<char>('A' + g)) + ".fa");
+        std::ofstream o(refs.back());
+        for (size_t c = 0; c < genomes[g].size(); c++) {
+            char name[16];
+            std::snprintf(name, sizeof name, "c%03zu", c);     // name order is file order
+            o << ">" << name << "\n" << genomes[g][c] << "\n";
+        }
+    }
+    cfg.numRef = refs.size();
+
+    for (const unsigned least : {4u, 3u}) {
+        for (int mode = 0; mode < 3; mode++) {              // 0: no margin, 1: soft margin 2, 2: strict margin 2
+            cfg.runMargin = least;
+            cfg.minMargin = mode == 0 ? 1 : 2;
+            cfg.strictMargin = mode == 2;
+            BloomFilter dbFilter(cfg.m1(), cfg.nhash1, cfg.kmerLen);
+            identifyUniqKmers(cfg, refs, dbFilter);
+            buildSketch(cfg, cfg.refstat, dbFilter);
+            std::set<std::string> got;                      // reference, contig, position, signature
+            for (const std::string& line : fileLines(cfg.outfile)) {
+                std::istringstream ls(line);
+                std::string seq, id, name, numRef, contigName, pos;
+                ls >> seq >> id >> name >> numRef >> contigName >> pos;
+                assert(got.insert(name + "\t" + contigName + "\t" + pos + "\t" + seq).second);
+            }
+            std::set<std::string> want;
+            for (size_t g = 0; g < refs.size(); g++) {
+                CandidateSet cand;
+                assert(readCandidates(candidatePath(cfg.outdir, refs[g]), cand));
+                assert(cand.runs.size() == genomes[g].size());
+                for (size_t c = 0; c < cand.runs.size(); c++) {
+                    bool refusedBefore = false;
+                    for (uint32_t pos : cand.runs[c].pos) {
+                        const std::string kmer = get_canonical(genomes[g][c].substr(pos, k));
+                        const bool neighbour = hasRunNeighbour(cfg, kmer, dbFilter);
+                        const bool usable = !lowComplexity(cfg, kmer) && !neighbour;
+                        const bool safeKmer = isTwoSafe(cfg, kmer, dbFilter);
+                        refusedByRun += neighbour;
+                        behindRefusal += !neighbour && refusedBefore;
+                        refusedBefore = neighbour;
+                        if (usable && (mode != 2 || safeKmer)) {
+                            want.insert(getBaseId(refs[g]) + "\t" + cand.runs[c].name + "\t" + std::to_string(pos) + "\t" + kmer);
+                            ++kept;
+                        }
+                    }
+                }
+            }
+            if (got != want) {
+                size_t missing = 0, extra = 0;
+                for (const std::string& w : want) missing += !got.count(w);
+                for (const std::string& gline : got) extra += !want.count(gline);
+                std::cerr << "\nN " << least << " mode " << mode << ": " << missing << " of " << want.size()
+                          << " expected signatures missing, " << extra << " not expected\n";
+            }
+            assert(got == want);
+        }
+    }
+    for (const std::string& ref : refs) {
+        std::remove(ref.c_str());
+        std::remove(candidatePath(cfg.outdir, ref).c_str());
+    }
+    std::remove(cfg.refstat.c_str());
+    std::remove(cfg.outfile.c_str());
+}
+
+// The bound of the hint at the run's end, which the universes above cannot reach. A candidate whose k-mer ends
+// with the run of the last refusal is not put the hint's question: its run is the last bases of the signature,
+// where a base lost is no neighbour (hasRunNeighbour), and the question for a run inside, innerRunNeighbour,
+// would refuse it. Examined in ascending order, as with a quota of the genome's length, the candidate that ends
+// with a run comes before those that hold it inside, so no hint for that run is there when it is asked. Below
+// that quota selection walks back: pass 2 returns to a window that pass 1 has left, with the hint that a later
+// window left behind.
+//
+// X has a run of three bases behind 100 bases without a run. The other reference Y begins with the 27 bases
+// before that run, has it with four bases and goes on as X does for 30 bases. At --run-margin=4 a k-mer of X
+// that holds the run with a base of X on either side is what a read of Y shows after a base lost, and is
+// refused; the k-mer that ends with the run, 28 bases and the run, is none: Y holds nothing before its 27 bases.
+// The candidate file of X is written here with four candidates, and a quota of three cuts its 219 bases into
+// three windows of 73: the candidate at 10 and the one that ends with the run, at 72, in the first, the one at
+// 86, which holds the run inside, alone in the second, the one at 160 in the third. Pass 1 takes 10, finds
+// nothing in the second window, whose refusal leaves the run as the hint, and takes 160; pass 2 gives the
+// signature that is left to the first window, whose second candidate ends with that run and is the pick. Each of
+// the four is two substitutions away from every other k-mer, so the three margin modes select the same.
+static void runMarginHintWalkBack() {
+    uint64_t x = 271828;
+    auto next = [&x]() { x = x * 6364136223846793005ULL + 1442695040888963407ULL; return x >> 33; };
+    auto plain = [&](size_t n, char notFirst = 0) {         // no run of two, the first base another than `notFirst`
+        std::string d;
+        while (d.size() < n) {
+            const char c = "ACGT"[next() % 4];
+            if (c != (d.empty() ? notFirst : d.back())) d += c;
+        }
+        return d;
+    };
+    UniqSketchConfig cfg;
+    cfg.kmerLen = 31;
+    cfg.bits = 128;
+    cfg.dbfSize = 20000;
+    cfg.runMargin = 4;
+    cfg.sketchnum = 3;
+    cfg.numRef = 2;
+    cfg.outdir = ".";
+    const size_t k = cfg.kmerLen, window = 73, runAt = 100, runLen = 3;
+    const std::string left = plain(runAt);
+    const char r = left.back() == 'G' ? 'T' : 'G';
+    const std::string right = plain(3 * window - runAt - runLen, r);
+    const std::string genomeX = left + std::string(runLen, r) + right;
+    const size_t endsWithRun = runAt + runLen - k, holdsRun = 86, before = 10, behind = 160;
+    assert(endsWithRun == window - 1 && holdsRun / window == 1 && behind / window == 2);
+    const std::string genomeY = genomeX.substr(endsWithRun + 1, runAt - endsWithRun - 1) + std::string(runLen + 1, r) +
+                                right.substr(0, 30) + plain(60, right[29]);
+    BloomFilter dbFilter(cfg.m1(), cfg.nhash1, cfg.kmerLen);
+    for (const std::string& g : {genomeX, genomeY})
+        for (size_t p = 0; p + k <= g.size(); p++) dbFilter.insert(g.substr(p, k).c_str());
+    const std::string ref = "rw_X.fa", candFile = "rw_X.cand";
+    { std::ofstream o(ref); o << ">x\n" << genomeX << "\n"; }
+    {
+        CandidateWriter w(candFile, cfg.kmerLen, ref);
+        scanFasta(ref, [&](const std::string& header, const std::string& seq, size_t) {
+            w.beginContig(header, seq.size());
+            for (const size_t p : {before, endsWithRun, holdsRun, behind}) w.add(static_cast<uint32_t>(p));
+            w.endContig();
+        });
+        assert(w.good());
+    }
+    auto kmerAt = [&](size_t p) { return get_canonical(genomeX.substr(p, k)); };
+    // The four, each asked alone: three are usable and the one that holds the run inside is refused for it ...
+    std::pair<size_t, size_t> inner;
+    for (const size_t p : {before, endsWithRun, behind})
+        assert(!lowComplexity(cfg, kmerAt(p)) && !hasRunNeighbour(cfg, kmerAt(p), dbFilter));
+    assert(!lowComplexity(cfg, kmerAt(holdsRun)) && hasRunNeighbour(cfg, kmerAt(holdsRun), dbFilter, &inner) &&
+           inner.second - inner.first == runLen);
+    {
+        UniqSketchConfig margin = cfg;
+        margin.minMargin = 2;
+        for (const size_t p : {before, endsWithRun, holdsRun, behind}) assert(isTwoSafe(margin, kmerAt(p), dbFilter));
+    }
+    // ... and the one that ends with the run would be, asked about the run as the hint asks about a run inside.
+    {
+        const std::string sig = kmerAt(endsWithRun);
+        const bool rc = sig != genomeX.substr(endsWithRun, k);
+        std::string probe;
+        assert(innerRunNeighbour(cfg.runMargin, sig, rc ? 0 : k - runLen, rc ? runLen : k, dbFilter, probe));
+    }
+    for (int mode = 0; mode < 3; mode++) {                  // 0: no margin, 1: soft margin 2, 2: strict margin 2
+        cfg.minMargin = mode == 0 ? 1 : 2;
+        cfg.strictMargin = mode == 2;
+        std::ostringstream out;
+        const SketchStat st = getUniqSet(cfg, candFile, 0, out, dbFilter);
+        std::vector<size_t> got;
+        std::istringstream lines(out.str());
+        for (std::string line; std::getline(lines, line);) {
+            std::istringstream ls(line);
+            std::string seq, name, contig;
+            unsigned id, n;
+            size_t pos;
+            ls >> seq >> id >> name >> n >> contig >> pos;
+            assert(seq == kmerAt(pos));
+            got.push_back(pos);
+        }
+        if (got != std::vector<size_t>({before, endsWithRun, behind})) {
+            std::cerr << "\nmode " << mode << ": the picks are at";
+            for (const size_t pos : got) std::cerr << " " << pos;
+            std::cerr << ", not at " << before << ", " << endsWithRun << " and " << behind << "\n";
+        }
+        assert(st.selected == 3 && got == std::vector<size_t>({before, endsWithRun, behind}));
+    }
+    std::remove(ref.c_str());
+    std::remove(candFile.c_str());
+}
+
+void testRunMarginHint() {
+    std::cerr << "START: Test the hint of selection with the run margin changes no pick... \t";
+    size_t refusedByRun = 0, behindRefusal = 0, kept = 0;
+    for (const uint64_t seed : {1, 2}) runMarginHintUniverse(seed, refusedByRun, behindRefusal, kept);
+    runMarginHintWalkBack();
+    // The universe is one in which the hint is in play: candidates the run margin refuses, and candidates
+    // that directly follow one and have no neighbour themselves.
+    assert(refusedByRun >= 1000 && behindRefusal >= 100 && kept >= 10000);
+    std::cerr << "PASSED: Test the hint of selection with the run margin changes no pick (" << refusedByRun
+              << " candidates refused for a run, " << behindRefusal << " kept directly behind one)\n";
+}
+
 int main() {
     testScanFastaHeaderLine();       // first: it forks (exitStatusOf), and has to while the process has one thread
 
@@ -2589,6 +3241,9 @@ int main() {
     testSubstitutionHash();
     testIsTwoSafe();
     testSelectionFilterOrder();
+    testRunNeighbour();
+    testRunMarginSelection();
+    testRunMarginHint();
     testOptionValue();
     testStatedGzipSize();
     testGzipCutAtFullBuffer();

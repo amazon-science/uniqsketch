@@ -54,24 +54,33 @@ test can follow there: the index with the default size spelled out, and a tree
 and a --cluster build with one hash a sketch; the rebuild from the tree file is
 given a size as well, which must do nothing there. The build with the default size
 spelled out runs on another number of threads than the first build, so that its
-comparison also holds the build to one index whatever the thread count. A last
+comparison also holds the build to one index whatever the thread count. Two
+builds hold --run-margin, which main() hands to every selection of a build and
+to build_params.tsv: the genomes but H6 and H7 with two more, a pair that
+differs by one base of two runs (gen_fixture.py, which says why those two are
+left out of the list), without the option and with it. Without it each
+of the pair has signatures at both runs, and one read of the other that lost a
+base of a run puts a row on it; with it the signatures such a read shows are in
+no sketch of the index, leaf, node or within-group, and the row is gone. A last
 block runs the flat query, which lives in querysketch's main(): the leaf sketch
 queried without --tree, for the flat breadth floor and --breadth, and the sketch
 of a uniqsketch --cluster build of the same genomes, queried with reads of a
-member that the clustering left out of it. Six samples have reads with one base
-more or one base fewer than their genome, in or beside a single-base run, the
-error a sequencing instrument makes most often there; the genomes are two that
-differ by the length of that run. What the query does today with a read that
-has the run one base off towards the relative's length, a strain row of the
-relative, is recorded as it is, and what has to hold whatever signatures a
-build selects is held beside it (run_length_checks). Nothing is committed but
-the generators and the expectations; the whole run takes about 18 s.
+member that the clustering left out of it. Six samples of H6 and H7 have reads
+with one base more or one base fewer than their genome, in or beside a
+single-base run, the error a sequencing instrument makes most often there; the
+genomes are two that differ by the length of that run. What the query does today
+with a read that has the run one base off towards the relative's length, a
+strain row of the relative, is recorded as it is, and what has to hold whatever
+signatures a build selects is held beside it (run_length_checks). Nothing is
+committed but the generators and the expectations; the whole run takes
+about 19 s.
 
 Four stages, so that a failure says what moved:
   INDEX  the index holds the structures the samples rely on (read from the index
-         files, by name; nothing here depends on the leaf numbering, and one
-         check alone on which k-mers were selected: that of the signatures of
-         H6 and H7, which the hazard recorded in S44 and S45 stands on);
+         files, by name; nothing here depends on the leaf numbering, and, the
+         builds of list_run.txt apart, one check alone on which k-mers were
+         selected: that of the signatures of H6 and H7, which the hazard
+         recorded in S44 and S45 stands on);
   ROWS   each query's exit status and result rows (name, resolution, members)
          are those of expected.tsv;
   RULE   counters on stderr and numbers in the table show that the rule the case
@@ -80,8 +89,9 @@ Four stages, so that a failure says what moved:
          ones that have to be taken as before, a build that ended in a fault and
          has to complete, and tree builds that run to their last file and have to
          end with exit status 1, having selected no signature: exit status,
-         message and what was written (the block before main(); main() of a tool
-         is in no suite).
+         message and what was written; and what a flat build says of a reference
+         that it leaves without a signature, with --run-margin and without it (the
+         block before main(); main() of a tool is in no suite).
 A failed INDEX check means the build changed and the samples no longer test what
 they claim; the ROWS and RULE failures that follow it are consequences.
 
@@ -171,6 +181,8 @@ SIZE_ONE = "minhash_1"          # the index with one hash in a reference's sketc
 CLUSTER_ONE = "cluster_minhash_1"   # a flat --cluster build with one hash a sketch
 SIZE_REFUSED = "minhash_0"      # a build that has to be refused
 CLUSTER = "cluster_1500"        # a flat --cluster=1500 build (build_cluster), under variants/
+RUN_OFF = "run_off"             # the tree index of list_run.txt, the genomes but H6 and H7 and the pair H1 and H2 (build_run_margin)
+RUN_ON = "run_on"               # the same with --run-margin
 FLAT = "flat:"                  # before an index name in expected.tsv: its sketch_uniq.tsv queried without --tree
 
 checks = []                # (stage, case, description, ok, detail)
@@ -774,6 +786,107 @@ def cluster_checks(work, rc):
     check("INDEX", "-", what, members == want and sketched == set(want) - set(["W", "SL"]),
           "clusters: %s; references with signatures: %s" %
           (" ".join(sorted("%s=%s" % (k, "|".join(sorted(v))) for k, v in members.items())), ",".join(sorted(sketched))))
+
+
+def build_run_margin(bindir, work, threads):
+    """Two tree builds of list_run.txt, without and with --run-margin; their exit statuses, by directory under variants/.
+
+    The option is parsed in main(), which hands it to the leaf sketch, to every node
+    level with its carried pools and to the within-group selection through the build's
+    configuration, and writes it to build_params.tsv; no suite calls main(). The list
+    is the fixture's without H6 and H7 (gen_fixture.RUN_LIST_WITHOUT says why) and with
+    H1 and H2, which differ by one base of two runs.
+    """
+    def build(name, options):
+        out = os.path.join("variants", name)
+        os.makedirs(os.path.join(work, out))
+        return run([os.path.join(bindir, "uniqsketch")] + BUILD + options + ["-t", str(threads), "-o", out + "/sketch_uniq.tsv",
+                    "-f", out + "/outdir", "-r", out + "/db.tsv", "@list_run.txt"], work, os.path.join(work, out, "build.log"))
+
+    return {RUN_OFF: build(RUN_OFF, []), RUN_ON: build(RUN_ON, ["--run-margin=%d" % gen_fixture.RUN_MARGIN])}
+
+
+def run_margin_checks(work, rcs):
+    """INDEX: --run-margin reaches the leaf, the node and the within-group selections, and build_params.tsv."""
+    n = gen_fixture.RUN_MARGIN
+    tops = {name: os.path.join(work, "variants", name) for name in (RUN_OFF, RUN_ON)}
+    for name, top in tops.items():
+        if rcs.get(name, 0) != 0 or not os.path.exists(os.path.join(top, "sketch_uniq.tsv")):
+            check("INDEX", "-", "the index of the genomes but H6 and H7 and the pair H1 and H2 is built%s" %
+                  ("" if name == RUN_OFF else " with --run-margin=%d" % n), False,
+                  "uniqsketch: exit %d, or no index (--reuse of a run without one); see %s" %
+                  (rcs.get(name, 0), os.path.join(top, "build.log")))
+            return
+    # The run of n - 1 bases and the run of n bases of each of the two, and whether the k-mer at a position of
+    # the genome holds a run with a base on either side.
+    layout = gen_fixture.run_layout()
+    shorter = {g: next(run for run in layout[g] if run[1] == n - 1) for g in gen_fixture.RUN_NAMES}
+    longer = {g: next(run for run in layout[g] if run[1] == n) for g in gen_fixture.RUN_NAMES}
+
+    def holds(row, run):
+        return int(row[5]) < run[0] and run[0] + run[1] < int(row[5]) + KMER
+
+    def sketches(top):
+        """The lines of an index by kind of sketch: the leaf sketch, the node levels, the within-group sketch."""
+        out = os.path.join(top, "outdir")
+        levels = sorted(f for f in os.listdir(out) if re.match(r"sketch_level_\d+\.tsv$", f))
+        return dict(leaf=tsv(os.path.join(top, "sketch_uniq.tsv")),
+                    node=[r for f in levels for r in tsv(os.path.join(out, f))],
+                    group=tsv(os.path.join(out, "sketch_group.tsv")) if os.path.exists(os.path.join(out, "sketch_group.tsv")) else [])
+
+    off, on = sketches(tops[RUN_OFF]), sketches(tops[RUN_ON])
+    pair = set(gen_fixture.RUN_NAMES)
+    at = lambda rows, g, run: [r for r in rows if r[2] == g and holds(r, run)]
+    counts = lambda idx: " ".join("%s: %d and %d leaf, %d node" % (g, len(at(idx["leaf"], g, shorter[g])),
+                                  len(at(idx["leaf"], g, longer[g])), len(at(idx["node"], g, shorter[g]))) for g in sorted(pair))
+    check("INDEX", "-", "built without the option, H1 and H2 are told apart by both runs: each has leaf signatures that hold "
+          "its run of %d bases and others that hold its run of %d, and nothing else; their node has signatures that hold "
+          "its representative's run of %d" % (n - 1, n, n - 1),
+          all(len(at(off["leaf"], g, shorter[g])) >= 10 and len(at(off["leaf"], g, longer[g])) >= 10 and
+              all(holds(r, shorter[g]) or holds(r, longer[g]) for r in off["leaf"] if r[2] == g) for g in pair) and
+          sum(len(at(off["node"], g, shorter[g])) for g in pair) >= 3,
+          "signatures that hold the run of %d and of %d, and node signatures that hold the run of %d: %s" % (n - 1, n, n - 1, counts(off)))
+    kept = all(sorted(at(on["leaf"], g, longer[g])) == sorted(at(off["leaf"], g, longer[g])) for g in pair)
+    others = sorted(r for r in on["leaf"] if r[2] not in pair) == sorted(r for r in off["leaf"] if r[2] not in pair)
+    left = [(kind, r[2]) for kind in ("leaf", "node", "group") for r in on[kind] for g in pair if r[2] == g and holds(r, shorter[g])]
+    check("INDEX", "-", "built with --run-margin=%d, no signature of H1 or H2 holds its run of %d bases, which a read of the "
+          "other shows after a base lost from its run of %d: none in the leaf sketch, none at a node level, none within the "
+          "group; those that hold the run of %d are the lines they were (a base gained in a run of %d is not asked about), "
+          "and so are the lines of the 17 other genomes" % (n, n - 1, n, n, n - 1),
+          not left and kept and others and all(len(at(on["leaf"], g, longer[g])) >= 10 for g in pair),
+          "%d signatures hold a run of %d (%s); the lines at the runs of %d are %s; the lines of the other genomes are %s; %s" %
+          (len(left), n - 1, ", ".join(sorted(set("%s of %s" % l for l in left))) or "none", n, "the same" if kept else "others",
+           "the same" if others else "others", counts(on)))
+    with open(os.path.join(tops[RUN_OFF], "outdir", "build_params.tsv")) as fh:
+        want = fh.read() + "run_margin\t%d\n" % n
+    with open(os.path.join(tops[RUN_ON], "outdir", "build_params.tsv")) as fh:
+        params = fh.read()
+    said = {}
+    for name, top in tops.items():
+        with open(os.path.join(top, "build.log")) as fh:
+            said[name] = "--run-margin=" in fh.read()
+    status = {name: {r[1]: r[5] for r in tsv(os.path.join(top, "outdir", "reachability.tsv"), 1) if r[1] in pair}
+              for name, top in tops.items()}
+    check("INDEX", "-", "the build_params.tsv of the build with --run-margin=%d is that of the build without it and the line "
+          "run_margin, stderr names the option in that build alone, and H1 and H2 have signatures of their own in both" % n,
+          params == want and said[RUN_ON] and not said[RUN_OFF] and
+          all(status[name] == dict.fromkeys(pair, "own") for name in tops),
+          "build_params.tsv %s; stderr names the option: %s with it, %s without; reachability %s" %
+          ("as expected" if params == want else "not the other's plus the line", said[RUN_ON], said[RUN_OFF], status))
+
+
+def run_margin_rule(R):
+    """RULE: the rows of the M_ cases rest on the one read that misreads a run; where the margin refuses, it hits nothing."""
+    def one_read(case, name, what):
+        row = R[case].rows.get(name, {})
+        check("RULE", case, what, row.get("reads") == 1 and row.get("count", 0) >= 10 and row.get("count") == row.get("sigs_hit"),
+              "the row of %s: %s" % (name, row or "none"))
+
+    one_read("M_lost_off", "H1", "the row of H1 is one read's: ten or more of its signatures, each hit once")
+    hits = R["M_lost_on"].leaf_hits("H1")
+    check("RULE", "M_lost_on", "no signature of H1 has a hit: the read that made the row has none to find",
+          hits == 0, "hits on signatures of H1: %s" % hits)
+    one_read("M_gained_on", "H2", "the row of H2 is one read's: ten or more of the signatures that hold its run of four, each hit once")
 
 
 # ---------------------------------------------------------------- a lineage split into two nodes of one level
@@ -2145,8 +2258,9 @@ def index_checks(work, G):
     # more from each k-mer of it, on either strand (the 17 other genomes are unrelated sequence and take none
     # away). They are computed here from the two sequences (run_pair), and each sketch has to hold them all,
     # each at its position, and nothing else: 670 and 671, with 71 of the 74 and 72 of the 73 that hold the run.
-    # This is the one INDEX check that depends on which k-mers a build selects; a build that keeps signatures
-    # away from k-mers one run-length step from another reference fails it, as it turns S44 and S45 around.
+    # This is the one INDEX check of the index of the 19 genomes that depends on which k-mers a build selects
+    # (the bounds above depend on how many hold the run and how many do not); a build that keeps signatures away
+    # from k-mers one run-length step from another reference fails both, as it turns S44 and S45 around.
     kmers, far = run_pair(G)
     whole = {n: sum(1 for p in far[n] if p < run[0] and p + KMER > run[0] + RUN_BASES[n]) for n in far}
     differ = {n: sorted(p for p in set(far[n]) | set(sig_at.get(n, {}))
@@ -3203,6 +3317,8 @@ def damaged_checks(work, R, refused):
 CLI = "cli"                # under WORKDIR: inputs and outputs of the command lines below
 PAIR = CLI + "/pair.txt"   # two unrelated genomes of the fixture, as a list for comparesketch
 KMER = int(next(o for o in BUILD if o.startswith("-k"))[2:])      # the fixture's k-mer length
+RUN_SHORT = "run%d" % (gen_fixture.RUN_MARGIN - 1)    # 600 bases of H1 around its run of three (cli_inputs)
+RUN_LONG = "run%d" % gen_fixture.RUN_MARGIN           # the same bases of H2, whose run there has four
 
 # Option values that are not a number the option can take: the tool, the option and its value, and what stderr
 # says after "<tool>: invalid value for <option>: `<value>' " ('=': the whole message after "<tool>: "). Each was
@@ -3251,6 +3367,19 @@ REFUSED_VALUES = [
     ("uniqsketch", ["--cluster=-5"], "is negative"),
     ("uniqsketch", ["--min-margin=-1"], "is negative"),
     ("uniqsketch", ["--max-homopolymer=-1"], "is negative"),
+    ("uniqsketch", ["--run-margin=-1"], "is negative"),
+    ("uniqsketch", ["--run-margin=1"],                   # one base is no run
+     "=--run-margin must be 0 (off) or at least 2 and less than k (81): the bases of the shortest run whose misreading by "
+     "one base is guarded against"),
+    ("uniqsketch", ["--run-margin=81"],                  # no k-mer holds a run of k - 1 bases with a base on either side
+     "=--run-margin must be 0 (off) or at least 2 and less than k (81): the bases of the shortest run whose misreading by "
+     "one base is guarded against"),
+    ("uniqsketch", ["-k", "31", "--run-margin=31"],      # the range ends below the k of the build, not below 81
+     "=--run-margin must be 0 (off) or at least 2 and less than k (31): the bases of the shortest run whose misreading by "
+     "one base is guarded against"),
+    ("uniqsketch", ["--run-margin=40", "-k", "31"],      # and below a k that is given after the option
+     "=--run-margin must be 0 (off) or at least 2 and less than k (31): the bases of the shortest run whose misreading by "
+     "one base is guarded against"),
     ("uniqsketch", ["--node-carriers=-2"], "is negative"),
     ("uniqsketch", ["--node-carriers=2147483648"], "is too large (at most 2147483647)"),
     ("uniqsketch", ["--node-carriers="], "is not an integer"),
@@ -3326,6 +3455,25 @@ def cli_inputs(work, G):
                         ("first", ("%s/short.fa" % CLI, "%s/nohdr.fa" % CLI, "genomes/U.fa"))):
         with open(os.path.join(work, CLI, name + ".txt"), "w") as fh:
             fh.write("".join(f + "\n" for f in files))
+    # References that a flat build leaves without a signature (cli_no_signature). run3 and run4 are 600 bases of H1
+    # and of H2 around their first run, which has three bases in H1 and four in H2: the k-mers of run3 that no
+    # other reference has are those that hold its run with a base on either side, each of them what a read of run4
+    # shows after a base lost from its four. part is the first 300 bases of genome U and has no k-mer of its own
+    # beside it. Lists: cli/consumed.txt (run3, run4 and U), cli/nothing.txt (part and U) and cli/margin.txt (X1,
+    # X1s, which is X1 with one substitution, and U: the k-mers of the two that no other reference has are those
+    # that hold the substituted base, each one substitution away from a k-mer of the other).
+    layout = gen_fixture.run_layout()
+    for name in gen_fixture.RUN_NAMES:
+        start, bases = layout[name][0]
+        with open(os.path.join(work, CLI, "run%d.fa" % bases), "w") as fh:
+            fh.write(">run%d\n%s\n" % (bases, G[name][start - 300:start + bases + 300]))
+    with open(os.path.join(work, CLI, "part.fa"), "w") as fh:
+        fh.write(">part\n%s\n" % G["U"][:300])
+    for name, files in (("consumed", ("%s/%s.fa" % (CLI, RUN_SHORT), "%s/%s.fa" % (CLI, RUN_LONG), "genomes/U.fa")),
+                        ("nothing", ("%s/part.fa" % CLI, "genomes/U.fa")),
+                        ("margin", ("genomes/X1.fa", "genomes/X1s.fa", "genomes/U.fa"))):
+        with open(os.path.join(work, CLI, name + ".txt"), "w") as fh:
+            fh.write("".join(f + "\n" for f in files))
     # Samples without a k-mer of the index's length: reads of genome X2 one base short of k, reads of N, and a
     # file that is not reads (EMPTY.fq is the fourth).
     short = [G["X2"][i:i + KMER - 1] for i in range(0, 4000, 40)]
@@ -3385,10 +3533,12 @@ def cli_file(work, name, path):
 def cli_option_values(bindir, work, G):
     """CLI: numeric option values. What cannot be used is refused by name before anything is written; the rest is taken."""
     for i, (tool, option, reason) in enumerate(REFUSED_VALUES):
-        name, value = (option[0].split("=", 1) if len(option) == 1 else option)
-        shown = " ".join(option) if value else option[0] + ("" if len(option) == 1 else " ''")
-        want = "%s: %s\n" % (tool, reason[1:]) if reason.startswith("=") else \
-               "%s: invalid value for %s: `%s' %s\n" % (tool, name, value, reason)
+        if reason.startswith("="):          # the whole message; the option may stand with another its range depends on
+            shown, want = " ".join(option), "%s: %s\n" % (tool, reason[1:])
+        else:
+            name, value = (option[0].split("=", 1) if len(option) == 1 else option)
+            shown = " ".join(option) if value else option[0] + ("" if len(option) == 1 else " ''")
+            want = "%s: invalid value for %s: `%s' %s\n" % (tool, name, value, reason)
         rc, said, left = cli_run(bindir, work, "refused_%02d" % i, tool, cli_command(tool, option), refusal=True)
         check("CLI", "-", "%s %s is refused: exit status 1, \"%s\", nothing written" % (tool, shown, want.strip()),
               rc == 1 and want in said and not left,
@@ -3433,7 +3583,8 @@ def cli_option_values(bindir, work, G):
 
 
 def cli_flat_build_values(bindir, work):
-    """CLI: a flat build of two genomes with -t 0 and the zeros that mean "off" spelled out is the build without them.
+    """CLI: a flat build of two genomes with -t 0 and the zeros that mean "off" spelled out is the build without them,
+    and so is one with --run-margin at the top of its range, k - 1, at the fixture's k and at another.
 
     And a flat build is refused an entropy threshold that no k-mer passes as a tree build is (the command lines of
     REFUSED_VALUES are tree builds): it used to run and end with exit status 1 behind an empty sketch.
@@ -3441,13 +3592,26 @@ def cli_flat_build_values(bindir, work):
     files = ["-o", "@OUT@/sketch_uniq.tsv", "-f", "@OUT@/outdir", "-r", "@OUT@/db.tsv", "genomes/D.fa", "genomes/U.fa"]
 
     def build(name, options):
-        rc, _, _ = cli_run(bindir, work, name, "uniqsketch", BUILD[2:] + options + files)
-        return rc, cli_file(work, name, "sketch_uniq.tsv")
+        rc, said, _ = cli_run(bindir, work, name, "uniqsketch", BUILD[2:] + options + files)
+        return rc, cli_file(work, name, "sketch_uniq.tsv"), said
     plain = build("flat_plain", [])
-    zeros = build("flat_zeros", ["-t", "0", "--cluster=0", "--min-margin=0", "--max-homopolymer=0"])
-    check("CLI", "-", "uniqsketch -t 0 --cluster=0 --min-margin=0 --max-homopolymer=0 is taken: the sketch of the flat build "
-          "without them", plain[0] == 0 and zeros[0] == 0 and plain[1] and plain[1] == zeros[1],
+    zeros = build("flat_zeros", ["-t", "0", "--cluster=0", "--min-margin=0", "--max-homopolymer=0", "--run-margin=0"])
+    check("CLI", "-", "uniqsketch -t 0 --cluster=0 --min-margin=0 --max-homopolymer=0 --run-margin=0 is taken: the sketch of "
+          "the flat build without them", plain[0] == 0 and zeros[0] == 0 and plain[1] and plain[1] == zeros[1],
           "exit %d and %d; the sketch %s" % (plain[0], zeros[0], "is the same" if plain[1] == zeros[1] else "differs or is missing"))
+    # The largest value taken is k - 1 whatever k is (REFUSED_VALUES has k itself, at 81 and at 31). The two genomes
+    # are unrelated and hold no run of k - 2 bases, so the margin, which stderr says is on, refuses nothing.
+    for k in (KMER, 31):
+        at = [] if k == KMER else ["-k", str(k)]
+        base = plain if k == KMER else build("flat_k%d" % k, at)
+        top = build("flat_k%d_run_top" % k, at + ["--run-margin=%d" % (k - 1)])
+        note = "uniqsketch: --run-margin=%d: a signature that a read of another reference shows after one base gained or " \
+               "lost in a run of %d bases or more is not selected\n" % (k - 1, k - 1)
+        check("CLI", "-", "uniqsketch %s is taken, k - 1 at k = %d: stderr says that the margin is on, and the sketch is that "
+              "of the flat build without it" % (" ".join(at + ["--run-margin=%d" % (k - 1)]), k),
+              base[0] == 0 and top[0] == 0 and base[1] and base[1] == top[1] and note in top[2] and note not in base[2],
+              "exit %d and %d; the sketch %s; stderr %s" % (base[0], top[0], "is the same" if base[1] == top[1] else "differs or is missing",
+                                                            "names the option" if note in top[2] else "does not name the option"))
     want = "uniqsketch: -e 1 %s\n" % (NO_KMER_PASSES % (KMER, "0.996893", KMER))
     rc, said, left = cli_run(bindir, work, "flat_refused", "uniqsketch", BUILD[2:] + ["-t", "2", "-e", "1"] + files, refusal=True)
     check("CLI", "-", "uniqsketch -e 1 is refused in a flat build as in a tree build: exit status 1, \"%s\", nothing written" %
@@ -3669,6 +3833,113 @@ def cli_entropy_threshold(bindir, work):
           "exit %d; the table %s; the threshold %s; the query of the index %s" %
           (rc, "is the same" if table == plain else "differs or is missing", "said" if want in said else "not said",
            "says none" if quiet else "says one"))
+
+
+def cli_no_signature(bindir, work):
+    """CLI: what a flat build says of a reference that ends without a signature, with --run-margin and without it.
+
+    The warning of a pool that the filters consumed names the run margin when the option is on, and the build's
+    last line says what would reach the reference for each margin in force: a larger --run-margin or none first,
+    then the remedies of the substitution margin, which alone are no advice where the run margin consumed the
+    pool. (Nor is a larger --run-margin one where another filter consumed it; the line names it there too, and no
+    check here holds it to that.) A pool that was empty to begin with is not the run margin's doing, and the line
+    is then that of the build without the option. Without the option both lines are what they were before it, for
+    a pool that a filter consumed as well.
+    """
+    n = gen_fixture.RUN_MARGIN
+    on, strict = ["--run-margin=%d" % n], ["--min-margin=2", "--strict-margin"]
+    larger = " a larger --run-margin or none,"
+    lower = " a lower --min-margin, dropping --strict-margin or"
+    tree = " a --tree index (which adds within-group signatures and family-level calls) would reach them"
+
+    def build(lst, options):
+        name = "pool_%s_%s" % (lst, "".join(c for c in "".join(options) if c.isalnum()) or "plain")
+        rc, said, _ = cli_run(bindir, work, name, "uniqsketch", BUILD[2:] + options +
+                              ["-o", "@OUT@/sketch_uniq.tsv", "-f", "@OUT@/outdir", "-r", "@OUT@/db.tsv", "@%s/%s.txt" % (CLI, lst)])
+        sketch = os.path.join(work, CLI, name, "sketch_uniq.tsv")
+        lines = said.splitlines()
+        return dict(rc=rc, sketched=sorted(set(r[2] for r in tsv(sketch))) if os.path.exists(sketch) else [],
+                    warned=[l for l in lines if l.startswith("Warning: ") and "no signatures selected" in l],
+                    last=[l for l in lines if "references hold no signatures" in l])
+
+    def got(b):
+        return "exit %d; signatures of %s; warning: %s; last line: %s" % (
+            b["rc"], ", ".join(b["sketched"]) or "no reference", " | ".join(b["warned"]) or "none", " | ".join(b["last"]) or "none")
+
+    # The pool of run3 is the run margin's to consume: without the option the three references have signatures,
+    # with the substitution margin and without it, and neither line is said.
+    plain, safe = build("consumed", []), build("consumed", strict)
+    check("CLI", "-", "uniqsketch without --run-margin on %s, %s and U, with the strict margin and without it: the three have "
+          "signatures, and no line of a reference without one" % (RUN_SHORT, RUN_LONG),
+          all(b["rc"] == 0 and b["sketched"] == sorted([RUN_SHORT, RUN_LONG, "U"]) and not b["warned"] and not b["last"]
+              for b in (plain, safe)), "%s || with the strict margin: %s" % (got(plain), got(safe)))
+    warning = "Warning: %s: no signatures selected from %d unique k-mer(s) (entropy, homopolymer, margin or run-margin filter " \
+              "consumed the pool); it can never be reported" % (RUN_SHORT, KMER - n)
+    for options, advice in ((on, larger + " or" + tree), (strict + on, larger + lower + tree)):
+        b = build("consumed", options)
+        last = "1 of 3 references hold no signatures and can never be reported;" + advice
+        check("CLI", "-", "uniqsketch %s on %s, %s and U: %s, whose %d unique k-mers all hold a run of %d bases where %s has "
+              "%d, gets no signature; the warning names the run margin among the filters that consumed its pool, and the last "
+              "line is \"%s\"" % (" ".join(options), RUN_SHORT, RUN_LONG, RUN_SHORT, KMER - n, n - 1, RUN_LONG, n, last),
+              b["rc"] == 0 and b["sketched"] == sorted([RUN_LONG, "U"]) and b["warned"] == [warning] and b["last"] == [last], got(b))
+    # A reference without a k-mer of its own: the candidate scan has named it, and the run margin has consumed nothing.
+    for options, advice in (([], ""), (strict, ";" + lower + tree)):
+        last = "1 of 2 references hold no signatures and can never be reported" + advice
+        off, with_run = build("nothing", options), build("nothing", options + on)
+        check("CLI", "-", "uniqsketch %s on part, which has no k-mer of its own, and U: with %s and without it the last line is "
+              "\"%s\", the line of a build without the option (an empty pool is not the run margin's doing)" %
+              (" ".join(options) or "without a margin", on[0], last),
+              all(b["rc"] == 0 and b["sketched"] == ["U"] and not b["warned"] and b["last"] == [last] for b in (off, with_run)),
+              "%s || with %s: %s" % (got(off), on[0], got(with_run)))
+    # A pool that a filter consumed, in a build without the option: X1 and X1s are one substitution apart, so the
+    # strict margin leaves neither a signature. The warning of each names the three filters it named before the
+    # option and no run margin, and the last line the remedies of the substitution margin alone.
+    b = build("margin", strict)
+    warnings = ["Warning: %s: no signatures selected from %d unique k-mer(s) (entropy, homopolymer or margin filter consumed "
+                "the pool); it can never be reported" % (name, KMER) for name in ("X1", "X1s")]
+    last = "2 of 3 references hold no signatures and can never be reported;" + lower + tree
+    check("CLI", "-", "uniqsketch %s without --run-margin on X1, X1s and U: X1 and X1s, whose %d unique k-mers each are one "
+          "substitution from the other's, get no signature; the warning of each names the entropy, homopolymer or margin "
+          "filter and no run margin, and the last line is \"%s\", the lines of a build before the option" %
+          (" ".join(strict), KMER, last),
+          b["rc"] == 0 and b["sketched"] == ["U"] and sorted(b["warned"]) == warnings and b["last"] == [last], got(b))
+
+
+def cli_entropy_with_run_margin(bindir, work):
+    """CLI: -e and --run-margin on one command line. Each has its checks above, and none of them gives both.
+
+    uniqsketch's main() looks at the two values one after the other and writes the two lines of build_params.tsv
+    one after the other. A tree build of the fixture's genomes with a threshold off the default and the margin on
+    has to leave the file of the build with the default options (the index) and after it the line of the
+    threshold, then the line of the margin. A command line on which neither value can be used has to be refused
+    with the message of each, that of -e first, exit status 1 and nothing written. Both checks hold what the tool
+    does today, the order of the lines and of the messages included: without them a main() that left out the line
+    of the threshold where the margin is on, wrote the two lines in the other order, or said the refusal of the
+    margin only where nothing was refused before it, passed every check.
+    """
+    n = gen_fixture.RUN_MARGIN
+    options = ["-e", "0.3", "--run-margin=%d" % n]
+    with open(os.path.join(work, "idx", "outdir", "build_params.tsv")) as fh:
+        want = fh.read() + "entropy\t0.3\nrun_margin\t%d\n" % n
+    rc, _, _ = cli_run(bindir, work, "entropy_run_margin", "uniqsketch", cli_command("uniqsketch", options))
+    got = cli_file(work, "entropy_run_margin", "outdir/build_params.tsv")
+    check("CLI", "-", "a tree build of the genomes with %s: exit status 0, and its build_params.tsv is that of the index with "
+          "the lines \"entropy 0.3\" and \"run_margin %d\" after it, in that order" % (" ".join(options), n),
+          rc == 0 and got == want.encode(),
+          "exit %d; build_params.tsv: %s" % (rc, (got or b"none").decode(errors="replace").replace("\n", " | ")))
+    options = ["-e", "1", "--run-margin=1"]
+    first = "uniqsketch: -e 1 %s\n" % (NO_KMER_PASSES % (KMER, "0.996893", KMER))
+    second = "uniqsketch: --run-margin must be 0 (off) or at least 2 and less than k (%d): the bases of the shortest run " \
+             "whose misreading by one base is guarded against\n" % KMER
+    rc, said, left = cli_run(bindir, work, "refused_entropy_run_margin", "uniqsketch", cli_command("uniqsketch", options),
+                             refusal=True)
+    at = [said.find(first), said.find(second)]
+    check("CLI", "-", "uniqsketch %s is refused for both values: exit status 1, the message of -e and after it \"%s\", "
+          "nothing written" % (" ".join(options), second.strip()),
+          rc == 1 and 0 <= at[0] < at[1] and not left,
+          "exit %d; the message of -e %s, that of --run-margin %s%s; written: %s" %
+          (rc, "given" if at[0] >= 0 else "not given", "given" if at[1] >= 0 else "not given",
+           " before it" if 0 <= at[1] < at[0] else "", ", ".join(left) or "nothing"))
 
 
 def cli_samples_without_kmers(R, reads):
@@ -4399,6 +4670,8 @@ def cli_checks(bindir, work, G, R, reads):
     cli_option_values(bindir, work, G)
     cli_flat_build_values(bindir, work)
     cli_entropy_threshold(bindir, work)
+    cli_no_signature(bindir, work)
+    cli_entropy_with_run_margin(bindir, work)
     cli_tree_twice(bindir, work)
     cli_seeded_bytes(bindir, work, G)
     cli_compare_inputs(bindir, work, G)
@@ -4436,9 +4709,10 @@ def main():
     split_one = 0               # exit status of the build of the split lineage with one threshold
     split_skipped = 0           # exit status of the build of the split lineage under a level that has no sketch
     split_three = 0             # exit status of the build of the split lineage among three level sketches
+    margins = {}                # exit statuses of the builds of list_run.txt (the pair H1 and H2), without and with --run-margin
     if reuse:
         B, G = gen_fixture.build()
-        G = dict(G, NEG=B["NEG"])
+        G = dict(G, **gen_fixture.extras(B))
     else:
         shutil.rmtree(work, ignore_errors=True)
         os.makedirs(work)
@@ -4454,6 +4728,7 @@ def main():
         split_one = build_split_one(bindir, work, args.build_threads)
         split_skipped = build_split_skipped(bindir, work, args.build_threads)
         split_three = build_split_three(bindir, work, args.build_threads)
+        margins = build_run_margin(bindir, work, args.build_threads)
     group_line_variants(work)
     refused = damaged_variants(work)
     tree_file_check(work, rebuilt)
@@ -4476,6 +4751,7 @@ def main():
     so = split_one_checks(work, split_one)
     sk = split_skipped_checks(work, split_skipped)
     s3 = split_three_checks(work, split_three)
+    run_margin_checks(work, margins)
     if args.index_digest:
         index_digest(work, os.path.abspath(args.index_digest))
     ix = index_checks(work, G)
@@ -4514,6 +4790,7 @@ def main():
         if s3 is not None:
             split_three_rule_checks(R, s3)
         run_length_checks(work, R, facts, G, ix)
+        run_margin_rule(R)
         stale_levels_rule(R)
         group_line_checks(work, R)
         damaged_checks(work, R, refused)

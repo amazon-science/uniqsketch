@@ -8,7 +8,9 @@ WORKDIR/list.txt. The list holds paths relative to WORKDIR, and the index is
 built from inside WORKDIR, so the path strings the build sees are the same
 wherever the repository is checked out (the leaf numbering follows them). No
 randomness beyond a fixed-seed xorshift64*, so the files are byte-identical on
-every run; nothing generated is committed.
+every run; nothing generated is committed. Two more genomes, H1 and H2 (14 kb
+each), and WORKDIR/list_run.txt, the list with them in the place of H6 and H7,
+are for the builds with --run-margin; the index of the 19 does not hold them.
 
 Blocks are independent random sequences; a genome is a concatenation of blocks
 or slices of them. Each structure is there for one rule of the query (see
@@ -47,6 +49,17 @@ expected.tsv for the samples that use it). Sizes in bases.
                                                                   H6p and H7p are private, so that each keeps
                                                                   signatures away from the run
  not indexed                    NEG = random                      negative control (reads only)
+ in list_run.txt only           H1  = Hp1 r r r Hp2 t t t t Hp3   one sequence but for two runs: the first has
+                                H2  = Hp1 r r r r Hp2 t t t Hp3   three bases in H1 and four in H2, the second
+                                                                  four in H1 and three in H2. Each is told from
+                                                                  the other by the k-mers that hold one of the
+                                                                  runs, which a read of the other shows after
+                                                                  one base lost from its run of four
+                                                                  (uniqsketch --run-margin=4 refuses them) or
+                                                                  gained in its run of three (it keeps them).
+                                                                  Hp1, Hp2 and Hp3 are one block, Hp, up to
+                                                                  the first run, between the two and behind
+                                                                  the second
 
 Node X is the settlement case: its representative X1 has 517 node-unique
 signatures (P1) and the quota is filled with 483 carried ones, whose carriers
@@ -103,6 +116,15 @@ SPLIT_TOP_NAMES = SPLIT_NAMES + ["F4", "G2"]
 RUN_BASE = "T"             # the run H6 and H7 differ by the length of: RUN of this base in H6, RUN + 1 in H7,
 RUN = 6                    # at RUN_AT in both (their sequence is the same up to there)
 RUN_AT = 10000
+RUN_NAMES = ["H1", "H2"]            # the genomes of list_run.txt beside the 17
+RUN_MARGIN = 4                      # the --run-margin their two runs are made for: three bases against four
+RUN_SITES = (5000, 9500)            # where the runs are written into block Hp
+# The 17 are the genomes of list.txt but H6 and H7, which list_run.txt leaves out. Those two differ by a run
+# themselves, of RUN bases against RUN + 1, and a build with --run-margin=RUN_MARGIN selects for neither a
+# signature across it (measured; no check holds it): with them in the list, the lines of the genomes other than
+# H1 and H2 would not be the lines they were, which is what run_tree_rules.py holds the builds of list_run.txt
+# to (run_margin_checks). No case joins the run margin with that pair.
+RUN_LIST_WITHOUT = ["H6", "H7"]
 
 
 class Rng:
@@ -144,7 +166,7 @@ def build():
                     ("SBp1", 500), ("SBp2", 500), ("YC", 30000), ("Y1p", 1000),
                     ("RC", 20000), ("QA", 5000), ("QB", 2000), ("a1p", 1000), ("b1p", 1000),
                     ("Dp", 20000), ("WC", 16000), ("Z", 600), ("Vp", 2200), ("Up", 30000), ("NEG", 20000), ("Z2", 500),
-                    ("Tp", 20000), ("HC", 20000), ("H6p", 600), ("H7p", 600)]:
+                    ("Tp", 20000), ("HC", 20000), ("H6p", 600), ("H7p", 600), ("Hp", 14000)]:
         B[name] = rand_dna(n, 1000 + len(B))
     rcp = B["RC"]
     for p in range(40, len(rcp), 81):
@@ -213,10 +235,47 @@ def split_top():
     return G
 
 
-def write_genomes(work, G):
-    """WORKDIR/genomes/<name>.fa for each genome of G, and WORKDIR/list.txt, which names them in G's order."""
+def run_layout():
+    """The two runs written into H1 and H2, as {name: [(start, bases), (start, bases)]} in the genome's coordinates.
+
+    RUN_MARGIN - 1 bases and then RUN_MARGIN in H1, the other way round in H2, at
+    RUN_SITES of block Hp.
+    """
+    layout = {}
+    for name, lengths in zip(RUN_NAMES, ((RUN_MARGIN - 1, RUN_MARGIN), (RUN_MARGIN, RUN_MARGIN - 1))):
+        runs, shift = [], 0
+        for site, n in zip(RUN_SITES, lengths):
+            runs.append((site + shift, n))
+            shift += n
+        layout[name] = runs
+    return layout
+
+
+def run_pair(B):
+    """H1 and H2: block Hp with the runs of run_layout(), each of a base that neither base beside its site is."""
+    hp = B["Hp"]
+    seqs = {}
+    for name, runs in run_layout().items():
+        seq, last = "", 0
+        for site, (start, n) in zip(RUN_SITES, runs):
+            seq += hp[last:site]
+            assert len(seq) == start
+            seq += next(c for c in "ACGT" if c not in (hp[site - 1], hp[site])) * n
+            last = site
+        seqs[name] = seq + hp[last:]
+    return seqs
+
+
+def extras(B):
+    """The sequences that are not in list.txt: NEG (reads only), and H1 and H2 (list_run.txt)."""
+    return dict(run_pair(B), NEG=B["NEG"])
+
+
+def write_genomes(work, G, unlisted=None):
+    """WORKDIR/genomes/<name>.fa for each genome of G and of `unlisted`, and WORKDIR/list.txt, which names those of
+    G in G's order."""
     os.makedirs(os.path.join(work, "genomes"), exist_ok=True)
-    for name, seq in G.items():
+    for name, seq in list(G.items()) + list((unlisted or {}).items()):
         with open(os.path.join(work, "genomes", name + ".fa"), "w") as fh:
             fh.write(">%s synthetic\n" % name)
             for i in range(0, len(seq), 70):
@@ -226,12 +285,13 @@ def write_genomes(work, G):
 
 
 def write(work):
-    """Write the genomes and the list; return {name: sequence} including NEG."""
+    """Write the genomes and the two lists; return {name: sequence} including NEG, H1 and H2."""
     B, G = build()
-    write_genomes(work, G)
-    G = dict(G)
-    G["NEG"] = B["NEG"]
-    return G
+    more = extras(B)
+    write_genomes(work, G, {name: more[name] for name in RUN_NAMES})
+    with open(os.path.join(work, "list_run.txt"), "w") as fh:
+        fh.write("".join("genomes/%s.fa\n" % name for name in list(G) + RUN_NAMES if name not in RUN_LIST_WITHOUT))
+    return dict(G, **more)
 
 
 def write_split(work):
@@ -250,4 +310,4 @@ def write_split_top(work):
 
 if __name__ == "__main__":
     genomes = write(sys.argv[1])
-    print("genomes: %d, bases: %d" % (len(genomes) - 1, sum(len(s) for n, s in genomes.items() if n != "NEG")))
+    print("genomes: %d, bases: %d" % (len(NAMES), sum(len(genomes[n]) for n in NAMES)))
