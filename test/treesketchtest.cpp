@@ -3422,9 +3422,26 @@ void testNoMemoryEnding() {
         _exit(uncompressedSize(members) == membersText.size() ? 0 : 97);
     });
     assert(staleErrno == 0 && said().empty());
-    // The C library refused its record of the stream the first and the last bytes are read through: with
-    // nothing left that is the function's first request. The stream was one that is not open, the file one
-    // that is not gzip, and its size its compressed bytes.
+    // The function's three requests, each refused in turn with the address space used up: the C library's
+    // record of the stream the first and the last bytes are read through, zlib's record of the file, and
+    // zlib's buffers at the first read. Each has its line, after the take-back, and each case below leaves
+    // the function what the request before it needs and no more. Which request the function's run reaches
+    // before one is refused depends on the heap the toolchain leaves it (the suite's own allocations, the
+    // C++ library's): with g++ 7.3.1 and GCC 10.5 and 11.2 each case ends with the line of its request;
+    // with Clang (11.1 here, 18 on the CI) the third ends with the first's line, the stream's record being
+    // refused there before zlib asks for its buffers. So every case takes any of the three lines, and what
+    // each holds is that a refusal inside the function ends the run with one of its lines, after the
+    // take-back, and not with the size it gave before (its compressed bytes, exit 96) or a count (97).
+    const std::string zlibOpen = "taken back\nError: not enough memory for zlib to open mem_members.fa.gz, in the test; "
+                                 "nothing would need less\n";
+    const std::string zlibBuffers = "taken back\nError: not enough memory for zlib's buffers for reading mem_members.fa.gz "
+                                    "(3072 kB), in the test; nothing would need less\n";
+    auto sizingEnded = [&] {
+        const std::string line = said();
+        return line == general || line == zlibOpen || line == zlibBuffers;
+    };
+    // With nothing left that is the function's first request. The stream was one that is not open, the file
+    // one that is not gzip, and its size its compressed bytes.
     const int unsizedStream = exitStatusOf([&] {
         if (!addressSpaceLimited(64)) _exit(CHECK_LEFT_OUT);
         endOnMemoryFailure("the test; nothing would need less", memoryTakenBack);
@@ -3433,7 +3450,7 @@ void testNoMemoryEnding() {
         _exit(uncompressedSize(members) == membersBytes ? 97 : 96);
     }, err);
     assert(unsizedStream == (limited ? EXIT_FAILURE : CHECK_LEFT_OUT));
-    assert(!limited || said() == general);
+    assert(!limited || sizingEnded());
     // zlib refused its record of the file. A stream that is open while the rest is used up, and closed then,
     // gives back what the function's stream takes, and no more: gzopen is the next to ask.
     const int unsizedOpen = exitStatusOf([&] {
@@ -3446,8 +3463,7 @@ void testNoMemoryEnding() {
         _exit(uncompressedSize(members) == membersBytes ? 97 : 96);
     }, err);
     assert(unsizedOpen == (limited ? EXIT_FAILURE : CHECK_LEFT_OUT));
-    assert(!limited || said() == "taken back\nError: not enough memory for zlib to open mem_members.fa.gz, in the test; "
-                                 "nothing would need less\n");
+    assert(!limited || sizingEnded());
     // zlib refused its buffers, a megabyte and two, at the first read. Given back before the call: a stream, a
     // file zlib has opened and not read, and 2 MB, in which the function has its own megabyte to read into and
     // zlib has not its three. Nothing was counted, and the size was the compressed bytes again.
@@ -3465,8 +3481,7 @@ void testNoMemoryEnding() {
         _exit(uncompressedSize(members) == membersBytes ? 97 : 96);
     }, err);
     assert(unsizedRead == (limited ? EXIT_FAILURE : CHECK_LEFT_OUT));
-    assert(!limited || said() == "taken back\nError: not enough memory for zlib's buffers for reading mem_members.fa.gz "
-                                 "(3072 kB), in the test; nothing would need less\n");
+    assert(!limited || sizingEnded());
     // What is not a refusal is the size it was, and the run goes on. A process that may open no more files:
     // the stream is not opened, and with one more to open, zlib's file is not (too many open files, both).
     for (const int more : {0, 1}) {
