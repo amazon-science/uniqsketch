@@ -14,7 +14,7 @@
 #include "ntcard.hpp"
 #include "UniqSketchUtil.hpp"
 #include "ClusterUtil.hpp"
-#include "SketchPairsUtil.hpp"   // before TreeSketchUtil.hpp: the tree step above 20 000 references
+#include "SketchPairsUtil.hpp"   // before TreeSketchUtil.hpp: the tree step above 20000 references
 #include "TreeSketchUtil.hpp"
 #include "TreeFileUtil.hpp"
 #include "GroupSketchUtil.hpp"
@@ -280,7 +280,7 @@ int main(int argc, char** argv) {
     // out. Only the absence of --min-margin used to switch the strict margin on,
     // so --tree with --min-margin=2, the value the usage text gives as the tree
     // default, built a soft-margin index without a word: margin-1 signatures in
-    // the slots no 2-safe one filled (228 of 3 004 on the 8-phage set), and a
+    // the slots no 2-safe one filled (228 of 3004 on the 8-phage set), and a
     // query kept at --rcutoff=2 (236 false rows over the 280 phage mixtures
     // against 2, and 36 contaminants found at 0.01 % against 44).
     if (!treeThresholds.empty() && cfg.minMargin >= 2) {
@@ -547,7 +547,7 @@ int main(int argc, char** argv) {
         // not write and which would be read as part of its index
         // (removeEarlierTreeFiles). They go when the tree is made, just before it is
         // written, which is the first thing a tree build writes, and not before the
-        // references are sketched and clustered (36 s on 32 threads for 5 493
+        // references are sketched and clustered (36 s on 32 threads for 5493
         // genomes, docs/v2.0-validation.md): a build that stops there has touched
         // nothing, and the earlier index is whole. What was removed is said before
         // what could not be.
@@ -865,7 +865,7 @@ int main(int argc, char** argv) {
     // Get cardinality of input reference universe data to set Bloom filter parameter.
     // A tree build with a node level has measured it on this list: the call would
     // return the same three numbers after one more pass over every genome (7.0 s on
-    // 5 493 genomes at 32 threads). A flat build, a --cluster build and a tree
+    // 5493 genomes at 32 threads). A flat build, a --cluster build and a tree
     // without a node level have measured nothing (universeFiles is empty, which
     // refFiles never is) and measure it here. The lists are compared where a flag
     // would do today: once a node level has been measured they cannot differ, and

@@ -189,10 +189,10 @@ inline std::vector<std::string> clusterReferencesExact(
  *
  * The estimate of a pair moves in steps of one sketch hash, and one hash stands
  * for the smaller genome's k-mers divided by s: on the 120 E. coli genomes of the
- * validation index 2 507 k-mers at 2 000 (2 264 to 2 840 over the pairs) and 251
- * at 20 000, where the finest threshold of that index's tree is 10 000. A larger
+ * validation index 2507 k-mers at 2000 (2264 to 2840 over the pairs) and 251
+ * at 20000, where the finest threshold of that index's tree is 10000. A larger
  * sketch costs time in the tree step: on those genomes the sketch pass takes 35
- * to 37 ms per genome at 2 000 and 56 to 62 at 20 000 on one thread, the pair
+ * to 37 ms per genome at 2000 and 56 to 62 at 20000 on one thread, the pair
  * counting 0.02 s and 0.21 to 0.24 s; a sketch is 8 bytes a hash.
  *
  * A reference with fewer distinct k-mers than s is sketched whole
@@ -200,11 +200,11 @@ inline std::vector<std::string> clusterReferencesExact(
  * something else. Between two full sketches the estimate follows the k-mers the
  * larger genome has and the smaller lacks; with both sketched whole it is the
  * k-mers the smaller has and the larger lacks, and a value in between with one of
- * them whole. A 3 000-base genome that is part of a 5 000-base one (k = 21,
- * testMinhashSketchSize) is estimated at about 1 200 k-mers from it at 2 000, at
- * 600 at 4 000 and at 0 at 10 000, where the two merge under any threshold. So
+ * them whole. A 3000-base genome that is part of a 5000-base one (k = 21,
+ * testMinhashSketchSize) is estimated at about 1200 k-mers from it at 2000, at
+ * 600 at 4000 and at 0 at 10000, where the two merge under any threshold. So
  * the size should stay below the distinct k-mers of the smallest reference; at
- * 2 000 that concerns references of less than 2 kb. The two functions say how
+ * 2000 that concerns references of less than 2 kb. The two functions say how
  * many references a size other than this one sketches whole, and nothing at
  * this one.
  */
@@ -268,7 +268,7 @@ inline std::vector<uint64_t> clusterMinhashSketch(const std::string& fPath,
  * points and the within-bucket order follow from it), so the same sequence of first
  * insertions with the same final counts gives the same iteration order.
  *
- * On 5 493 E. coli the sketches share 136 k distinct hashes, 117 of them in nearly
+ * On 5493 E. coli the sketches share 136 k distinct hashes, 117 of them in nearly
  * every genome, and the visits number 10.4 billion: as map increments, 458 s of a
  * 500 s tree construction. Here the counts go into a dense n x n array, rows
  * partitioned over threads so no two threads touch a cell (each thread walks the
@@ -277,16 +277,16 @@ inline std::vector<uint64_t> clusterMinhashSketch(const std::string& fPath,
  * walk position at which a pair is first seen is kept beside the count. The pairs
  * sorted by (first position, i, j) are the original insertion sequence: within one
  * hash the original loop ran a then b, i.e. (i, j) ascending. The dense arrays are
- * 8 bytes per ordered pair (240 MB at 5 493 genomes); above `denseMaxRefs`
+ * 8 bytes per ordered pair (240 MB at 5493 genomes); above `denseMaxRefs`
  * references the original loop runs instead.
  *
  * That loop does not visit a hash held by more than `cap` references pair by pair
  * (C(f, 2) map increments for a hash in f references). Such a hash used to be
  * skipped, which took it out of every pair's count. The hashes most genomes of a
  * species share are 6 % of an E. coli sketch at nine references in ten and 40 % at
- * one in three, so above 20 000 references every distance estimate rose by that
+ * one in three, so above 20000 references every distance estimate rose by that
  * share of a genome and the tree lost its levels without a word: with the cap at
- * 950 of 1 000 E. coli the two finest levels are empty, at 500 the tree has five
+ * 950 of 1000 E. coli the two finest levels are empty, at 500 the tree has five
  * nodes of two or three genomes, all at the coarsest level, in place of its 195.
  * They are counted now, through one bit per reference and popular hash: a pair's
  * AND gives how many of them it shares and, the bits being in walk order, the
@@ -432,7 +432,7 @@ inline std::unordered_map<uint64_t, uint32_t> countSharedSketchHashes(
     // be, for the counts, which the pairs now carry (four more bytes a pair). The
     // assignment is kept, and shrink_to_fit after it gives the allocation back
     // (with libstdc++ a swap with a vector of the exact size, here none). Peak RSS
-    // of the function on 1 000 genomes: 72.5 MB, 68.9 with `first` released, 66.8
+    // of the function on 1000 genomes: 72.5 MB, 68.9 with `first` released, 66.8
     // with both. Written without the assignment, as a swap with an empty vector, a
     // move assignment or clear() and shrink_to_fit, the release changed the
     // querysketch binary (g++ 7.3.1), which compiles this header and calls nothing
@@ -469,17 +469,17 @@ inline std::unordered_map<uint64_t, uint32_t> countSharedSketchHashes(
  *     D * min(kmerCount) / max(|A|, |B|),
  * D being the larger of the two one-sided differences, the k-mers that the genome
  * with more of them holds and the other lacks, and kmerCount the k-mer positions,
- * repeats included. Measured on the 7 140 pairs of the 120 E. coli genomes of the
+ * repeats included. Measured on the 7140 pairs of the 120 E. coli genomes of the
  * validation index against their exact k-mer sets: shared / s lies 0.0052 below
- * |A and B| / max(|A|, |B|) in the mean at s = 2 000 and 0.00007 above it at
- * s = 100 000, and 0.105 and 0.110 above the Jaccard index; the median of
- * uniqueEst over that limit is 1.007 and 1.000. At 2 000 the median estimate is
+ * |A and B| / max(|A|, |B|) in the mean at s = 2000 and 0.00007 above it at
+ * s = 100000, and 0.105 and 0.110 above the Jaccard index; the median of
+ * uniqueEst over that limit is 1.007 and 1.000. At 2000 the median estimate is
  * 0.98 of D, 1.05 of the smaller difference, 0.51 of the two together and 0.89
  * of min(kmerCount) * (1 - Jaccard). Against D it is 1.02 for two genomes of one
  * size (positions over distinct k-mers) and falls as the sizes part: 0.95 where
  * their distinct k-mers differ by 5 to 10 %, 0.90 above 10 %. One sketch hash
- * stands for min(kmerCount) / s k-mers, 2 264 to 2 840 on those genomes at
- * 2 000, and the estimate is a multiple of that. A reference with fewer than s
+ * stands for min(kmerCount) / s k-mers, 2264 to 2840 on those genomes at
+ * 2000, and the estimate is a multiple of that. A reference with fewer than s
  * distinct k-mers is sketched whole and its estimates mean something else: see
  * MINHASH_SKETCH_SIZE.
  *
@@ -524,7 +524,7 @@ inline std::vector<std::string> clusterReferencesMinHash(
                          "estimates of their pairs mean something else (see README)\n";
     }
 
-    // Shared-hash counts per candidate pair (countSharedSketchHashes). Above 20 000
+    // Shared-hash counts per candidate pair (countSharedSketchHashes). Above 20000
     // references, hashes shared by more than CAP of them are counted through bit sets
     // rather than pair by pair; the counts are the same.
     const size_t CAP = 20000;

@@ -239,8 +239,8 @@ void sortHashes(std::vector<uint64_t>& hashes, std::vector<uint64_t>& scratch) {
  * a file like a complete one when zlib could not read it to its end; zlib hands
  * over what a gzip stream cut short still held and says so only when asked. The
  * comparison asked neither, so with exit status 0:
- *   - a gzip reference cut to half its bytes was a shorter genome (19 030 k-mer
- *     positions of a 40 kb genome's 39 920, at similarity 1 to the whole one);
+ *   - a gzip reference cut to half its bytes was a shorter genome (19030 k-mer
+ *     positions of a 40 kb genome's 39920, at similarity 1 to the whole one);
  *   - a file without a header line was a genome without k-mers, and one with
  *     sequence before its first header lost that sequence;
  *   - a genome without a k-mer of length k (shorter than k, empty, only N) got
@@ -452,8 +452,8 @@ double checkBloomFilterFromLeading(const std::vector<uint64_t>& leading, const B
  * of the largest refSet2 file: one hash value per k-mer position, and a file
  * holds no more positions than bytes. The hash number does not enter: while all
  * hash values of a position were kept a genome counted 8 bytes for each hash
- * function, and the default 64 GB held 572 genomes of 5 000 000 bytes where it
- * holds 1 717.
+ * function, and the default 64 GB held 572 genomes of 5000000 bytes where it
+ * holds 1717.
  *
  * @param memBudgetGB  Budget for the cached hashes, in GB; 0 = one genome at a time.
  * @param largestGenome  Bytes of the largest refSet2 file (estimateMaxGenomeSize).
@@ -525,7 +525,7 @@ inline std::string filterOfComparison(const CompareSketchConfig& cfg, size_t bit
  * genomes before it are written. With one batch that is a few genomes' rows at
  * a time; with several batches a genome is complete only in the last one, and
  * the counts of every pair are held until then, 8 bytes each (0.24 GB for
- * 5 493 x 5 493), beside the budget. No row is written before the last batch,
+ * 5493 x 5493), beside the budget. No row is written before the last batch,
  * so a run with several batches that is stopped earlier leaves an empty file,
  * where it used to leave the rows of the batches done.
  *

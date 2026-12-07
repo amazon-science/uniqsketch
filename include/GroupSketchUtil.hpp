@@ -194,7 +194,7 @@ inline void findCarriers(const UniqSketchConfig& cfg, std::vector<GroupSignature
 
     // Per genome, the signatures it carries, as a list. This was a bit per (genome,
     // signature), held for every genome to the end and then walked on one thread:
-    // genomes x signatures bits and as many tests (3.84 GB and 3.1e10 on 5 493 E. coli,
+    // genomes x signatures bits and as many tests (3.84 GB and 3.1e10 on 5493 E. coli,
     // both growing as the power 1.75 to 1.96 of the index), where the lists hold the
     // carriers found (3.1e8 there). `mark` stays, private to the genome's thread, so
     // that a k-mer the genome has twice is listed once.
@@ -298,7 +298,7 @@ inline size_t buildGroupSketch(const UniqSketchConfig& cfg, const std::vector<Tr
     // estimateCardinality), so every genome is sampled once, in parallel, and each
     // group's estimate is a merge; the estimates, and so the filters and the
     // index, are the ones getCardinality gave group by group when it counted into
-    // a table (419 s on 5 493 genomes, 512 MB allocated, zeroed and walked per call).
+    // a table (419 s on 5493 genomes, 512 MB allocated, zeroed and walked per call).
     Clock::time_point t = Clock::now();
     std::vector<CardinalitySample> card(refFiles.size());
     {
@@ -455,10 +455,10 @@ inline size_t buildGroupSketch(const UniqSketchConfig& cfg, const std::vector<Tr
  * of an ancestor node that its genome carries. A node's signatures are its
  * representative's k-mers absent from every genome outside the node, which in a
  * dense set is often the representative's private sequence, so a member may carry
- * none of them (on 5 493 E. coli genomes, 2 408 leaves had at least one such
+ * none of them (on 5493 E. coli genomes, 2408 leaves had at least one such
  * ancestor). A leaf with no signatures of its own, none within its group and none
  * of any ancestor's carried cannot be reported by any query at any threshold: a
- * sample that is only that genome yields an empty table. 56 of the 5 493 were in
+ * sample that is only that genome yields an empty table. 56 of the 5493 were in
  * that position, 42 of them the K-12 core (MG1655, BW25113 and their derivatives),
  * whose lineage the clustering had split across nodes so that nothing of the core
  * was unique to any node.

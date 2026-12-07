@@ -240,7 +240,7 @@ sys.dont_write_bytecode = True      # nothing is written into the source tree
 import gen_fixture  # noqa: E402
 import gen_reads    # noqa: E402
 
-# Thresholds sized to the fixture: clusters at 12 000, 4 000 and 300 distinguishing
+# Thresholds sized to the fixture: clusters at 12000, 4000 and 300 distinguishing
 # k-mers give the three internal levels; two carriers per carried node signature.
 BUILD = ["--tree=12000,4000,300", "--node-carriers=2", "-c1000", "-k81"]
 QUERY_FILES = ["tree_index.tsv", "leaves.tsv", "build_params.tsv", "sketch_level_0.tsv", "sketch_level_1.tsv",
@@ -478,7 +478,7 @@ def tree_file_refusal(bindir, work):
 def direct_pass_compiled(bindir):
     """INDEX: uniqsketch is the tool with the direct pair pass of the tree step (SketchPairsUtil.hpp).
 
-    buildHierarchicalTree takes that pass above 20 000 references only where src/uniqsketch.cpp
+    buildHierarchicalTree takes that pass above 20000 references only where src/uniqsketch.cpp
     includes SketchPairsUtil.hpp before TreeSketchUtil.hpp. No build of a suite has that many
     references, so with the include dropped the tool was the one without the pass, byte for byte,
     and every test passed. The pass's refusal text is in the binary only when it is compiled in.
@@ -827,9 +827,9 @@ def build_cluster(bindir, work, threads):
     """A flat index of the genomes with uniqsketch --cluster=1500; its exit status.
 
     --cluster replaces the reference list by one representative of each cluster before
-    the flat build, in uniqsketch's main(), which no suite calls. At 1 500 distinguishing
+    the flat build, in uniqsketch's main(), which no suite calls. At 1500 distinguishing
     k-mers the clusters are four of the tree's level-1 nodes (X, Y, QA and QB); they are
-    the same at every threshold tried from 1 000 to 2 300, and at 2 500 W and V join too.
+    the same at every threshold tried from 1000 to 2300, and at 2500 W and V join too.
     """
     out = os.path.join("variants", CLUSTER)
     os.makedirs(os.path.join(work, out))
@@ -3582,7 +3582,7 @@ ODD_BLANKS = "odd_blanks"       # the leaf sketch with a blank before a line, tw
 EMPTY_LEVEL = "empty_level0"    # sketch_level_0.tsv of no byte
 EMPTY_GROUP = "empty_group"     # sketch_group.tsv of no byte
 CRLF_ALL = "crlf_all"           # every file of the index with CR LF line ends
-WIDE_LEAF = "wide_leaf"         # the leaf sketch with 70 000 bytes in a seventh field of each line of X2: 40 MB
+WIDE_LEAF = "wide_leaf"         # the leaf sketch with 70000 bytes in a seventh field of each line of X2: 40 MB
 WIDE_FIELD = 70000
 
 
@@ -3844,7 +3844,7 @@ RUN_LONG = "run%d" % gen_fixture.RUN_MARGIN           # the same bases of H2, wh
 # taken before: a negative number wrapped in an unsigned field, a number beyond the field became its limit, an
 # empty value left the option at its default; some then ended in a segmentation fault or an allocation failure.
 #
-# A tool that takes one of them, where it has to refuse it, runs with it: 8 193 threads for -t 8193, and with
+# A tool that takes one of them, where it has to refuse it, runs with it: 8193 threads for -t 8193, and with
 # -c 4294967296 past the 300 s the driver gives a command. These command lines therefore get REFUSAL_SECONDS,
 # a refusal being a matter of milliseconds, and an environment in which OpenMP starts no more than
 # REFUSAL_THREADS threads (OMP_THREAD_LIMIT), so that the stage costs a failed check and not the machine when

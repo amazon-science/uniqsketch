@@ -7,7 +7,7 @@
  * A query used to hold every sketch as string-keyed maps: per file a seq -> ref map
  * and one seq -> hits map per reference, so every line was two map nodes and two heap
  * strings, and every within-group line a struct of four strings and a vector. On
- * the 5 493-genome tree index (35.0 M lines in six files, 9.25 GB of text) that was
+ * the 5493-genome tree index (35.0 M lines in six files, 9.25 GB of text) that was
  * 17.2 to 17.9 GiB and 25.5 to 27.4 s of load at 32 threads, 40.3 to 44.4 s at 4
  * (measured in review), most of a query.
  *
@@ -89,7 +89,7 @@ struct HashedLine {
  * A carrier list in the index: the ids as the difference from the id before, sign
  * folded into the lowest bit, seven bits a byte. The lists the build writes ascend,
  * so nearly every id is one byte where it was four: the within-group sketch of the
- * 5 493-genome index holds 308.7 M carrier ids (measured in review).
+ * 5493-genome index holds 308.7 M carrier ids (measured in review).
  */
 inline void appendCarrier(std::vector<uint8_t>& out, uint32_t id, uint32_t& before) {
     const int64_t d = static_cast<int64_t>(id) - static_cast<int64_t>(before);
@@ -217,7 +217,7 @@ struct SketchIndex {
         uint64_t mapRangeBytes = uint64_t(32) << 20;    // the smallest byte range of the map loader (mapLoaderRanges)
         // The longest line taken, without its line end. A within-group line that
         // names every one of a million leaves as a carrier is under 8 MB; the
-        // longest line of the 5 493-genome index has 22 165 bytes (22 166 with its
+        // longest line of the 5493-genome index has 22165 bytes (22166 with its
         // line end). A file without line ends, zeros where a sketch was, is
         // refused at its first line, not read whole by every thread whose range
         // lies in it.
@@ -1591,7 +1591,7 @@ inline void writeSignatureLog(const QuerySketchConfig& cfg, const SketchIndex& i
     for (unsigned i = 0; i < L.ref.size(); i++) {
         // A signature with a count has a read behind it (queryReads leaves the read
         // of every hit it counts with the hit's target), so a reference without
-        // reads has no line: 7.6 M signatures over the 5 493 leaves of that index,
+        // reads has no line: 7.6 M signatures over the 5493 leaves of that index,
         // of which 0 to 9 have reads in a mixture of its validation sweep.
         if (i < refRead.size() && refRead[i].empty()) continue;
         const std::vector<std::pair<uint32_t, unsigned>>& more = i < extra.size() ? extra[i] : none;

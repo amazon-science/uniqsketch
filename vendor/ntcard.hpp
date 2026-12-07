@@ -238,7 +238,7 @@ inline CardinalitySample ntSample(const std::string& file, unsigned kmerLen) {
  * count taken as the uint16 the table would hold), so the same filter sizes.
  * Linear in the samples rather than in the 2^28-entry table, which
  * getCardinalityDense allocates, zeroes and walks on every call: the within-group
- * build on 5 493 genomes made 1 125 such calls, 419 s, now one pass over the
+ * build on 5493 genomes made 1125 such calls, 419 s, now one pass over the
  * genomes and a merge per group.
  */
 inline void estimateCardinality(const std::vector<const CardinalitySample*>& parts,
@@ -297,10 +297,10 @@ inline void estimateCardinality(const std::vector<const CardinalitySample*>& par
  *
  * The samples grow with the input, where the table did not: 4 bytes for each
  * sampled k-mer, about one k-mer in a thousand, held a second time while they are
- * merged. On 5 493 E. coli genomes at 32 threads the call raises the resident set
- * by 971-973 MB, where the call with the table raised it by 1 013-1 022 MB, and
+ * merged. On 5493 E. coli genomes at 32 threads the call raises the resident set
+ * by 971-973 MB, where the call with the table raised it by 1013-1022 MB, and
  * takes 7.0 s for 9.0-9.2 s; it holds 34 kB more for every genome there, so from
- * about 7 000 such genomes on it holds more than the table did.
+ * about 7000 such genomes on it holds more than the table did.
  *
  * @param kmerNum  Total number of k-mers processed (output).
  * @param dbsize  Estimated number of distinct k-mers (output).

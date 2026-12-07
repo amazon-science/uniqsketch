@@ -13,7 +13,7 @@
  * negative: -t -1 was read as 4294967295, with which uniqsketch and comparesketch
  * ran to the end and querysketch asked for a team of that size and ended in
  * libgomp's "Out of memory allocating 927712937064 bytes"; -t 100000 ended the
- * three tools in a segmentation fault under an address-space limit of 6 GB. 8 192
+ * three tools in a segmentation fault under an address-space limit of 6 GB. 8192
  * is the most logical CPUs an x86-64 Linux kernel is built for (NR_CPUS), so no
  * machine's core count is refused. A count within it that the machine cannot
  * start is not told here: under that limit comparesketch -t 2048 ends in libgomp's

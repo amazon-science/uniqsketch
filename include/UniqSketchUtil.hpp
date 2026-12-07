@@ -636,7 +636,7 @@ void checkRef(const UniqSketchConfig& cfg, const std::string& fPath, int refId,
  * The seen filter is sized generously (64 bits per element it can hold, five
  * hashes; seenFilterBits). A full filter of that size is at ~6e-6 in the blocked
  * layout, and the seen filters run at about half their design load (0.55 of it at
- * the most in the 120-genome E. coli build, 0.57 in the 1 000-genome one): 12 false
+ * the most in the 120-genome E. coli build, 0.57 in the 1000-genome one): 12 false
  * positives in the first, 7e-8 a first sighting, and 81 in the second. They are
  * sized so because a false positive
  * here is not conservative: it drops the group's only insertion of a k-mer, so
@@ -667,11 +667,11 @@ void checkRef(const UniqSketchConfig& cfg, const std::string& fPath, int refId,
  * (cfg.dbfSize, ntCard's estimate, which every tree level scans against), so
  * the smaller of the two sizes it; a configuration without a cardinality
  * (dbfSize 0, as in a unit test) keeps the base count. Sized by bases alone,
- * the filter of the largest node of a 5 493-genome E. coli index, 896 genomes
+ * the filter of the largest node of a 5493-genome E. coli index, 896 genomes
  * of 5.1 Mb, was 36.6 GB and the build's memory peak (42.6 GB), where the
  * index has 332 M distinct k-mers in all: 2.7 GB. The bound binds for a node
  * whose bases exceed the universe's distinct k-mers (on the 120-genome index
- * its 20-genome node alone; 25 of 1 143 nodes at 5 493 genomes), and there it
+ * its 20-genome node alone; 25 of 1143 nodes at 5493 genomes), and there it
  * moves the filter's false positives, as any resizing does; the rate stays at
  * or below the 64-bit one.
  */
@@ -826,7 +826,7 @@ private:
         // size and those blocks cleared, so the bits a new pair would have). A
         // pair constructed and destroyed per group was, for each group, a munmap
         // of up to gigabytes on the calling thread with the others waiting, and a
-        // page fault for every page of the next pair: on 1 000 E. coli genomes at
+        // page fault for every page of the next pair: on 1000 E. coli genomes at
         // 32 threads the filter loads of the four levels took 68.8 to 70.1 s that
         // way and 56.5 to 58.6 s this way. The memory of the largest pair so far
         // stays with the scanner until it is destroyed.
@@ -1698,7 +1698,7 @@ SketchStat getUniqSet(const UniqSketchConfig& cfg, const std::string& fPath, uns
     // window's share is its candidate share, which is the old allocation with
     // the slots the old grid left empty now filled: on a 120-genome E. coli
     // index at -c5000 no reference reaches the quota, the sketch grows from
-    // 352 797 to 373 001 signatures, and the share of each reference's
+    // 352797 to 373001 signatures, and the share of each reference's
     // signatures in its densest 2-kb window is unchanged (median 0.027).
     //
     // Selection used to space its slots over the candidate list instead, one per
@@ -1715,7 +1715,7 @@ SketchStat getUniqSet(const UniqSketchConfig& cfg, const std::string& fPath, uns
     // the same mechanism as the family-level erm(B) call fixed in the group
     // scan. Spacing by position does not cure that below the quota (the
     // insertion keeps its 150 signatures; that genome has 2-safe candidates in
-    // 63 of 5 000 windows, so any rule that honours the quota gives each of
+    // 63 of 5000 windows, so any rule that honours the quota gives each of
     // them dozens), and the two rules that flattened regardless of the quota
     // were rejected on the sweep (pass 2 below); the query's breadth floor
     // (QuerySketchUtil.hpp, breadthRatio) is what closes the gut call. What
@@ -1903,7 +1903,7 @@ SketchStat getUniqSet(const UniqSketchConfig& cfg, const std::string& fPath, uns
     // reference at it. The picks move either way, since a run is laid over a
     // window's candidates where a slot was laid over the whole list: on the
     // 8-phage index at -c500 the four phages that take their whole pool are
-    // unchanged and the other four keep 1 to 101 of 500 (1 834 of 2 835
+    // unchanged and the other four keep 1 to 101 of 500 (1834 of 2835
     // signatures change); on the 120-genome index 7 of 119 references are
     // unchanged and 24 % of the old signatures are kept. No row of either
     // 280-mixture sweep changes, nor the abundance error.
@@ -1916,14 +1916,14 @@ SketchStat getUniqSet(const UniqSketchConfig& cfg, const std::string& fPath, uns
         // shares of the supplying windows add up to about quota * (their
         // candidates / total) and reach the quota only when nearly every
         // candidate lies in a supplying window: for 32 of the 525 selections
-        // below the quota on the 120-genome E. coli index, 92 of 3 866 on the
-        // 1 000-genome one and 350 of 18 348 on the 5 493-genome one. The picks
+        // below the quota on the 120-genome E. coli index, 92 of 3866 on the
+        // 1000-genome one and 350 of 18348 on the 5493-genome one. The picks
         // fall short of the shares in turn: a share
         // is laid out below as equal runs of the window's candidates, and a run
         // gives its first usable candidate or nothing. A run whose candidates
         // all fail the margin loses its place; a run of usable ones gives one.
-        // On 5 493 E. coli one leaf reaches -c5000, and 3 468 leaves with 5 000
-        // candidates or more hold fewer signatures (median 1 638).
+        // On 5493 E. coli one leaf reaches -c5000, and 3468 leaves with 5000
+        // candidates or more hold fewer signatures (median 1638).
         std::vector<size_t> candShare(windows, 0);
         size_t maxShare = 1;
         for (size_t w : active) {
@@ -2061,8 +2061,8 @@ void buildSketch(const UniqSketchConfig& cfg, const std::string& statFile, const
             refsShort += st.selected < quota;
         }
         // The candidate files are scratch from here on: nothing in the build reads
-        // them again and no query opens them (45 % of a 5 493-genome index directory,
-        // 24 119 of its 25 259 files).
+        // them again and no query opens them (45 % of a 5493-genome index directory,
+        // 24119 of its 25259 files).
         if (!cfg.keepCandidates) {
             std::remove(sketchPath.c_str());
             std::remove(carriedPath.c_str());
