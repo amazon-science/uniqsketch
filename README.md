@@ -158,7 +158,7 @@ querysketch --r1 r1.fq.gz --r2 r2.fq.gz --ref sketch_index.tsv --out out_sample.
 
 ### uniqsketch
 * `sketch_uniq.tsv`: primary output — tab-separated file storing the final set of signatures for each reference.
-* `outdir_uniqsketch/`: folder containing a file per reference (`<name>.cand`) with all signature candidates: the positions of the reference's unique k-mers, per contig, in a compact binary form (`UQSKCAND` header, then per contig its name, length and a `uint32` position list). Scratch for the build, about 4 bytes per candidate; a 120-genome tree index writes under 1 GB of it, a 5 493-genome one 6.4 GB in 24 119 files (45 % of the `-f` directory, 41 % of the index with its leaf sketch), the nodes' `.carried` pools among them. Nothing reads them after selection and no query opens them: `--discard-candidates` removes each one once its signatures are selected, and deleting `*.cand` and `*.carried` from an existing index directory is equally safe.
+* `outdir_uniqsketch/`: folder containing a file per reference (`<name>.cand`) with all signature candidates: the positions of the reference's unique k-mers, per contig, in a compact binary form (`UQSKCAND` header, then per contig its name, length and a `uint32` position list). Scratch for the build, about 4 bytes per candidate; a 120-genome tree index writes under 1 GB of it, a 5493-genome one 6.4 GB in 24119 files (45 % of the `-f` directory, 41 % of the index with its leaf sketch), the nodes' `.carried` pools among them. Nothing reads them after selection and no query opens them: `--discard-candidates` removes each one once its signatures are selected, and deleting `*.cand` and `*.carried` from an existing index directory is equally safe.
 * `db_uniq_count.tsv`: tab-separated summary of all references and total number of candidate signatures.
 * `clusters.tsv` (when `--cluster` is used): tab-separated file mapping each reference to its cluster representative, with columns: `cluster_id`, `representative`, `member`, `num_kmers`.
 * With `--tree`, inside the `-f` output directory: `tree_index.tsv` (the hierarchy), `sketch_level_<L>.tsv` (one coarse sketch per level: the six signature columns, then `carriers`, the leaf ids of the genomes outside the node that contain the k-mer or `-`; the column is absent when the index was built with `--node-carriers=0`), `build_params.tsv` (how signatures were selected, `node_carriers` and `node_representative` included; read by `querysketch --tree`), `node_representatives.tsv` (per node: level, name, leaves, the genome the tree named, the member its signatures come from, whether it moved, the rule that chose it, `reached`, `fill`, and the pool estimates), `sketch_group.tsv` (within-group leaf signatures: `seq`, `refId`, `refName`, `numRef`, `contig`, `pos`, `carriers` as comma-separated refIds or `-`, `node`; absent with `--no-group-signatures`), `groups/g<i>/` with each group's candidate files, and two tables on what each reference can be reported through: `reachability.tsv` (per reference: leaf and within-group signature counts, its ancestor node at every level with how many of that node's signatures its genome carries, and a status `own`, `group`, `family` or `none`) and `ancestor_signatures.tsv` (the same per (reference, ancestor node) pair). Both count the lines of the node in the level sketch whose k-mer the genome holds; a line whose k-mer an earlier node of the level lists is among them and is no signature of the node to `querysketch`, which takes such lines from a member's count (see "Node signatures with carriers" under [querysketch](#querysketch-1)). A reference with status `none` carries no signature at any level and cannot be reported by any query; the build names them on stderr.
@@ -190,7 +190,7 @@ Reading this table:
   it has. In a tree query within-group and carried signatures are in use or set aside
   sample by sample, so `sigs_total` differs between samples and can exceed `-c`: over
   the 280 mixtures of the 120-genome *E. coli* sweep one reference takes 49 values
-  from 4 238 to 5 102 at `-c5000`.
+  from 4238 to 5102 at `-c5000`.
 * `resolution` is `strain` for an individually resolved reference. With a `--tree`
   index it may also be `family` — see [querysketch](#querysketch-1) below.
 * `members` is `-` on a strain row. On a family row it lists every reference the
@@ -272,7 +272,7 @@ Reading this table:
 * A row is one direction. The row of A in B counts the positions of A whose k-mer B
   lacks and the row of B in A those of B whose k-mer A lacks: two numbers, and two
   values of `similarity`. Among 120 complete *E. coli* genomes no pair has the same
-  count in both directions, and one has 0 in one and 189 926 in the other.
+  count in both directions, and one has 0 in one and 189926 in the other.
 * The counts are k-mer positions, not distinct k-mers: a k-mer that occurs three times in
   `ref1` is three positions of `all_ref1` and, when `ref2` lacks it, three of `uniq_ref1`.
   A window that holds a character other than A, C, G or T (in either case) is skipped,
@@ -563,15 +563,15 @@ wherever two of those genomes are estimated closer than its threshold, and it jo
 transitively: single linkage over the current representatives (the member a group's
 signatures come from is chosen afterwards, see below). A threshold therefore bounds the
 step from one representative to the next, not the width of a group. On the tree of the
-5 493-genome *E. coli* index, 266 of the 1 143 nodes hold two genomes estimated at
+5493-genome *E. coli* index, 266 of the 1143 nodes hold two genomes estimated at
 their level's threshold or more apart, the widest at four thresholds, and the nodes,
-counted at each level they span, are in 1 485 cases of 1 533 the groups that plain
+counted at each level they span, are in 1485 cases of 1533 the groups that plain
 single linkage over all genomes makes of the same estimates. Which genomes share a
 group depends on the thresholds to within a few per cent, and on the reference set:
-with every threshold 3 % higher, 254 of the 1 000 *E. coli* of the validation set and
-1 545 of the 5 493 are at level 0 in a group, or alone, with other members than
-before (none of the 120), and 5 of the 232 groups of the 1 000-genome tree are split
-in the 5 493-genome tree. The estimate of a pair follows the k-mers its larger genome
+with every threshold 3 % higher, 254 of the 1000 *E. coli* of the validation set and
+1545 of the 5493 are at level 0 in a group, or alone, with other members than
+before (none of the 120), and 5 of the 232 groups of the 1000-genome tree are split
+in the 5493-genome tree. The estimate of a pair follows the k-mers its larger genome
 has and the smaller lacks (see the MinHash sketch size, below).
 
 **References smaller than a threshold.** A threshold is a number of k-mers, the same
@@ -595,9 +595,9 @@ there is none to be merged with. A threshold given twice is counted once. Thresh
 below the smallest reference by more than one part in the sketch size, or a tree of
 one's own given with `--tree-file`, keep such nodes out of an index.
 
-**More than 20 000 references.** Up to 20 000 references a level takes its groups in the
+**More than 20000 references.** Up to 20000 references a level takes its groups in the
 order of a hash table of the C++ runtime, and the tree of a set is the one it always
-was. Above 20 000 the pairs of references are counted directly, each reference against
+was. Above 20000 the pairs of references are counted directly, each reference against
 every later one, and a level takes its groups in the order of their first member: the
 nodes are numbered level by level from the finest and, within a level, by their first
 reference in the list; a node's children are listed in that order; and where
@@ -608,18 +608,18 @@ of such a set is not, file for file, the one that a build before this rule (up t
 commit `b7a7892`) made of it. The leaves and the leaf sketch are the same. Where no two
 k-mer counts tie, the nodes are the same by level, leaf set and representative, under
 other numbers and with their children in another order, and what is numbered after the
-tree differs with them: on 21 000 generated genomes of 5 kb in 420 unrelated families
+tree differs with them: on 21000 generated genomes of 5 kb in 420 unrelated families
 (`--tree=2000,700,200 -c100 -k81`), `tree_index.tsv`, `node_representatives.tsv`,
-`sketch_group.tsv` and the three level sketches are other files, and the 3 328
+`sketch_group.tsv` and the three level sketches are other files, and the 3328
 directories `groups/g<i>/` hold the same candidate files under other numbers, while the
 leaf sketch, `leaves.tsv`, `build_params.tsv`, `reachability.tsv` and
-`ancestor_signatures.tsv` are the same files, the 3 748 nodes have the same names, the
+`ancestor_signatures.tsv` are the same files, the 3748 nodes have the same names, the
 level sketches hold the same signatures under other numbers, and a query returns the
 same table. Where counts tie, another member can stand for a node, and the groups can
-differ. A list that grows past 20 000 references changes rule: 20 001 generated genomes
-of 2.3 kb whose k-mer counts tie within a family keep 4 650 of the 4 652 nodes of the
-tree of their first 20 000, 885 of them under another representative. No set of real
-genomes of that size has been built; the largest validated index has 5 493 references.
+differ. A list that grows past 20000 references changes rule: 20001 generated genomes
+of 2.3 kb whose k-mer counts tie within a family keep 4650 of the 4652 nodes of the
+tree of their first 20000, 885 of them under another representative. No set of real
+genomes of that size has been built; the largest validated index has 5493 references.
 
 At every level, each reference is represented by the cluster that spans that level
 on its path to the root, or by itself if it never clustered, so a level's sketch
@@ -638,7 +638,7 @@ member, the one whose node-unique k-mers the other members carry. Before 2.0 it 
 the largest member, and the largest member is the one with the most accessory
 sequence, which is exactly what the others lack: its node-unique pool is its private
 plasmids and prophages, and a member's reads hit few of the signatures drawn from it.
-On 5 493 *E. coli* genomes a member carried a median 61 % of its node's signatures
+On 5493 *E. coli* genomes a member carried a median 61 % of its node's signatures
 with the largest member as representative (lower quartile 26 %, 1.6 % of member–node
 pairs carried none). The choice is made on 1 in 64 of every genome's k-mers, sampled
 by hash so every genome contributes the same k-mers: for each member, the sampled
@@ -648,22 +648,22 @@ them it contains, scaled to the signatures the member would get, is what that me
 would carry. The score is the number of members served, each counted as
 min(carried, 500)/500: a member is served once it carries 500 signatures, so a
 representative that gives 100 members 300 each beats one that gives a 20-member
-sub-clade 1 800 each (the mean containment, tried first, picked the sub-clade; a
+sub-clade 1800 each (the mean containment, tried first, picked the sub-clade; a
 MinHash medoid could not tell near-identical members apart). Ties go to the member
 with the least private sequence among its signatures, then to the smaller genome.
 When no member's node-unique k-mers are carried by any other, the node's shared
 identity is in its carried pool (see carriers below), and the representative is the
-member whose node-unique pool leaves that fill the most room; on 5 493 genomes 72
+member whose node-unique pool leaves that fill the most room; on 5493 genomes 72
 nodes are decided this way, and where keeping the genome the tree named was measured
 against it, the member with the smaller node-unique pool was the better choice in
 every node. The merges still use the largest genome, so the tree, its nodes and their
 members are unchanged; the node is renamed after the member its signatures come from,
 at every level it spans (`tree_index.tsv` is rewritten after the level scans), and
 `<outdir>/node_representatives.tsv` records per node the genome the tree named, the
-one chosen, the rule and the estimates behind it. On 5 493 genomes 818 of 1 143
+one chosen, the rule and the estimates behind it. On 5493 genomes 818 of 1143
 representatives moved; the carried fraction went from 26 %/61 % (lower
-quartile/median) to 41 %/83 %, on 1 000 genomes from 38 %/71 % to 60 %/87 %; the
-sampling adds 8 s and the choice 10 s to the 5 493-genome build.
+quartile/median) to 41 %/83 %, on 1000 genomes from 38 %/71 % to 60 %/87 %; the
+sampling adds 8 s and the choice 10 s to the 5493-genome build.
 `--node-representative=largest` restores the old choice (the index then rebuilds
 byte-identical); `build_params.tsv` records it as `node_representative`.
 
@@ -734,8 +734,8 @@ carries, and in a dense reference set a lineage is often split across nodes (the
 thresholds count unique k-mers, so a few insertions put a close relative over one).
 Then nothing of the lineage's core is unique to any one node, what is left is the
 representative's private sequence, and the other members carry none of it: on
-5 493 *E. coli* genomes the 102-leaf K-12 node (MG1655, BW25113 and their
-derivatives) had 1 407 candidates, 100 of its 102 members carried none of the
+5493 *E. coli* genomes the 102-leaf K-12 node (MG1655, BW25113 and their
+derivatives) had 1407 candidates, 100 of its 102 members carried none of the
 signatures drawn from them, 56 references carried no signature of any kind at any
 level, and 10x of pure MG1655 gave an empty table. So beside each node's pool of
 node-unique k-mers the build writes a second pool: the representative's k-mers that
@@ -746,11 +746,11 @@ the representative) and by at most `--node-carriers` genomes outside the node
 when they fall short of `-c` is the remainder selected from the second, under the
 same margin, entropy and spread rules, and each such signature is recorded with
 its carriers in the level sketch's seventh column. Filling a shortfall rather than
-widening every pool is deliberate: every unreachable reference of the 5 493-genome
+widening every pool is deliberate: every unreachable reference of the 5493-genome
 index sits under nodes that end below quota (what the strict margin leaves of a
-dense lineage's core lies in few places: on 120 genomes one node's 293 778 carried
-candidates hold 125 940 that pass it, in 304 loci, and yielded 2 864 signatures of
-the 4 335 the node was short; on 5 493 genomes none of the K-12 node's 914 is
+dense lineage's core lies in few places: on 120 genomes one node's 293778 carried
+candidates hold 125940 that pass it, in 304 loci, and yielded 2864 signatures of
+the 4335 the node was short; on 5493 genomes none of the K-12 node's 914 is
 selected), while a node already at quota from its own k-mers gains nothing from
 signatures that stop counting whenever one of a few outside genomes is present.
 `querysketch --tree` counts a carried signature for its node only when every one of
@@ -765,10 +765,10 @@ phages, which are built without carriers. The query counts such a k-mer for the 
 of its first line alone, and does not count the other node's line among that node's
 signatures or among those its members carry. The counting pass over the
 genomes costs 32 to 64 bytes of memory per distinct k-mer of the index (2 GB on 120
-genomes, 16 GB on 5 493) and, with the member scans and the second selection, took
+genomes, 16 GB on 5493) and, with the member scans and the second selection, took
 about 40 % more build time when it was added (83 → 110 s on 120 genomes, 7.8 → 10.7
-min on 1 000, 43 → 61 min on 5 493; the build has been shortened since, to 36 s on the
-120 genomes and to 20 min on the 5 493 at 32 threads with the carriers, and the share
+min on 1000, 43 → 61 min on 5493; the build has been shortened since, to 36 s on the
+120 genomes and to 20 min on the 5493 at 32 threads with the carriers, and the share
 was not measured again); `--node-carriers=0` turns the whole thing off and produces
 today's index byte for byte.
 
@@ -784,49 +784,49 @@ By default `--cluster` uses a near-linear MinHash method; `--exact` selects the
 exact O(n^2) method for small reference sets.
 
 **The MinHash sketch size.** `--tree` and `--cluster` (without `--exact`) estimate the
-number of k-mers that separate two references from a MinHash sketch of each, its 2 000
+number of k-mers that separate two references from a MinHash sketch of each, its 2000
 smallest distinct k-mer hashes; `--minhash-size=N` takes N hashes instead. The
 estimate is formed the same way whatever N is. It moves in steps of one sketch hash,
 which stands for the smaller genome's k-mers divided by N: on the 120 *E. coli*
-genomes 2 507 k-mers at 2 000 (2 264 to 2 840 over the pairs) and 251 at 20 000, where
-the finest threshold of the *E. coli* validation trees is 10 000. A larger sketch
+genomes 2507 k-mers at 2000 (2264 to 2840 over the pairs) and 251 at 20000, where
+the finest threshold of the *E. coli* validation trees is 10000. A larger sketch
 decides the fine levels on more hashes, and the tree depends less on which k-mers the
-hash function puts into the sketches: measured on the 5 493 *E. coli* of the
+hash function puts into the sketches: measured on the 5493 *E. coli* of the
 validation set, outside the repository, two trees of the same genomes built with
-different hash functions had about 75 % of their nodes in common at 2 000 and about
-90 % at 20 000. No gain was found there in what the nodes hold or in which references
+different hash functions had about 75 % of their nodes in common at 2000 and about
+90 % at 20000. No gain was found there in what the nodes hold or in which references
 can be reported, and nothing was measured there on detection. On the 120 genomes one
-sweep was run: the index built at 20 000 gives the default index's detection table on
+sweep was run: the index built at 20000 gives the default index's detection table on
 the 280 validation mixtures (the contaminant as a strain row in 39 of 56 mixtures at
 0.01 % and as a family row in 11 more, in 56 of 56 from 0.1 % up, no false row; the
 same rows in every table, 273 tables identical byte for byte). That sweep does not put
 the larger sketch to the test: the eight genomes it mixes have the same entry at every
 level of both trees. What a larger sketch does to detection where it regroups the
-genomes of a sample is not measured: that takes an index of the 1 000 or the 5 493
+genomes of a sample is not measured: that takes an index of the 1000 or the 5493
 genomes built with another size, and its sweep. The cost is in the tree step: on
-the 120 genomes the sketch pass takes 35 to 37 ms per genome at 2 000 and 56 to 62 at
-20 000 on one thread, the pair counting 0.02 s and 0.21 to 0.24 s, and the whole step
+the 120 genomes the sketch pass takes 35 to 37 ms per genome at 2000 and 56 to 62 at
+20000 on one thread, the pair counting 0.02 s and 0.21 to 0.24 s, and the whole step
 0.64 to 0.66 s and 1.22 to 1.26 s at 8 threads, of a build of 67 to 69 s; a sketch is
-8 bytes a hash, 16 and 160 kB per reference. On the 5 493 genomes the pair counting
+8 bytes a hash, 16 and 160 kB per reference. On the 5493 genomes the pair counting
 took 7.5 to 7.8 s and 26 to 30 s at 8 threads (measured outside the repository). A
 reference with fewer distinct k-mers than N is sketched whole, and its estimates then
 mean something else. Between two full sketches the estimate follows the k-mers the
 larger genome has and the smaller lacks; when both are sketched whole it is the k-mers
 the smaller has and the larger lacks, and a value in between with one of them whole. A
-3 000-base genome that is part of a 5 000-base one (k = 21, in `treesketchtest`) is
-estimated at about 1 200 k-mers from it at 2 000, at 600 at 4 000 and at 0 at 10 000,
+3000-base genome that is part of a 5000-base one (k = 21, in `treesketchtest`) is
+estimated at about 1200 k-mers from it at 2000, at 600 at 4000 and at 0 at 10000,
 where the two merge under any threshold. So N should stay below the number of distinct
 k-mers of the smallest reference, about its length in bases. With another N than
-2 000 the build says on stderr how many references it sketches whole; at the default,
+2000 the build says on stderr how many references it sketches whole; at the default,
 where this concerns references of less than 2 kb, it says nothing. An index built
 with another N is another index. Its tree can differ (on the 120 genomes the tree at
-20 000 has 22 of the default tree's 27 nodes, by level and leaf set, and 5 others, all
+20000 has 22 of the default tree's 27 nodes, by level and leaf set, and 5 others, all
 at the two coarsest levels; on the 8 phages it is the same tree), and with the tree
 the nodes' signatures, the within-group signatures and the family rows, so the results
 of a sweep on such an index cannot be compared with the default index's row for row.
-The `build_params.tsv` of a tree index gains a line `minhash_size` when N is not 2 000,
+The `build_params.tsv` of a tree index gains a line `minhash_size` when N is not 2000,
 and the build then names the size on stderr (a `--cluster` build has no such file and
-names it there only); with 2 000 spelled out the build is the default one, byte for
+names it there only); with 2000 spelled out the build is the default one, byte for
 byte. The option has no effect, and the build says so, in a flat build without
 `--cluster`, with `--cluster --exact` and with `--tree-file`.
 
@@ -925,7 +925,7 @@ this version writes and reads, and a line whose value is not a plain integer fro
 the highest format the binary reads (1) ends the query with exit status 1 and a
 message naming the file, the value and that format. An index of a later layout would
 otherwise be read as far as this version understands it, with exit status 0 and wrong
-rows: on a copy of the 1 000-genome index without the level-sketch lines that repeat a
+rows: on a copy of the 1000-genome index without the level-sketch lines that repeat a
 leaf signature, a `querysketch` without the check gave other numbers in 19 of 20
 tables, strain rows down by up to 61 % of their hits, and said nothing. A
 `build_params.tsv` that is there and cannot be opened, or cannot be read to its end,
@@ -949,7 +949,7 @@ Measured on a flat margin-1 index of the 120 *E. coli* genomes (`-c5000`; 40 mix
 of 3 M reads, 4 threads): the first sighting of a signature is not counted and one hit
 is given back per reference, so a 1 % contaminant is reported at 0.38 %; the
 contaminant keeps its row in 8 of 8 mixtures at 1 % and above, in 2 of 8 at 0.1 % and
-in none of 8 at 0.01 %; and the false rows of those tables fall from 3 599 to 92.
+in none of 8 at 0.01 %; and the false rows of those tables fall from 3599 to 92.
 Prefer it for typical-depth samples, and leave it off when chasing organisms near
 the detection floor.
 
@@ -968,7 +968,7 @@ resolve. Each row's `resolution` column says which:
 Family rows exist because the coarse level is far more sensitive than the leaf
 level for near-identical strains. A cluster representative competes only with
 distant genomes, so its signatures are drawn from a pool orders of magnitude larger
-than any member's (94 321 vs 151 candidates in the 8-genome test set), and it stays
+than any member's (94321 vs 151 candidates in the 8-genome test set), and it stays
 detectable at abundances where no individual member has enough unique sequence to
 be separated. Rather than report nothing, the query reports the family. A family
 row is a reliable presence flag, and its abundance is that of the group as a whole,
@@ -1010,8 +1010,8 @@ two is there). An unseen carrier is *excluded* when, at the coverage the node's 
 imply for it, its own signature loci would have collected eight or more reads; the
 test counts loci, not signatures, because a strain one to three substitutions from
 its relatives has all its signatures at those sites and is seen only when a read
-covers one of them without error (one such strain on the 5 493-genome index had
-146 signatures in three sites, 15 494 hits from 304 reads at 99 % abundance and
+covers one of them without error (one such strain on the 5493-genome index had
+146 signatures in three sites, 15494 hits from 304 reads at 99 % abundance and
 none at 1 %). An unseen carrier that cannot be excluded *may be present* and
 blocks what it carries. One with no signatures of any kind cannot be seen or
 excluded: it is absent when a lineage of its own (a representative covering it
@@ -1071,7 +1071,7 @@ at the detection floor.
 
 **A leaf with evidence of its own is never lost to pruning.** A node's signatures
 are its representative's k-mers, and in a dense reference set (hundreds of close
-genomes) a member often carries few or none of them: on 5 493 *E. coli* genomes
+genomes) a member often carries few or none of them: on 5493 *E. coli* genomes
 44 % of leaves had an ancestor whose signatures they carry none of, so pruning on
 the representative's evidence alone dropped genomes at 90 % abundance. At the leaf
 level a leaf therefore also stays in play when its own globally unique signatures
@@ -1083,7 +1083,7 @@ leaf needs two reads of its own, whatever `--rcutoff` says. The reason is that
 across thousands of close genomes a read of the dominant organism carrying two
 coincident errors does now and then reproduce a run of 10–40 consecutive signature
 k-mers of an unrelated genome, while a genuine member's family has evidence of its
-own (hundreds of reads on its node, in the validation sweeps): on the 5 493-genome
+own (hundreds of reads on its node, in the validation sweeps): on the 5493-genome
 *E. coli* index this rule took the false strain rows of the 280-mixture sweep from
 43 to 13 and kept every true single-read row (one three-read row at 0.01 % was
 lost, 10 → 9 of 56). A stray hit on an ancestor
@@ -1121,10 +1121,10 @@ signatures for its count. Reads of a present genome fall all over it, so with
 λ = `count`/`sigs_total` hits per signature about `sigs_total`·(1−e^−λ) distinct
 signatures should be hit; the ratio of `sigs_hit` to that expectation is near 1 for
 presence and far below it when the sample carries one locus of the genome in some
-other organism (a mobile element, a plasmid). Over the 2 029 true strain rows of the
+other organism (a mobile element, a plasmid). Over the 2029 true strain rows of the
 four stored validation sweeps the lowest ratio is 0.645, and four rows are below 0.73;
 a human gut metagenome with no *Escherichia* in it covered a 785-bp insertion of one
-*E. coli* genome at 137×, hit its 80 signatures there 2 732 times, and scored 0.035.
+*E. coli* genome at 137×, hit its 80 signatures there 2732 times, and scored 0.035.
 Withheld calls are listed on stderr with their numbers; `--tree-breadth=0` reports
 them. A read-limited call is not affected: at λ ≪ 1 the expectation is the count
 itself and distinct reads hit distinct signatures, so the ratio is about 1 however few
@@ -1136,13 +1136,13 @@ the member the row fits best (the one carrying the fewest). This needs the
 representative to be the member the others carry (the default since 2.0, see "Which
 member stands for a cluster" under [uniqsketch](#uniqsketch-1)): with the largest
 member as representative a member carried a median 61 % of its node's signatures on
-5 493 *E. coli* and less than a tenth in one member–node pair of six, and 11 of the
+5493 *E. coli* and less than a tenth in one member–node pair of six, and 11 of the
 sweep's 152 true family rows fell below 0.5 by this measure, so an index built with
 `--node-representative=largest` keeps its family rows unjudged (stderr says so). In
 the validation sweeps every true family row scored 0.638 or above by this measure
 (pure MG1655's 345-member row 1.107, where the ratio against the node's total is
 0.378), and every row that chromosome reads of ten genomes outside the species
-produced on the 120-, 1 000- and 5 493-genome indexes, 148 rows of shared mobile or
+produced on the 120-, 1000- and 5493-genome indexes, 148 rows of shared mobile or
 conserved sequence hitting 2 to 40 of a node's signatures, scored 0.264 or below and
 is withheld. A k-mer that two nodes of a level list has since left the second node's
 signatures and what its members carry of them (see "Node signatures with carriers"
@@ -1173,7 +1173,7 @@ including one carried by sixteen reads, scores 0.66 or better. Measured before t
 default moved off 0: on the 120-genome *E. coli* and 8-phage 280-mixture flat sweeps a
 0.5 floor withheld no row (every output byte-identical), and on the gut metagenome
 above, which the flat query otherwise reports a false *E. coli* strain for on 119 of
-2 613 signatures (breadth 0.061), it withholds that row and the table is empty. A
+2613 signatures (breadth 0.061), it withholds that row and the table is empty. A
 sample whose coverage is confined to one locus by design, an amplicon for instance,
 will be withheld too; pass `--breadth=0` for those.
 
@@ -1219,8 +1219,8 @@ genome's sequence and a second array of its hash values for the sort: about 0.08
 thread for *E. coli* (120 × 120 at `-m 1`: 1.02 GB at one thread, 1.62 GB at eight). The
 `-m, --mem=N` budget (GB, default 64) bounds the first: LIST2 is taken in batches of as
 many genomes as fit the budget, each genome counted as 8 bytes per byte of the largest
-LIST2 file, and LIST1 is read once per batch. The default takes 1 717 genomes of
-5 000 000 bytes in one batch. `--mem 0` (equivalently `--low-mem`) takes one LIST2 genome
+LIST2 file, and LIST1 is read once per batch. The default takes 1717 genomes of
+5000000 bytes in one batch. `--mem 0` (equivalently `--low-mem`) takes one LIST2 genome
 at a time: minimal memory, and LIST1 is read once for every LIST2 genome.
 
 The table is the same file whatever the budget and the thread count. Its rows are in
@@ -1228,7 +1228,7 @@ list order: the LIST1 genomes in their order and, for each, the LIST2 genomes in
 theirs. With one batch the rows of a LIST1 genome are written as soon as those of the
 genomes before it are, so the file grows as the run goes; with several batches a
 genome is complete only in the last one, the counts are kept until then (8 bytes per
-pair, 0.24 GB for 5 493 × 5 493, beside the budget) and the rows are written during
+pair, 0.24 GB for 5493 × 5493, beside the budget) and the rows are written during
 the last batch. A run with several batches that is stopped before the last one
 therefore leaves an empty file.
 
@@ -1263,12 +1263,12 @@ keeps the usable ones. A reference with more candidates than `-c` usually ends
 below it, so `-c` is a ceiling and not a count: the candidates of the windows that
 supplied nothing are part of the total, so the shares add up to `-c` times the
 supplying windows' part of the candidates (a median 0.80, 0.58 and 0.47 of `-c` over
-the references of the 120-, 1 000- and 5 493-genome *E. coli* indexes at `-c5000`;
+the references of the 120-, 1000- and 5493-genome *E. coli* indexes at `-c5000`;
 0.80, 0.60 and 0.46 over all the selections of those tree builds), and a stretch of a
 window's candidates that all fail the margin gives nothing (about 0.8 of the shares
 become signatures). At `-c5000` no reference of the first two indexes and one of the
-third holds 5 000 signatures (median 3 108, 1 952 and 1 231), although 112, 835 and
-3 469 have 5 000 candidates or more. Below the quota a locus rich in candidates (a
+third holds 5000 signatures (median 3108, 1952 and 1231), although 112, 835 and
+3469 have 5000 candidates or more. Below the quota a locus rich in candidates (a
 plasmid, an insertion) supplies in proportion to them, which is why the query has a
 [breadth floor](#querysketch-1). `sigs_total` in the output of a flat query, and
 `reachability.tsv` of a tree index, say how many signatures a reference has.
@@ -1307,7 +1307,7 @@ is a confident wrong identification rather than a missing one, which is worse if
 strain identity is what you care about. On 120 *E. coli* genomes at `--cluster=1000000
 -c5000` (61 members behind their representatives) a member carries a median 70 % of
 its representative's signatures, 21 of the 61 carry under half, and every one carries
-signatures of other representatives (60 to 1 944, median 734): of seven such members
+signatures of other representatives (60 to 1944, median 734): of seven such members
 sampled alone as error-free reads tiled at 20x, four got no row, their hits being
 withheld by the breadth floor, and three were reported under their representative.
 Check `clusters.tsv` to see exactly which references were folded together, and only
