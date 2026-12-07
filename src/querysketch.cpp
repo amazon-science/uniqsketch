@@ -102,7 +102,7 @@ static const struct option longopts[] = {
 /**
  * `made`, kept where it is not destroyed when the query ends: the index of a query
  * and its tally. On thousands of genomes the index is gigabytes in a few dozen
- * arrays and the tally a set of reads for every target (5 493 E. coli: 4 GB, and
+ * arrays and the tally a set of reads for every target (5493 E. coli: 4 GB, and
  * 7.8 M sets), and handing them back piece by piece took 0.5 to 0.7 s on that
  * index after the results were written, where the end of the process takes 0.3 s
  * longer with them kept (four runs each, at 4 and at 32 threads). The objects
@@ -425,7 +425,7 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
     // Leaves covered, at any level, by a representative with evidence of its
     // own, whether or not the narrowing had already dropped them. A member
     // carries its ancestors' signatures at some levels and not others (on the
-    // 5 493-genome E. coli tree a leaf's level-0 node could be hit on 83 % of
+    // 5493-genome E. coli tree a leaf's level-0 node could be hit on 83 % of
     // its signatures and its level-1 node on none), so the narrowing, which
     // needs survival at every level, loses genomes the coarse levels did see.
     // The leaf level uses this as the mask's notion of "may be present".
@@ -435,9 +435,9 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
     // what lets a leaf join on a single read (see the leaf level). everInPlay
     // is too wide for that: one hit on one of a representative's thousands of
     // signatures is a stray that nearly every lineage collects from a few
-    // million error-carrying reads of the dominant genome (on the 1 000-genome
+    // million error-carrying reads of the dominant genome (on the 1000-genome
     // sweep all four false single-read rows had such an ancestor; on the
-    // 5 493-genome sweep 41 of 43), so gating on it changed nothing.
+    // 5493-genome sweep 41 of 43), so gating on it changed nothing.
     std::unordered_set<std::string> lineageAttested;
     const size_t attestReads = std::max<size_t>(static_cast<size_t>(cfg.readCutoff), 1);
     std::vector<FamilyCall> familyCalls;         // coarse detections, for level-appropriate reporting
@@ -455,8 +455,8 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
     // reached through its own node-unique ones; its parent, which contains the
     // node and its sibling carriers alike, is where the ambiguous evidence lands
     // (the parent's own signatures see the same reads), and that is the honest
-    // row: on the 5 493-genome E. coli index a strain at 1 % that is a sibling of a
-    // 21-leaf node and carries 1 715 of its 1 812 carried signatures put a family
+    // row: on the 5493-genome E. coli index a strain at 1 % that is a sibling of a
+    // 21-leaf node and carries 1715 of its 1812 carried signatures put a family
     // row on that node, which it is not in, when the rule below judged it absent
     // on its own signatures alone.
     //
@@ -482,7 +482,7 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
     // from the node's, a signature-less leaf beside the node under one parent,
     // for which nothing in the index can speak. All of this is read from the
     // tallies before any admission, so the outcome does not depend on the order
-    // the nodes are taken in. Measured on the 5 493-genome index: pure
+    // the nodes are taken in. Measured on the 5493-genome index: pure
     // K-12 MG1655 or 4A at 10x, an empty table before, is the 345-leaf level-1
     // family row (the K-12 level-3 node's carried candidates all fail the strict
     // margin, and the level-2 node's carriers are K-12-like genomes in sibling
@@ -536,7 +536,7 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
         // none of whose carriers may be present, where a carrier may be present
         // when it has a leaf hit or, having no signatures of its own to be hit,
         // when its lineage has any trace (a 99 % main with no signature of any
-        // kind, 266 such leaves on the 5 493-genome index, carries the within-group
+        // kind, 266 such leaves on the 5493-genome index, carries the within-group
         // signatures of a thousand leaves and would otherwise make them all seen).
         // Own signatures, leaf and within-group, with their loci, for the
         // exclusion test.
@@ -605,7 +605,7 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
         // Per carrier of the node at hand: the signatures it carries, the hits on
         // them, and its status; dense over the leaves and cleared between nodes
         // (a map keyed by carrier, with 2 M carried signatures of up to 50
-        // carriers each, took 3 s of the 5 493-genome query).
+        // carriers each, took 3 s of the 5493-genome query).
         std::vector<unsigned> carriedOf(nLeaves, 0), hitsOf(nLeaves, 0);
         std::vector<Status> status(nLeaves, Status::ABSENT);
         std::vector<unsigned> touched;
@@ -745,8 +745,8 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
                 // on two or more reads. The narrowing assumes a member carries its
                 // ancestors' signatures, and a node's signatures are its
                 // representative's k-mers absent outside the node, in a dense set
-                // its private accessory sequence; on the 5 493-genome E. coli index
-                // 10x of K-12 MG1655, alone in the sample, hit none of the 2 413
+                // its private accessory sequence; on the 5493-genome E. coli index
+                // 10x of K-12 MG1655, alone in the sample, hit none of the 2413
                 // level-0 signatures of the 896-leaf node that holds it, the whole
                 // lineage was gone at the top level, and the query reported nothing
                 // at all. The leaf level's rescue by own evidence (07eed42) cannot
@@ -763,7 +763,7 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
                 // reads, not the reporting read floor: a node pruned above has no
                 // corroboration from its ancestors, and a single read with two
                 // coincident errors reproduces runs of 10 to 38 consecutive
-                // signature k-mers of an unrelated genome (the 5 493-genome sweep's
+                // signature k-mers of an unrelated genome (the 5493-genome sweep's
                 // false strain rows were all of that kind), so the standard is the
                 // one lineageAttested uses for a single-read leaf.
                 if (!scored[i] && c >= static_cast<unsigned>(cfg.sketchHit) && r > attestReads &&
@@ -785,13 +785,13 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
             // absent outside the node, and in a dense set those are the
             // representative's private accessory sequence, so a member's reads
             // hit none of them and the member was pruned with its own signatures
-            // never consulted (44 % of 5 493 E. coli leaves had such an ancestor;
+            // never consulted (44 % of 5493 E. coli leaves had such an ancestor;
             // a 90 % main vanished from the output). Hence the rescue by own
             // evidence. Second, that a genome present in the sample is a scored
             // candidate: a leaf with no global signatures has no line in the leaf
             // sketch, so it could not be named here, was never scored, and never
             // counted as the carrier of a within-group signature; its reads went
-            // into its relatives' signatures (222 802 of 223 003 false hits in
+            // into its relatives' signatures (222802 of 223003 false hits in
             // that benchmark). Hence the names from leaves.tsv: such a leaf is in
             // play when its lineage is, which is the only evidence it can leave,
             // and then blocks the signatures it carries.
@@ -803,7 +803,7 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
             // false single-read rows on the 120-genome sweep that had none. And
             // for the mask, lineage means evidence at any level (everInPlay), not
             // survival at all of them: a genome with no global signatures that was
-            // pruned at one level is otherwise invisible, and on the 5 493-genome
+            // pruned at one level is otherwise invisible, and on the 5493-genome
             // index a 99.99 % main in that position put 976 hits into 20
             // within-group signatures of the 0.01 % contaminant, 10 of which it
             // carries verbatim, inflating that contaminant's count fifty-fold.
@@ -832,18 +832,18 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
             // 300 rescues on the 120-genome sweep were one read on one signature,
             // the single-error noise the strict margin keeps below threshold, and
             // each cost a present genome up to 7 % of its hits. Every genuine
-            // rescue seen on the 5 493-genome index had 20 to 14 006 hits.
+            // rescue seen on the 5493-genome index had 20 to 14006 hits.
             // And a single read counts only for a leaf whose lineage is attested.
             // One read is evidence on a strict-margin index because a read from
             // another organism needs two coincident errors to hit a signature;
             // across thousands of close genomes the pairs of k-mers two
             // substitutions apart are numerous enough that such reads do occur,
             // in runs of 10 to 38 consecutive k-mers from one read of the
-            // dominant genome. On the 5 493-genome sweep they made 43 false
+            // dominant genome. On the 5493-genome sweep they made 43 false
             // strain rows, every one a single read, 35 of them leaves joining by
             // own evidence and 39 with no ancestor in common with the sample's
             // main; every true single-read row belonged to a family whose node
-            // had evidence of its own (48 to 52 858 reads). So a leaf covered at
+            // had evidence of its own (48 to 52858 reads). So a leaf covered at
             // some level by a representative that cleared the reporting hit
             // threshold on two or more reads (lineageAttested) joins at
             // --rcutoff, and a leaf whose lineage has no such support needs two
@@ -853,9 +853,9 @@ static void runTreeQuery(QuerySketchConfig& cfg, const std::string& treeDir,
             // within-group ones nobody else carries, not on everything it is
             // later scored with: a strain whose global signatures all sit on a
             // 65-kb plasmid had one read there and 29 on its within-group
-            // signatures, and the 1 000-genome sweep lost a close contaminant's
+            // signatures, and the 1000-genome sweep lost a close contaminant's
             // strain rows at 0.01 % (29 to 23) and 0.1 % (46 to 38), the
-            // 5 493-genome sweep at 1 % (40 to 28). Gating on everInPlay instead
+            // 5493-genome sweep at 1 % (40 to 28). Gating on everInPlay instead
             // (one hit on a covering representative) removed 2 of the 43: a
             // stray hit on an ancestor's thousands of signatures is as common as
             // the stray run on the leaf's.
@@ -1191,9 +1191,9 @@ int main(int argc, char* const argv[]) try {
     }
     // -b 0 asks for a read filter of no bit. The blocked filter is then its smallest
     // size, 16 KB, whatever the sample, and takes first occurrences for repeats: on
-    // the 4 613 reads of a rule-stack sample --solid counted 4 803 hits on one thread
-    // and 4 711 to 4 727 on two or four, as the threads met the filter, where -b 64
-    // counts 4 708. The standard filter ends in a division by zero (exit status 136).
+    // the 4613 reads of a rule-stack sample --solid counted 4803 hits on one thread
+    // and 4711 to 4727 on two or four, as the threads met the filter, where -b 64
+    // counts 4708. The standard filter ends in a division by zero (exit status 136).
     // uniqsketch and comparesketch refuse it; it is refused here without --solid
     // too, where nothing reads it, as comparesketch refuses it beside --fpr.
     if (cfg.bits < 1) {

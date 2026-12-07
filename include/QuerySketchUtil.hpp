@@ -264,7 +264,7 @@ static const unsigned NO_SLOT = UINT32_MAX;
  * default-initialized, which for the numbers these vectors hold is nothing. The
  * arrays of the index are written once, by the team, each element by the thread that
  * parses its line or places its entry; a plain vector would first zero them on one
- * thread, 4 GB of them on the 5 493-genome index.
+ * thread, 4 GB of them on the 5493-genome index.
  */
 template <class T>
 struct DefaultInitAllocator {
@@ -301,7 +301,7 @@ template <class T> using RawVector = std::vector<T, DefaultInitAllocator<T>>;
  * scattered into buckets by the hash's top bits (hashes are uniform, so the buckets
  * are even), then each bucket is sorted on its own thread. Distinct keys have one
  * sorted order, so the result is std::sort's whatever the thread count. On the
- * 5 493-genome tree index the 35 M entries took 3.2 s in one thread and 3.2 s as
+ * 5493-genome tree index the 35 M entries took 3.2 s in one thread and 3.2 s as
  * sorted pieces merged pairwise, the top merges being serial.
  */
 template <class Keys>
@@ -311,7 +311,7 @@ inline void parallelSort(Keys& v) {
     threads = static_cast<size_t>(std::max(1, omp_get_max_threads()));
 #endif
     if (threads <= 1 || v.size() < (1u << 18)) { std::sort(v.begin(), v.end()); return; }
-    const unsigned bits = 10;                                 // 1 024 buckets
+    const unsigned bits = 10;                                 // 1024 buckets
     const size_t buckets = size_t(1) << bits;
     const unsigned shift = 64 - bits;
     // Histogram per thread over a static split of the input, then prefix sums give
@@ -353,7 +353,7 @@ struct QueryIndex {
     // so the entries of a hash lie between dir[b] and dir[b + 1]. The buckets are a
     // power of two, as many as the entries or up to twice that, so a bucket holds
     // one entry on average or fewer. The open-addressing table this replaced had
-    // two to four 16-byte slots for every entry, 2^27 of them on 5 493 genomes
+    // two to four 16-byte slots for every entry, 2^27 of them on 5493 genomes
     // (2.1 GB for 35 M entries), where a hash takes 8 bytes and a bucket 4: the
     // peak memory of a query on that index fell by 1.45 to 1.47 GiB. The table was
     // filled in the order of the sorted hashes, each at the slot of its low bits,
@@ -433,7 +433,7 @@ struct QueryIndex {
 
     /**
      * Ask for the prefilter word of `h` ahead of find(h). On an index of thousands of
-     * genomes the prefilter is larger than the cache (128 MB at 5 493 E. coli), so the
+     * genomes the prefilter is larger than the cache (128 MB at 5493 E. coli), so the
      * probe that decides nearly every position is a memory access of its own, and the
      * pass made those accesses one position after another. Asked for a few hundred
      * positions ahead they overlap.
@@ -586,7 +586,7 @@ void queryReads(const QuerySketchConfig& cfg, const std::vector<std::string>& sa
                         // is what a FASTA record is, and a file that ends on the '@' of a
                         // record as the end of the file, with that character taken
                         // (last_char, which is 0 after a record with its quality line).
-                        // A plain file of 10 000 reads cut at any of six such places was
+                        // A plain file of 10000 reads cut at any of six such places was
                         // read as a complete sample: a table and exit status 0. The file
                         // is FASTQ once a record with a quality line has been read: a
                         // FASTA file, cut or not, is read as before.
@@ -759,7 +759,7 @@ void queryReads(const QuerySketchConfig& cfg, const std::vector<std::string>& sa
     // alike, say) are one read here, as they were when names went straight into
     // the set.
     // Over the targets that have reads only: a tree index has a target per within-group
-    // and carried signature (7.8 M on 5 493 genomes), nearly all of them untouched, and
+    // and carried signature (7.8 M on 5493 genomes), nearly all of them untouched, and
     // handing those out one by one kept every thread of the team busy for nothing.
     #pragma omp parallel for schedule(dynamic, 16)
     for (size_t x = 0; x < hitTargets.size(); x++) {
@@ -831,8 +831,8 @@ inline double hitsPerSignature(size_t count, size_t sigsTotal) {
  * ratio observed / expected is near 1 in the first case and far below it in the
  * second, and the count alone cannot tell them apart: 717 reads of a human gut
  * metagenome with no Escherichia in it covered a 785-bp insertion of one E. coli
- * genome at 137x, hit its 80 signatures there 2 732 times, and would have been
- * reported as that strain at abundance 1. Over the 2 029 true strain rows of the
+ * genome at 137x, hit its 80 signatures there 2732 times, and would have been
+ * reported as that strain at abundance 1. Over the 2029 true strain rows of the
  * four stored validation sweeps the lowest ratio is 0.645 and four rows are below
  * 0.73 (1 % quantile 0.88 or better in each sweep); that call scored 0.035, the
  * family-level erm(B) call that began the
@@ -1023,21 +1023,21 @@ void generateTreeQueryResult(const QuerySketchConfig& cfg, std::vector<unsigned>
     // carries, not the node's total (familyBreadthRatio): a node's signatures are
     // its representative's, a member carries part of them, and a present member
     // hits only that part. While the representative was the largest member a
-    // member carried a median 61 % of its node's signatures on 5 493 E. coli, and
+    // member carried a median 61 % of its node's signatures on 5493 E. coli, and
     // less than 10 % in one (member, node) pair of six, so no floor could be
-    // stated: 11 of the 5 493-genome sweep's 152 true family rows fell below 0.5,
+    // stated: 11 of the 5493-genome sweep's 152 true family rows fell below 0.5,
     // down to 0.059, against the node's total and against the signatures the
     // best-placed member carries alike (one node, Esc13 present with no signature
-    // of its own and 400 of the node's 2 000 signatures in use, 24 of them hit).
+    // of its own and 400 of the node's 2000 signatures in use, 24 of them hit).
     // With the representative the other members carry
     // (chooseNodeRepresentative, build_params.tsv node_representative central)
     // every true family row of the four sweeps and the five acceptance samples is
-    // at 0.638 or above by this measure (115 rows on 5 493 genomes; pure MG1655's
-    // 345-member level-1 row at 1.107, where the ratio against the node's 3 029
+    // at 0.638 or above by this measure (115 rows on 5493 genomes; pure MG1655's
+    // 345-member level-1 row at 1.107, where the ratio against the node's 3029
     // signatures is 0.378 because MG1655 carries 985 of them), and every row that
     // chromosome reads of ten genomes outside the species make, 148 rows over
     // three indexes, is at 0.264 or below: shared mobile or conserved sequence
-    // hitting 2 to 40 of a node's 2 000 to 4 000 signatures, 11 to 2 625 reads,
+    // hitting 2 to 40 of a node's 2000 to 4000 signatures, 11 to 2625 reads,
     // the pattern the floor withholds for strain rows. (Since a k-mer that two
     // nodes of a level list is a signature of the first alone, SketchLevel, the
     // second node's set in use and what its members carry of it are smaller by
@@ -1071,7 +1071,7 @@ void generateTreeQueryResult(const QuerySketchConfig& cfg, std::vector<unsigned>
     // hit the node, and the family row says so. The case: a 928-genome E. coli
     // mock community with 7A (a K-12 derivative with no signatures of its own at
     // margin 2) at 10x beside MC4100, resolved as a strain on 69 signatures of
-    // its own; MC4100 carries 216 of the 1 498 signatures of their 87-leaf node
+    // its own; MC4100 carries 216 of the 1498 signatures of their 87-leaf node
     // and 7A's reads hit most of the rest, yet the row was suppressed and 7A was
     // reported nowhere. The margins keep the rule away from two sources of
     // excess that are not a hidden member: a few node signatures hit through
@@ -1195,7 +1195,7 @@ void generateTreeQueryResult(const QuerySketchConfig& cfg, std::vector<unsigned>
     // E. coli set 34 of 55 family rows were truncated (families of 11 to 94),
     // which defeated the one thing the column is for, deciding from the output
     // alone whether a given strain is covered by the call. It is the last column,
-    // so a long list disturbs nothing before it; the largest node on 5 493
+    // so a long list disturbs nothing before it; the largest node on 5493
     // E. coli has 557 leaves, about 15 kB.
     for (const FamilyCall* f : reportedFamilies) {
         std::vector<std::string> mem(f->coveredLeaves.begin(), f->coveredLeaves.end());

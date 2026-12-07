@@ -25,7 +25,7 @@
 
 // The read every load of this suite makes of an open sketch (UNIQSKETCH_SKETCH_PREAD
 // of SketchIndexUtil.hpp): pread, and, while partReads is set, pread as a slow file
-// gives it: a part of what was asked for, one byte to 4 097, and every third call a
+// gives it: a part of what was asked for, one byte to 4097, and every third call a
 // signal's EINTR in its place. testSketchIndexRefusals holds a load to both.
 static std::atomic<bool> partReads{false};
 static std::atomic<unsigned> partReadCalls{0};
@@ -189,11 +189,11 @@ void testFamilyBreadth(QuerySketchConfig cfg) {
     std::cerr << "START: Test family breadth floor... \t";
 
     /*
-    A node of 2 000 signatures hit 2 000 times on 20 distinct ones: one locus. Against
+    A node of 2000 signatures hit 2000 times on 20 distinct ones: one locus. Against
     the node's total the ratio is 20 / (2000 (1 - e^-1)) = 0.016. Its members carry
-    1 800 and 1 500 of the signatures; against the fewest, 1 500, the ratio is
-    20 / (1500 (1 - e^-1.33)) = 0.018. A present member at 2 000 hits on 1 000 distinct
-    signatures of the 1 500 it carries scores 1 000 / 1 105 = 0.90, where against the
+    1800 and 1500 of the signatures; against the fewest, 1500, the ratio is
+    20 / (1500 (1 - e^-1.33)) = 0.018. A present member at 2000 hits on 1000 distinct
+    signatures of the 1500 it carries scores 1000 / 1105 = 0.90, where against the
     node's total it would be 0.79. The floor withholds the first and keeps the second;
     with familyBreadth off (an index built with the largest member) both are reported;
     --tree-breadth=0 reports both as well.
@@ -286,7 +286,7 @@ void testParallelSort() {
 #endif
 
 // parallelSort scatters the keys into buckets when OpenMP has two or more threads
-// and there are 262 144 keys or more, and is std::sort otherwise. The check of
+// and there are 262144 keys or more, and is std::sort otherwise. The check of
 // testParallelSort takes whichever of the two the machine gives: std::sort
 // on one CPU, with OMP_NUM_THREADS=1 and in a build without OpenMP. Here the
 // thread count is set, and the test fails unless the path it asked for is the one
@@ -1316,11 +1316,11 @@ void testSolidReadPass(QuerySketchConfig cfg) {
 // The flat query's breadth floor (generateQueryResult, --breadth): a reference that
 // clears the hit and read thresholds is a call only when its hits are spread over
 // its signatures as they would be were the genome present. Four references of
-// 2 000 signatures each:
-//   locus    2 000 hits on 20 signatures, 300 reads: one locus at depth. Breadth
-//            20 / (2 000 (1 - e^-1)) = 0.016: withheld, named on stderr, and not
+// 2000 signatures each:
+//   locus    2000 hits on 20 signatures, 300 reads: one locus at depth. Breadth
+//            20 / (2000 (1 - e^-1)) = 0.016: withheld, named on stderr, and not
 //            counted in the abundances of the rows that are reported.
-//   present  2 000 hits on 1 000 signatures: 1 000 / 1 264 = 0.79, reported.
+//   present  2000 hits on 1000 signatures: 1000 / 1264 = 0.79, reported.
 //   few      12 hits on 12 signatures, 5 reads: 12 / 11.96, reported. A call
 //            carried by few reads is not held against the floor.
 //   below    9 hits: under the hit threshold, no call and not named as withheld.
@@ -1331,7 +1331,7 @@ void testFlatBreadthFloor(QuerySketchConfig cfg) {
     std::cerr << "START: Test flat breadth floor... \t";
     const std::vector<std::string> sketchRef = {"locus", "present", "few", "below"};
     const std::vector<unsigned> sketchCount = {2000, 2000, 12, 9};
-    // hit[r] signatures of reference r with each[r] hits, the rest of its 2 000 without.
+    // hit[r] signatures of reference r with each[r] hits, the rest of its 2000 without.
     const std::vector<unsigned> hit = {20, 1000, 12, 9}, each = {100, 2, 1, 1}, readsOf = {300, 400, 5, 9};
     const std::vector<size_t> sigsHit(hit.begin(), hit.end()), sigsTotal(4, 2000);
     std::vector<std::unordered_set<std::string>> refRead(4);
@@ -1364,7 +1364,7 @@ void testFlatBreadthFloor(QuerySketchConfig cfg) {
 
     auto ab = run(defaults.breadth, said);
     assert(ab.size() == 2 && ab.count("present") && ab.count("few"));
-    // 2 000 and 12 hits on 2 000 signatures each: 1 and 0.006 hits a signature.
+    // 2000 and 12 hits on 2000 signatures each: 1 and 0.006 hits a signature.
     assert(std::abs(ab["present"] - 1.0 / 1.006) < 1e-5 && std::abs(ab["few"] - 0.006 / 1.006) < 1e-5);
     assert(said.find("1 call(s) withheld, hits confined to a few signatures "
                      "(breadth below 0.5; --breadth=0 to report them)") != std::string::npos);
@@ -1402,26 +1402,26 @@ void testFlatBreadthFloor(QuerySketchConfig cfg) {
 
 // parallelSort, the sort of the index's lines (SketchIndex::load), gives what
 // std::sort gives whatever the thread count: distinct (hash, position) keys have
-// one sorted order. On two threads or more, from 262 144 keys up, it scatters the
-// keys into 1 024 buckets by the top ten bits of the hash, every thread writing
+// one sorted order. On two threads or more, from 262144 keys up, it scatters the
+// keys into 1024 buckets by the top ten bits of the hash, every thread writing
 // its share of the input into ranges of its own, and sorts the buckets side by
-// side; otherwise it calls std::sort. 300 000 keys on 4 threads, of three kinds:
+// side; otherwise it calls std::sort. 300000 keys on 4 threads, of three kinds:
 //   uniform   random hashes, as the signatures of an index have them;
-//   repeats   one hash in four drawn from 1 000 values, so each of these stands
+//   repeats   one hash in four drawn from 1000 values, so each of these stands
 //             at about 75 positions: equal hashes come out in position order,
 //             the order the load gives the lines of a k-mer that is a signature
 //             at several levels of a tree;
 //   lopsided  half the hashes in the first bucket, a quarter in the first four,
 //             the rest in the lower half of the range: buckets of very unequal
 //             sizes, half of them empty.
-// And the first 299 999 uniform keys, which four threads do not share evenly. On
+// And the first 299999 uniform keys, which four threads do not share evenly. On
 // one thread the uniform keys alone: there the function is std::sort.
 // The buckets are reached only in a suite built with OpenMP. Without it this
 // test compares std::sort with itself, on the uniform keys, and its last line
 // says which of the two it was. Which path a call took is asserted, by where the
 // sorted keys are: the buckets are filled in a second vector, which the function
 // hands back in place of the caller's, and std::sort leaves the keys where they
-// were. A threshold moved above 300 000 keys, or a suite that no longer reaches
+// were. A threshold moved above 300000 keys, or a suite that no longer reaches
 // the buckets on four threads, fails here.
 void testParallelSortPaths() {
     std::cerr << "START: Test parallelSort against std::sort... \t";
@@ -1824,7 +1824,7 @@ inline void parseSketchRange(const std::string& fPath, uint64_t begin, uint64_t 
  * the parts are joined in file order by moving their nodes, so a k-mer with two
  * lines resolves to the first, as one pass had it, and a reference's name is its
  * last line's. Filling the maps is what the load costs (two string keys per line;
- * the 1.7 GB level-3 sketch of the 5 493-genome index, 8 M lines, took 12 s in one
+ * the 1.7 GB level-3 sketch of the 5493-genome index, 8 M lines, took 12 s in one
  * thread), and the join moves nodes without copying the strings.
  *
  * @param fPath  Path to the uniqsketch file.
@@ -1913,7 +1913,7 @@ inline std::vector<GroupSignature> loadGroupSketch(const std::string& path, unsi
     if (size == 0) return out;
     // Parsed in byte ranges side by side, each range taking the lines that start in
     // it, and the pieces joined in file order, so the result is the one a single
-    // pass gives (the order numbers the signatures' targets). On the 5 493-genome
+    // pass gives (the order numbers the signatures' targets). On the 5493-genome
     // index the file is 2.7 GB and 5.6 M lines, 11 s in one pass. `minChunk` is the
     // smallest range worth a thread (tests lower it).
     const unsigned chunks = static_cast<unsigned>(std::max<uint64_t>(1, std::min<uint64_t>(std::max(threads, 1u), size / minChunk + 1)));
@@ -1985,7 +1985,7 @@ inline void writeSignatureLog(const QuerySketchConfig& cfg,
         // A signature with a count has a read behind it (queryReads leaves the read
         // of every hit it counts with the hit's target), so a reference without
         // reads has no line, and its map is not walked: 7.6 M signatures over the
-        // 5 493 leaves of that index, of which 0 to 9 have reads in a mixture of its
+        // 5493 leaves of that index, of which 0 to 9 have reads in a mixture of its
         // validation sweep.
         if (i < refRead.size() && refRead[i].empty()) continue;
         for (const auto& [sig, count] : refSigCount[i]) {
@@ -2030,7 +2030,7 @@ void testSketchIndex(QuerySketchConfig cfg) {
                lines it has already (in a later byte range of the map loader,
                whose map of that range they were put into all the same, and whose
                order they are part of);
-      group:   a first line that names 40 000 carriers, longer than the block the
+      group:   a first line that names 40000 carriers, longer than the block the
                first line of a sketch is read in; a k-mer that is a leaf signature
                (dropped); a leaf signature in lower case (not dropped); a k-mer
                listed twice (the first can be admitted); a k-mer and its reverse
@@ -2934,7 +2934,7 @@ void testSketchIndexRefusals() {
         assert(said() == lineRefused(2, lines + 1, "it is longer than 3000 bytes, the longest line a sketch can have"));
     }
 
-    // More than a query can number: the lines of the index, 1 200, and the references its level sketches number,
+    // More than a query can number: the lines of the index, 1200, and the references its level sketches number,
     // four each (the within-group sketch numbers leaves, which the leaf sketch has numbered).
     auto numbered = [&](uint64_t most) {
         SketchIndex ix;
@@ -3365,8 +3365,8 @@ void testSketchIndexRefusals() {
     }
 #endif
 
-    // Arrays the machine has no memory for: one line, not an abort. The first signature is 200 000 bases and 20 000
-    // lines follow, 1 GB of packed k-mers, asked for in a process that may have 768 MB. With 200 000 zeros in the
+    // Arrays the machine has no memory for: one line, not an abort. The first signature is 200000 bases and 20000
+    // lines follow, 1 GB of packed k-mers, asked for in a process that may have 768 MB. With 200000 zeros in the
     // place of those bases the first line is refused when the file is opened, as it is without a limit, because
     // nothing is sized by a first line that is not one. Where the limit is not kept (it is Linux's to keep), and
     // under the sanitizer, the request is met and the first line that is not a sketch line is the one refused.

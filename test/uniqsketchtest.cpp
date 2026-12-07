@@ -867,7 +867,7 @@ void testCandidateFileCut() {
     const std::string truncated = "Error: " + path + ": truncated position list\n";
     // A count above 2^63 entries.
     assert(failedWrite(whole.substr(0, header), {0, 1, 2, 3, 4026531840u, 4026531841u}) == truncated);
-    // 3 + 4 * 2^32 entries: a contig of 40 000 candidates of which 20 000 were written.
+    // 3 + 4 * 2^32 entries: a contig of 40000 candidates of which 20000 were written.
     std::vector<uint32_t> half(20000);
     for (uint32_t i = 0; i < half.size(); i++) half[i] = i;
     assert(failedWrite(whole.substr(0, header), half) == truncated);
@@ -2330,9 +2330,9 @@ void testGzipCutAtFullBuffer() {
         }
         return text;
     };
-    // Every cut of a 14 kb stream behind a zlib buffer of 1 024 bytes of text, which
+    // Every cut of a 14 kb stream behind a zlib buffer of 1024 bytes of text, which
     // fills thirteen times: read 256 bytes at a time it is zlib's buffer that fills,
-    // 2 048 at a time the reader's. The cut stream is handed to zlib in a pipe. From
+    // 2048 at a time the reader's. The cut stream is handed to zlib in a pipe. From
     // its fourth byte on it is gzip to every zlib.
     writeGzip("gzcut.gz", sequence(200, 7));
     const std::string bytes = slurp("gzcut.gz");
@@ -2350,7 +2350,7 @@ void testGzipCutAtFullBuffer() {
         for (size_t n = 4; n < bytes.size(); n++) assert(zlibReportsCut(firstBytes(n), 512, len) || !tells);
     }
 
-    // GzLineReader on 62 000 lines, 4.4 MB: cut where zlib's buffer is full for the
+    // GzLineReader on 62000 lines, 4.4 MB: cut where zlib's buffer is full for the
     // first and for the second time, at the 12 bytes on either side of each, and at
     // each of the file's last 12 bytes.
     const std::string large = sequence(62000, 11);
@@ -2451,7 +2451,7 @@ void testCompareFiles() {
 // the counts alone are the same with the cap removed and with the level replaced
 // by the largest share.
 //
-// One contig of 1 600 bases and a quota of 16: sixteen windows of 100 bases. No
+// One contig of 1600 bases and a quota of 16: sixteen windows of 100 bases. No
 // margin and ordinary sequence, so every candidate is usable and a run gives its
 // first candidate. Three dense windows (60, 40 and 30 candidates) and five of four
 // candidates. The expectation is restated from the rule, not recorded: one pick

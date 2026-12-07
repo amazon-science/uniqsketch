@@ -223,7 +223,7 @@ public:
      * as comparesketch sorts them). The block is then in the cache, and what
      * contains() still costs is its exit, a branch on the data. For the k-mers
      * of a 5 Mb E. coli genome in the filter of another (16 bits for each of
-     * 5 000 000 elements, three hashes, one thread): 12.1 ms in block order and
+     * 5000000 elements, three hashes, one thread): 12.1 ms in block order and
      * 27.7 ms in genome order; contains() on values derived the same way 33.0 ms
      * in block order and 36.4 ms in genome order, and 25.9 ms in genome order on
      * all three values of every k-mer stored, as comparesketch kept them before.

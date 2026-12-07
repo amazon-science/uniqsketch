@@ -17,7 +17,7 @@
  * compiled into querysketch as well, and with these functions in it, called by
  * nothing there, g++ 7.3.1 gave another querysketch binary (the same section
  * sizes and the same 633 symbols, 24 of its function clones numbered differently
- * and 24 726 of the 275 074 bytes of .text changed). Kept here, the option changes
+ * and 24726 of the 275074 bytes of .text changed). Kept here, the option changes
  * no file that querysketch or comparesketch compiles.
  */
 
@@ -284,7 +284,7 @@ inline std::string loadTreeFile(const std::string& path, const std::vector<std::
  * from. Measured on the 120-genome E. coli index (27 nodes, 21 renamed), rebuilt
  * from its own tree_index.tsv: with the genome the file names as the starting
  * point the same 27 members are chosen, but 44 of the 653 files differ: the
- * level-0 and level-1 sketches (12 866 of 234 030 and 3 094 of 328 437 lines), 37
+ * level-0 and level-1 sketches (12866 of 234030 and 3094 of 328437 lines), 37
  * candidate files of those levels with their two stat files, the two reachability
  * tables and node_representatives.tsv. With the rule of the merges every file is
  * the index's, and so it is from the tree as first written, before the level

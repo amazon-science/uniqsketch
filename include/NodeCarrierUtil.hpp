@@ -9,8 +9,8 @@
  * thresholds are unique-k-mer counts, and a few insertions or a deletion put a
  * close relative over one), the node's core is carried by relatives outside it and
  * nothing of the core is node-unique; what remains is the representative's private
- * sequence, which the other members do not carry. On 5 493 complete E. coli the
- * 102-leaf K-12 node (MG1655, BW25113 and their derivatives) had 1 407 such
+ * sequence, which the other members do not carry. On 5493 complete E. coli the
+ * 102-leaf K-12 node (MG1655, BW25113 and their derivatives) had 1407 such
  * candidates and 100 of its 102 members carried none of the signatures drawn from
  * them; 56 references of that index carried no signature of any kind at any level
  * and 10x of pure MG1655 yielded an empty table (docs/v2.0-validation.md, "Dense
@@ -37,21 +37,21 @@
  *
  * Filling a shortfall rather than widening every pool was decided on the 120-genome
  * index: widened in proportion, with a cap of 12, every node came out 38 to 99 %
- * carried (a 275 000-candidate node selected 88 % of its signatures from the carried
+ * carried (a 275000-candidate node selected 88 % of its signatures from the carried
  * pool), signatures that stop counting whenever one of about five outside genomes is
  * present, for nodes that members already reach. Every unreachable leaf of the
- * 5 493-genome index sits under nodes that end below quota after the margin filter
- * (in the build this was decided on, the 896-leaf level-0 node selected 2 413 of 5 000
- * and the K-12 node's pool was 1 407; at b7a7892 that node selects 1 437 from its own
- * pool and 282 from the carried one, and the K-12 node's own pool is 2 345), and on
+ * 5493-genome index sits under nodes that end below quota after the margin filter
+ * (in the build this was decided on, the 896-leaf level-0 node selected 2413 of 5000
+ * and the K-12 node's pool was 1407; at b7a7892 that node selects 1437 from its own
+ * pool and 282 from the carried one, and the K-12 node's own pool is 2345), and on
  * such a node filling and widening select the same signatures, since what the strict
  * margin leaves of a dense lineage's carried core lies in few loci (at b7a7892, on the
- * 120-genome index, one node's 293 778 carried candidates hold 125 940 that pass it, in
- * 304 loci and 477 of the fill's 4 335 windows, and yielded 2 864 signatures; on
- * the 5 493-genome one the K-12 node's 914 yielded none, every K-12 core k-mer having a
+ * 120-genome index, one node's 293778 carried candidates hold 125940 that pass it, in
+ * 304 loci and 477 of the fill's 4335 windows, and yielded 2864 signatures; on
+ * the 5493-genome one the K-12 node's 914 yielded none, every K-12 core k-mer having a
  * substitution neighbour among the 150 K-12 genomes, so that node stays
  * representative-private and its members are reached through the filled signatures
- * of the level-2 node above it, 1 860 in that earlier build and 799 at b7a7892). What
+ * of the level-2 node above it, 1860 in that earlier build and 799 at b7a7892). What
  * filling cannot reach is a node at quota whose signatures its members do not carry;
  * neither index has one, and the reachability report would show it (a leaf carrying none
  * of a node's signatures).
@@ -64,8 +64,8 @@
  * estimate is the minimum of the four, and it is a sum, so it does not depend on the
  * thread count. Sized at 16 counters per distinct k-mer
  * of the index (ntCard's estimate, already in hand), rounded up to a power of two so
- * the hash is masked rather than divided, it is 16 GB at 5 493 genomes and 2 GB at
- * 120, 32 to 64 bytes per distinct k-mer; measured on the 5 493-genome index at 2^31
+ * the hash is masked rather than divided, it is 16 GB at 5493 genomes and 2 GB at
+ * 120, 32 to 64 bytes per distinct k-mer; measured on the 5493-genome index at 2^31
  * counters (a quarter of that), 95 % of the K-12
  * representative's rare k-mers were counted exactly, none was over by more than 20,
  * and none with 50 or fewer carriers was estimated above 50. The in-node count (how
@@ -121,8 +121,8 @@ inline unsigned defaultNodeCarriers(size_t leaves) {
  * each contig, a new locus where the gap exceeds `gap` bases. The query uses this to
  * ask how many distinct reads a genome's own signatures would collect were it present
  * at a given coverage: a genome one to three substitutions from its relatives has its
- * few signatures packed into two or three sites (on the 5 493-genome E. coli index one
- * such strain's 146 signatures took 15 494 hits from 304 reads at 99 % abundance),
+ * few signatures packed into two or three sites (on the 5493-genome E. coli index one
+ * such strain's 146 signatures took 15494 hits from 304 reads at 99 % abundance),
  * and the number of signatures says nothing about how often they are seen; the
  * number of loci does.
  *
@@ -130,7 +130,7 @@ inline unsigned defaultNodeCarriers(size_t leaves) {
  *             of the contig name, in any order: the query's index keeps them so for
  *             the leaf sketch and the within-group signatures
  *             (SketchIndex::signaturePositions). The leaf sketch was read a second
- *             time for them, 1.5 GB and 2.5 s of every query on the 5 493-genome
+ *             time for them, 1.5 GB and 2.5 s of every query on the 5493-genome
  *             index.
  * @param extra  further signatures as (leaf, contig, position); one of a leaf
  *               beyond nLeaves is passed over. The tree query gives none.
@@ -170,7 +170,7 @@ public:
         : size_(roundUp(std::max<size_t>(elements, 1) * 16)), mask_(size_ - 1),
           counters_(new std::atomic<uint16_t>[size_]) {
         // Zeroed by every thread: the table is 16 counters per distinct k-mer of the
-        // index (8.6 G of them on 5 493 E. coli), and one thread storing them held the
+        // index (8.6 G of them on 5493 E. coli), and one thread storing them held the
         // others for the first seconds of the carriage pass.
         #pragma omp parallel for schedule(static)
         for (size_t i = 0; i < size_; i++) counters_[i].store(0, std::memory_order_relaxed);
@@ -316,8 +316,8 @@ inline bool carriageUncounted(unsigned in, unsigned total, unsigned halfMembers,
  *
  * std::unordered_map held the same mapping first, and freeing it was the largest
  * cost of the carried scan: a node is a malloc per entry, and freeing 7.5 G of them
- * (the 5 493-genome index hashes that many representative k-mers over its four
- * levels) ran on one thread at 85 ns each, 640 of the build's 2 080 extra seconds,
+ * (the 5493-genome index hashes that many representative k-mers over its four
+ * levels) ran on one thread at 85 ns each, 640 of the build's 2080 extra seconds,
  * with inserts at 465 ns and lookups at 48 ns on top. One array is one free, and a
  * probe is one cache line (16 bytes per slot, 27 per k-mer at load 0.6, against 44).
  *
@@ -404,7 +404,7 @@ struct NodeKmers {
  * k-mers in every genome (it is a property of the hash, not of the genome), so two
  * genomes' samples intersect exactly where the genomes do. The other hashes of a
  * sampled k-mer, for the filters, come back from the base hash (NTE64, as the
- * iterator derives them). 8 bytes per sampled k-mer: a 5 Mb genome is 0.6 MB, 5 493
+ * iterator derives them). 8 bytes per sampled k-mer: a 5 Mb genome is 0.6 MB, 5493
  * of them 3.5 GB, held for the levels (sampleGenomes) and freed after them.
  */
 struct GenomeSamples {
@@ -426,9 +426,9 @@ inline std::vector<uint64_t> sampleGenome(const UniqSketchConfig& cfg, const std
     std::sort(out.begin(), out.end());
     // Every genome's sample is held until the levels are built, and push_back
     // leaves a vector the capacity of its last doubling: 2^17 entries for the
-    // 71 000 to 90 000 of an E. coli genome, 120.0 MiB held for 73.7 MiB of
-    // samples on 120 genomes. Fitted, the 1 000-genome build peaked 396 MiB lower
-    // at 32 threads (18 426 180 kB against 18 831 764, one build each).
+    // 71000 to 90000 of an E. coli genome, 120.0 MiB held for 73.7 MiB of
+    // samples on 120 genomes. Fitted, the 1000-genome build peaked 396 MiB lower
+    // at 32 threads (18426180 kB against 18831764, one build each).
     out.shrink_to_fit();
     return out;
 }
@@ -464,12 +464,12 @@ struct RepresentativeChoice {
  * The tree names a node after its largest member, and the largest member is the one
  * with the most accessory sequence, which is what the others lack: its node-unique
  * k-mers are its private plasmids and prophages, and a member's reads hit few of
- * the signatures drawn from them (on 5 493 E. coli a member carried a median 20 % of
+ * the signatures drawn from them (on 5493 E. coli a member carried a median 20 % of
  * its node's signatures, 31 % of (member, node) pairs carried none). A MinHash
- * medoid was tried first and could not tell near-identical members apart: a 2 000-hash
- * sketch resolves about 1/2 000 of a genome, the size of the private pools that
+ * medoid was tried first and could not tell near-identical members apart: a 2000-hash
+ * sketch resolves about 1/2000 of a genome, the size of the private pools that
  * decide this, so it degenerated into "the smallest genome" and picked a divergent
- * member for 169 of 1 143 nodes.
+ * member for 169 of 1143 nodes.
  *
  * So the choice is made on the quantity that matters, measured on the members'
  * sampled k-mers (the same 1 in 64 k-mers in every genome). For every member m: its
@@ -480,7 +480,7 @@ struct RepresentativeChoice {
  * The score is the sum over the members of min(carried_i, S) / S with S = `saturation`
  * (500): a member is served once it carries 500 of the node's signatures, and more
  * add little, so a representative that gives 100 members 300 signatures each beats
- * one that gives 20 members 1 800 (the saturation is what keeps the choice from
+ * one that gives 20 members 1800 (the saturation is what keeps the choice from
  * favouring a sub-clade's private core over a core the whole node shares). Ties,
  * which is every node whose members all carry 500 of any member's signatures, go to
  * the higher mean carriage (the member with the least private sequence among its
@@ -497,20 +497,20 @@ struct RepresentativeChoice {
  * that leaves the fill the most room: the carried candidates that fit in
  * quota - min(pool, quota), the largest, ties to the smaller node-unique pool, then
  * the smaller genome; a member whose fit is below `poolFloor` is not chosen, and
- * when none qualifies the node keeps the genome the tree named. On the 5 493-genome
+ * when none qualifies the node keeps the genome the tree named. On the 5493-genome
  * index 69 nodes fall to this rule, and in every one of them the member with the
  * smaller node-unique pool is the one the others carry more of: a 5-leaf node whose
- * tree genome had no node-unique k-mer kept its 1 233 filled signatures, carried by
- * 87 to 100 % of the members, instead of being handed to a member with 1 944
+ * tree genome had no node-unique k-mer kept its 1233 filled signatures, carried by
+ * 87 to 100 % of the members, instead of being handed to a member with 1944
  * node-unique k-mers that no other member carries; another 5-leaf node went from
- * its tree genome (4 688 node-unique signatures and 295 filled, the members carry
- * 5 to 6 %) to the member with 998 and 2 094 (56 to 69 %).
+ * its tree genome (4688 node-unique signatures and 295 filled, the members carry
+ * 5 to 6 %) to the member with 998 and 2094 (56 to 69 %).
  *
  * Under the first rule the carried pool is estimated and reported but not scored:
  * whether a carried k-mer survives the strict margin cannot be told from its hash,
  * and in the lineages where the carried pool is what the node has (a core shared
  * with close relatives outside the node) most of it does not (the K-12 node of the
- * 5 493-genome index: 833 carried candidates, 0 signatures). Scored against a
+ * 5493-genome index: 833 carried candidates, 0 signatures). Scored against a
  * node-unique pool the members carry, it would hand such nodes to a member whose
  * signatures then do not exist; among members none of which is carried, the same
  * uncertainty applies to all of them and the ranking by room stands.
@@ -541,8 +541,8 @@ inline RepresentativeChoice chooseNodeRepresentative(const UniqSketchConfig& cfg
     // when created: 27 bytes for every sampled k-mer of every member. Where the
     // members share most of their k-mers, as the genomes of one species do, the
     // node's distinct sampled k-mers are near one member's sample, and that room
-    // was a transient of about 6 GiB on 5 493 E. coli genomes with 32 nodes in
-    // flight, the largest resident-set sample of that build; on 1 000 genomes at
+    // was a transient of about 6 GiB on 5493 E. coli genomes with 32 nodes in
+    // flight, the largest resident-set sample of that build; on 1000 genomes at
     // 32 threads the choices of the four levels took 1.9 to 2.0 s and take 1.0 s.
     // The saving is for such nodes. Counted through operator new on nodes of 2 to
     // 200 members, the choice holds 19 to 87 % less than before when the members
@@ -796,11 +796,11 @@ inline std::vector<std::string> identifyGroupUniqKmersCarried(
     for (const auto& g : groups) members += g.size();
     // The members containing a k-mer are counted in 16 bits (NodeKmers::inNode, a
     // plain fetch_add in the member scan below). In a node of more members the
-    // count would wrap for the k-mers 65 536 or more of them hold: those would fail
+    // count would wrap for the k-mers 65536 or more of them hold: those would fail
     // the half-of-the-members test and the node would lose that part of its carried
-    // pool, the part it shares most widely, without a word; from 131 071 members
+    // pool, the part it shares most widely, without a word; from 131071 members
     // on, no count reaches half the members and that part is the whole pool. The
-    // carriage counter beside it saturates at 65 535.
+    // carriage counter beside it saturates at 65535.
     // A count that has stopped there is not one, and no k-mer enters a carried pool on
     // it (carriedByFewOutside); where that alone kept k-mers out, the level says so below.
     if (cap > 0)

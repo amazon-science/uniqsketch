@@ -207,7 +207,7 @@ public:
      * mostly ends at its first. comparesketch leaves the k-mers in genome order
      * for this layout: ascending leading hashes are no order of this filter.
      * For the k-mers of a 5 Mb E. coli genome in the filter of another (16 bits
-     * for each of 5 000 000 elements, three hashes, one thread): 37.2 ms in
+     * for each of 5000000 elements, three hashes, one thread): 37.2 ms in
      * genome order, where contains() on all three values of every k-mer stored,
      * as comparesketch kept them before, took 36.6 ms, and 62.4 ms with the
      * leading hashes ascending.

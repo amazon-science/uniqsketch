@@ -37,8 +37,8 @@
  * finds the file at its end, returns 0, and gzerror says Z_OK, as for a complete
  * file that is shorter. The buffer is zlib's own when the read is smaller than it
  * (twice the gzbuffer size: every 2 MB of text behind gzbuffer(1 << 20)) and the
- * reader's otherwise (kseq's 16 384 bytes), and the stream has such a cut point,
- * or up to four neighbouring ones, at each multiple: 2 of the 12 910 bytes a 40 kb
+ * reader's otherwise (kseq's 16384 bytes), and the stream has such a cut point,
+ * or up to four neighbouring ones, at each multiple: 2 of the 12910 bytes a 40 kb
  * genome compresses to and, of the 1.4 MB of an E. coli genome, 377 read through
  * kseq and 2 through the 2 MB buffer. With the end-of-file mark cleared one more
  * gzread sends zlib back to the stream, which is then "unexpected end of file"
@@ -54,11 +54,11 @@
  * The first answer is taken as zlib gives it, and with zlib 1.3.2 it is wrong
  * both ways. That library has dropped the error of a cut by the read after the
  * one that met it, so a file cut short is read as complete unless that read
- * handed over no text: 12 706 of the 12 755 lengths the gzip of 40 000 bytes of
+ * handed over no text: 12706 of the 12755 lengths the gzip of 40000 bytes of
  * FASTA can be cut to, where zlib 1.2.7 and 1.3.1 leave none. And it gives the
  * error unasked, on the read that returns 0, for a complete file whose bytes end
  * where zlib's input buffer is full and whose text ends where the buffer zlib
- * fills is (24 576 bytes of gzip with 65 536 of text through kseq; 2 MiB with
+ * fills is (24576 bytes of gzip with 65536 of text through kseq; 2 MiB with
  * 4 MiB behind gzbuffer(1 << 20)): every reader that asks here refuses that file
  * as cut, comparesketch among them since it asks. Counting this answer, too,
  * only when it outlasts one more gzread takes that file, and with it the 49
@@ -218,7 +218,7 @@ private:
  * and the file is sized by it. Beyond that the file is counted like any other,
  * so it is sized by its whole text where it was sized by its trailer: a genome
  * of 81 kb with a second member of 3 Mb of N behind it, 34 kB of gzip, gives
- * 3 131 350 bytes where it gave the 3 050 008 of that member.
+ * 3131350 bytes where it gave the 3050008 of that member.
  *
  * A file that cannot be opened or read is sized by its bytes, and a caller that
  * goes on finds out what is wrong with it when it reads it. Not so a file that
@@ -364,7 +364,7 @@ inline bool validateFiles(const std::vector<std::string>& files, const std::stri
  * signatures of a build are selected, the table at the end of a query),
  * comparesketch as the comparison runs, and all three opened them without a
  * check: a path in a missing or read-only directory cost the whole run (47
- * minutes for the 5 493-genome build at the time), left no sketch or table, or a
+ * minutes for the 5493-genome build at the time), left no sketch or table, or a
  * 0-byte sketch, and returned 0. Each tool asks this of its outputs before it
  * starts.
  */
@@ -393,7 +393,7 @@ inline bool canWriteDir(const std::string& path) {
  * a level without references: the level's sketch came out empty, nothing was said
  * and the build ended with exit status 0 (the 16 genomes of test/tree_rules at
  * -c50 with the stat file of level 1 not writable: a sketch_level_1.tsv of 0
- * bytes where the build writes 43 526).
+ * bytes where the build writes 43526).
  */
 inline void closeWritten(std::ofstream& out, const std::string& path) {
     out.close();

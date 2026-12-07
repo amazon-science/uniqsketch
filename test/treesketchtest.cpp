@@ -860,8 +860,8 @@ void testMergeCandidates() {
     const std::vector<unsigned> descending = {700, 400, 100, 30, 0};   // as uniqsketch hands them over
     const std::vector<unsigned> unordered = {30, 700, 0, 100, 400};    // the largest is not the first
 
-    // 2 000: every genome is sketched whole and the estimates are the designed
-    // ones. 300: sketches of 300 hashes of some 1 580, estimates in steps of five
+    // 2000: every genome is sketched whole and the estimates are the designed
+    // ones. 300: sketches of 300 hashes of some 1580, estimates in steps of five
     // k-mers and other merges; only the comparison with the walks is made there.
     for (unsigned sketchSize : {MINHASH_SKETCH_SIZE, 300u}) {
         std::vector<std::vector<uint64_t>> sketches(n);
@@ -884,7 +884,7 @@ void testMergeCandidates() {
         if (sketchSize != MINHASH_SKETCH_SIZE) continue;
 
         // What the fixture holds: 64 pairs below the finest threshold that merges,
-        // 584 below the largest, 5 632 at or above it, which no level may merge.
+        // 584 below the largest, 5632 at or above it, which no level may merge.
         size_t below30 = 0, below700 = 0;
         for (unsigned i = 0; i < n; i++)
             for (unsigned j = i + 1; j < n; j++) { below30 += estimate(i, j) < 30; below700 += estimate(i, j) < 700; }
@@ -1090,15 +1090,15 @@ void testNodeCarriers() {
         system("rm -rf nc_sel nc_keep");
     }
 
-    // Which member. A node of four: P is a 3 000-bp core plus 2 000 bp of its own
+    // Which member. A node of four: P is a 3000-bp core plus 2000 bp of its own
     // (the largest member, the one the tree would name), P1 the core with two
     // substitutions, P2 the core alone, P3 the core plus 300 bp of its own; O is
     // unrelated and outside. Every core k-mer is node-unique. With a quota of 500,
     // P's signatures are 60 % private, so a member carries about 300 of them and
     // P scores 3 x 0.6; P2's are all core, every member carries about 500, P2
     // scores 3; P1 scores a little less (its two substitution sites are 42 k-mers
-    // of 2 980 that the others lack). With the quota at 5 000 every member's pool
-    // is taken whole, so the 2 980 core k-mers serve the members under P too and
+    // of 2980 that the others lack). With the quota at 5000 every member's pool
+    // is taken whole, so the 2980 core k-mers serve the members under P too and
     // all four tie on the score; the mean carriage, which counts private sequence
     // against a member, puts P2 first again. With the pool floor above every
     // pool, no one is chosen.
@@ -1125,7 +1125,7 @@ void testNodeCarriers() {
         assert(ch.decided && ch.member == 2);
         assert(ch.reached > 2.9 && ch.reached <= 3.0 && ch.carriage > 0.99);
         assert(ch.poolUnique > 2900 && ch.poolUnique < 3000 && ch.poolCarried == 0);
-        // P from P's own point of view: the private 2 000 bp dilute what the others carry.
+        // P from P's own point of view: the private 2000 bp dilute what the others carry.
         std::vector<std::string> g = pgroups[0];
         std::swap(g[0], g[2]);                                             // P2 first, P third
         RepresentativeChoice ch2 = chooseNodeRepresentative(pc, g, pall, sbfP, &pcc, 0);
@@ -1139,13 +1139,13 @@ void testNodeCarriers() {
         for (const std::string& r : prefs) std::remove(r.c_str());
     }
 
-    // No member reached. A node of three that share a 3 000-bp core with O2, a
+    // No member reached. A node of three that share a 3000-bp core with O2, a
     // genome outside the node, so the core is in the solid filter and, with a cap of
-    // 1, the carried pool; what each member has besides is its own (Q 2 000 bp, Q1
+    // 1, the carried pool; what each member has besides is its own (Q 2000 bp, Q1
     // 250, Q2 400), so no member's node-unique k-mers reach anyone and the first
     // rule chooses no one. The second takes the member that leaves the fill the most
     // room: with a quota of 500, Q and Q2 leave none and 100 (below the floor of
-    // 200), Q1 leaves 250. With a quota of 5 000 all three take the whole carried
+    // 200), Q1 leaves 250. With a quota of 5000 all three take the whole carried
     // pool and the tie goes to the smaller node-unique pool, Q1 again. With a cap of
     // 0 there is no carried pool and the node keeps Q, the genome the tree named.
     {
@@ -1287,7 +1287,7 @@ void testNodeCarriers() {
         std::vector<std::tuple<unsigned, std::string, unsigned>> extra = {
             {0, "seq", *pA.begin() + 1},          // beside a signature of A: same locus
             {0, "plasmid", 10},                   // another contig: a locus of its own
-            {1, "seq", 5}, {1, "seq", 2000},      // B: 2 000 bases apart with a 500 gap
+            {1, "seq", 5}, {1, "seq", 2000},      // B: 2000 bases apart with a 500 gap
             {7, "seq", 1}};                       // out of range: ignored
         l = countSignatureLoci(where, 3, extra, 500);
         assert(l[0] == 2 && l[1] == 2 && l[2] == 1);
@@ -1313,16 +1313,16 @@ void testNodeCarriers() {
 //
 // No file is read: the samples are written here, every k-mer sampled (shift
 // 64). 40 members. All hold a core of 400 k-mers; members 0 to 9 hold 300 more
-// among themselves; member m holds 1 500 + 150 * ((7 m + 13) mod 40) of its own,
-// 1 500 for member 21 and 7 350 for member 38; all hold 200 k-mers that are in
+// among themselves; member m holds 1500 + 150 * ((7 m + 13) mod 40) of its own,
+// 1500 for member 21 and 7350 for member 38; all hold 200 k-mers that are in
 // the solid filter (not node-unique: not scored) and 50 k-mers twice (not
 // candidates: not scored). With a quota of 500, a member with u node-unique
 // k-mers gives a member that shares c of them 500 c / u signatures, so it
-// reaches the sum of c / u over the other members. Member 21 (u = 1 900, 400
-// shared with each of the 39) reaches 15 600 / 1 900 = 8.21, ahead of member 4,
-// the one of the ten with the fewest of its own (u = 2 350, 700 shared with the
-// other nine and 400 with the thirty: 18 300 / 2 350 = 7.79). The ten as a node
-// of their own are member 4's: 6 300 / 2 350 = 2.68.
+// reaches the sum of c / u over the other members. Member 21 (u = 1900, 400
+// shared with each of the 39) reaches 15600 / 1900 = 8.21, ahead of member 4,
+// the one of the ten with the fewest of its own (u = 2350, 700 shared with the
+// other nine and 400 with the thirty: 18300 / 2350 = 7.79). The ten as a node
+// of their own are member 4's: 6300 / 2350 = 2.68.
 void testChoiceTableGrows() {
     std::cerr << "START: Test node representative choice on a table that grows... \t";
     const unsigned N = 40, CLADE = 10, CORE = 400, SHARED = 300, SOLID = 200, TWICE = 50;
@@ -1422,8 +1422,8 @@ void testChoiceTableGrows() {
 
 // A genome's sample takes the memory of its entries and no more. The samples of
 // all the genomes are held until the levels are built, and a vector filled by
-// push_back keeps the capacity of its last doubling: 65 536 entries for the
-// 49 980 of the first case here, 131 072 for the 71 000 to 90 000 of an E. coli
+// push_back keeps the capacity of its last doubling: 65536 entries for the
+// 49980 of the first case here, 131072 for the 71000 to 90000 of an E. coli
 // genome sampled 1 in 64. Checked on what sampleGenome returns and on what
 // sampleGenomes keeps, which has to be the same entries as before: the sampled
 // k-mers of the genome, every occurrence, in ascending order.
@@ -1461,7 +1461,7 @@ void testGenomeSampleFitted() {
 // sketches, some in two, some in one.
 // Neither the popular-hash cap nor the dense limit may change the result. A hash
 // over the cap was once left out of the counts, and with more references than the
-// cap (20 000 in the build) that is every hash most genomes share: here a cap of 20
+// cap (20000 in the build) that is every hash most genomes share: here a cap of 20
 // took the 50 common hashes, in 26 or 27 sketches each, out of every pair and left
 // 35 candidate pairs of 780. The caps below put some, all and none of the shared
 // hashes over the cap, on the dense path and on the loop that runs above the limit.
@@ -1498,7 +1498,7 @@ void testSharedSketchHashes() {
     }
     assert(ref.size() == 780);                    // every pair shares a common hash
     const std::vector<std::pair<uint64_t, uint32_t>> expected(ref.begin(), ref.end());
-    // 20 000: nothing over the cap. 26: the common hashes in 27 sketches. 20: all the
+    // 20000: nothing over the cap. 26: the common hashes in 27 sketches. 20: all the
     // common ones. 2: every hash in three sketches or more. 1: every shared hash.
     for (size_t cap : {size_t(20000), size_t(26), size_t(20), size_t(2), size_t(1)})
         for (unsigned denseMaxRefs : {20000u, 10u}) {            // dense counts; the fallback loop
@@ -1557,7 +1557,7 @@ static void assertTreeInListOrder(const std::vector<TreeNode>& tree, const std::
 //
 // The tree, on 56 genomes with no two k-mer counts alike (4 families of the 14
 // members of testMergeCandidates, with its thresholds, the finest 0: two members
-// lie 0 apart and merge at 30, not at 0), sketched at 2 000 and at 300 hashes: the
+// lie 0 apart and merge at 30, not at 0), sketched at 2000 and at 300 hashes: the
 // pairs of the real sketches are the map's; with as many references as the limit
 // the tree is the map path's file, with one more it takes the direct path; that
 // tree has the map path's nodes by level, leaves and representative, is in list
@@ -1864,9 +1864,9 @@ void testSketchPairsBelow() {
 // one thread and on several and whatever the order of the files. They are the
 // same on a table of 2 x 256 counters, where k-mers share slots as they do in the
 // table of 2 x 2^27 once thousands of genomes are counted: for every subset of
-// the genomes, at k = 81, and where a counter wraps (a k-mer sampled 65 536 times
+// the genomes, at k = 81, and where a counter wraps (a k-mer sampled 65536 times
 // is a counter at zero in the table, and has to be one in the samples; a k-mer
-// sampled 32 768 times is a counter that is not at zero, in either). A call
+// sampled 32768 times is a counter that is not at zero, in either). A call
 // leaves ntCard's two derived globals and OpenMP's thread count as the table's
 // function left them. ntSample itself neither needs nor sets the two globals: it
 // runs on every thread of the sampling loops, where assigning them was a data race.
@@ -1952,9 +1952,9 @@ void testCardinalitySamples() {
     assert(bySamples(files, 81, 2) == byTable(files, 81));
     // A counter that wraps. A stretch of 21 + 16 n - 1 bases of a 16-base unit
     // repeated holds each k-mer of the unit n times; the unit is the first of
-    // which a k-mer is sampled. At n = 65 536 every counter its k-mers reach is
+    // which a k-mer is sampled. At n = 65536 every counter its k-mers reach is
     // back at zero and there is nothing to estimate; one copy fewer or more, there
-    // is. At n = 32 768 a counter of 16 bits is not at zero and one of 15 bits or
+    // is. At n = 32768 a counter of 16 bits is not at zero and one of 15 bits or
     // fewer is: on the three other counts alone, a run length taken in 8 or in 15
     // bits gave the table's numbers.
     auto repeated = [](const std::string& unit, size_t n) {
@@ -2348,7 +2348,7 @@ void testParseMinhashSize() {
 // have one, buildHierarchicalTree and clusterReferencesMinHash (and clusterReferences,
 // through which --cluster calls it), and without it nothing changes.
 //
-// A is a 3 000-base genome, B is A followed by 2 000 other bases, C is unrelated, D
+// A is a 3000-base genome, B is A followed by 2000 other bases, C is unrelated, D
 // is A with two substitutions. For a size s the estimate of the pair (A, B) is
 // recomputed here from clusterMinhashSketch at that size, and both functions are
 // called with the two thresholds on either side of it: they merge the pair under
@@ -2357,10 +2357,10 @@ void testParseMinhashSize() {
 // one it was given would fail one of the two.
 //
 // The sizes also hold what the option's text says of a genome with fewer distinct
-// k-mers than the sketch. A has 2 980 and B 4 980. At 500 and at 2 000 both
-// sketches are full and the estimate is about 1 200: the k-mers B has and A lacks,
-// 2 000, scaled by the sizes (2 980 / 4 980). At 4 000 A is sketched whole and the
-// estimate is half of that. At 10 000 both are, and the estimate is the k-mers A
+// k-mers than the sketch. A has 2980 and B 4980. At 500 and at 2000 both
+// sketches are full and the estimate is about 1200: the k-mers B has and A lacks,
+// 2000, scaled by the sizes (2980 / 4980). At 4000 A is sketched whole and the
+// estimate is half of that. At 10000 both are, and the estimate is the k-mers A
 // has and B lacks: none.
 //
 // Both functions say on stderr how many references a size sketches whole, and
@@ -2434,7 +2434,7 @@ void testMinhashSketchSize() {
         for (size_t j = i + 1; j < integerPart.size(); j++) assert(integerPart[i] != integerPart[j]);
 
     // The default is untouched: the four genomes at three thresholds give the same
-    // tree file and the same clusters.tsv without a size and with 2 000 spelled out
+    // tree file and the same clusters.tsv without a size and with 2000 spelled out
     // (D joins A at the finest level, B joins them at the next), and another tree
     // with every genome sketched whole (A, B and D in one node at the finest level).
     const std::vector<std::string> abcd = {"ms_A.fa", "ms_B.fa", "ms_C.fa", "ms_D.fa"};
@@ -2458,7 +2458,7 @@ void testMinhashSketchSize() {
 
     // The notice. What the two functions print is taken from std::cerr and given
     // back to it, so the log of the suite keeps their lines. C has fewer distinct
-    // k-mers than A, and A, with exactly 2 980, is not sketched whole at 2 980. E
+    // k-mers than A, and A, with exactly 2980, is not sketched whole at 2980. E
     // and F have 980 each, fewer than the default size, which says nothing of them.
     writeFasta("ms_E.fa", randDNA(1000, 604));
     writeFasta("ms_F.fa", randDNA(1000, 605));
@@ -3734,7 +3734,7 @@ void testLeaveNoPartialIndex() {
 // metagenome without Escherichia hit; see checkRefCarried).
 //
 // R is the representative, M is R without [100, 250), B is unrelated sequence
-// followed by R's [100, 400), C is unrelated. Of R's 1 180 k-mers the 280 starting
+// followed by R's [100, 400), C is unrelated. Of R's 1180 k-mers the 280 starting
 // in [100, 380) are carried by B, so they are no plain candidates. M carries those
 // starting in [250, 380) and none of those starting in [100, 250), which reach
 // into the deletion. With one outside carrier allowed the pool is the 130 that M
@@ -3801,7 +3801,7 @@ void testCarriedPoolNodeOfTwo() {
     std::vector<uint32_t> expected(130);
     std::iota(expected.begin(), expected.end(), 250u);
     assert(scan("two_cap1", 1, plain) == expected);
-    assert(plain == 900);                                   // 1 180 less the 280 that B carries
+    assert(plain == 900);                                   // 1180 less the 280 that B carries
     assert(scan("two_cap0", 0, plain).empty());
     assert(plain == 900);
 
@@ -4103,13 +4103,13 @@ void testCarrierListOrder() {
 //                                   k-mer of its own; with C listed first they
 //                                   are one from 1 up
 //   D                               unrelated, alone
-//   AD (a part of A and a part      1 480 k-mers that A lacks and 1 480 that D
+//   AD (a part of A and a part      1480 k-mers that A lacks and 1480 that D
 //   of D, two records)              lacks, none that the two together lack: alone
 //                                   at every threshold. A count is taken against
 //                                   one reference, in a filter emptied for it; a
 //                                   filter that kept the references a thread had
 //                                   before would join AD to D from 1 up
-//   E (two blocks), then F (E's     F has 2 000 k-mers that E lacks, and E and F
+//   E (two blocks), then F (E's     F has 2000 k-mers that E lacks, and E and F
 //   second block and one of its     are still one cluster from 1 up: G has no
 //   own), G (the block they         k-mer that either lacks, H none that E lacks,
 //   share), H (a part of E's        and F joins the cluster that E, G and H have
@@ -4159,7 +4159,7 @@ void testClusterReferencesExact() {
 
     // The clusters as {representative: members}, read from clusters.tsv, which has to
     // agree with the representatives the function returns and with the k-mer counts.
-    // The filter of a count is 128 bits for each of 20 000 k-mers: no false positive.
+    // The filter of a count is 128 bits for each of 20000 k-mers: no false positive.
     using Clusters = std::map<std::string, std::set<std::string>>;
     auto cluster = [&](const std::vector<std::string>& files, unsigned threshold, bool dispatcher) {
         std::remove("ex_clusters.tsv");

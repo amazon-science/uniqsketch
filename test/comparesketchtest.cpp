@@ -292,9 +292,9 @@ void testCountAbsent() {
 }
 
 // The -m budget counts a refSet2 genome as 8 bytes per byte of the largest refSet2
-// file, whatever the hash number: the figures of the README (1 717 genomes of
-// 5 000 000 bytes at the default 64 GB) and of the 120 E. coli at -m 1 (largest
-// file 5 797 390 bytes: 23 a batch, 6 batches). The comparison tests below run at
+// file, whatever the hash number: the figures of the README (1717 genomes of
+// 5000000 bytes at the default 64 GB) and of the 120 E. coli at -m 1 (largest
+// file 5797390 bytes: 23 a batch, 6 batches). The comparison tests below run at
 // budgets 64 and 0, all of refSet2 or one genome, and cannot tell one accounting
 // from another: with 8 bytes for each hash function, as a genome counted while
 // all hash values were kept, or with one byte, they pass.
@@ -303,7 +303,7 @@ void testBatchSize() {
     assert(refSet2BatchSize(64, 5000000, 100000) == 1717);
     assert(refSet2BatchSize(64, 5000000, 1717) == 1717);
     assert(refSet2BatchSize(64, 5000000, 1000) == 1000);       // all of refSet2
-    assert(refSet2BatchSize(64, 6328931, 5493) == 1357);       // 5 493 E. coli, largest file 6 328 931 bytes
+    assert(refSet2BatchSize(64, 6328931, 5493) == 1357);       // 5493 E. coli, largest file 6328931 bytes
     assert(refSet2BatchSize(1, 5797390, 120) == 23);           // 120 E. coli at -m 1
     assert(refSet2BatchSize(1, 134217728, 120) == 1);          // one genome fills the budget
     assert(refSet2BatchSize(1, 134217729, 120) == 1);          // a genome above the budget: one a batch
@@ -482,8 +482,8 @@ void testNoKmerReference() {
 // of threads and the budget. Before, the rows were written as they were computed:
 // with one refSet2 genome a batch (a budget of 0) refSet2 became the outer loop,
 // and with several threads a refSet1 genome's rows came when its thread finished.
-// The first refSet1 genome here has 300 000 bases and the ones after it 9 000 to
-// 48 000, so that with several threads they are complete, and have to wait, while
+// The first refSet1 genome here has 300000 bases and the ones after it 9000 to
+// 48000, so that with several threads they are complete, and have to wait, while
 // it is still being read. Either of the old orders fails this test, the first of
 // them on one thread.
 void testRowOrder() {
@@ -543,9 +543,9 @@ void testUnusableSizes() {
     CompareSketchConfig cfg;
     cfg.targetFpr = 0.001;
     assert(unusableOptions(cfg).empty());
-    cfg.targetFpr = 3.5e-28;                                 // 4 256 950 496 bits: about the smallest rate the field holds
+    cfg.targetFpr = 3.5e-28;                                 // 4256950496 bits: about the smallest rate the field holds
     assert(fprBits(cfg.targetFpr, cfg.nhash) == 4256950496.0 && unusableOptions(cfg).empty());
-    for (double rate : {3.4e-28, 1e-30, 1e-48, 1e-60, 1e-300}) {       // 4 298 282 150 bits, and up to an infinite number
+    for (double rate : {3.4e-28, 1e-30, 1e-48, 1e-60, 1e-300}) {       // 4298282150 bits, and up to an infinite number
         cfg.targetFpr = rate;
         const std::string said = unusableOptions(cfg);
         assert(said.find("--fpr ") == 0 && said.find("asks for more than 4294967295 bits per element with -d 3") != std::string::npos);
@@ -708,7 +708,7 @@ void testReferenceDefects() {
         assert(held == part && held.capacity() <= 16 * cutAt);
     }
 
-    // The same wherever the cut falls. kseq reads 16 384 bytes at a time, and a stream
+    // The same wherever the cut falls. kseq reads 16384 bytes at a time, and a stream
     // cut where that buffer becomes full ended like a complete one: zlib had not gone
     // back to it (gzErrorAtEnd). A genome of 61 kb, cut where the buffer is full for
     // the first, the second and the third time, at the 12 bytes on either side of

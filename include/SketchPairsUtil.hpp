@@ -16,7 +16,7 @@
 
 /**
  * The merge candidates of a --tree build above the size countSharedSketchHashes
- * (ClusterUtil.hpp) counts in dense arrays, 20 000 references.
+ * (ClusterUtil.hpp) counts in dense arrays, 20000 references.
  *
  * uniqsketch includes this header, before TreeSketchUtil.hpp, and so do the tree
  * test and the headers test; nothing querysketch compiles does.
@@ -30,7 +30,7 @@
 
 /**
  * The largest reference set buildHierarchicalTree hands to countSharedSketchHashes.
- * That function counts sets up to 20 000 references in dense arrays, and the trees
+ * That function counts sets up to 20000 references in dense arrays, and the trees
  * of those sets are the validated ones: they stay the same files. A larger set
  * takes sketchPairsBelow. A reference to the number, so that the tree test can send
  * a small set down that path.
@@ -55,8 +55,8 @@ struct SketchPairEstimate { unsigned i, j; double est; };
  * of every hash held by `cap` references or fewer, on one thread, and keeps every
  * pair that shares a hash in the map; where a hash is held by more than `cap`
  * references the pairs go from a first map into a sorted list and from there into
- * the map. On synthetic references of one species (the sketches of 5 493 E. coli
- * and near-copies of them): at 55 000 references 2.5e11 increments of 450 to
+ * the map. On synthetic references of one species (the sketches of 5493 E. coli
+ * and near-copies of them): at 55000 references 2.5e11 increments of 450 to
  * 630 ns, 30 to 43 hours extrapolated, and about 90 GB estimated for 1.5 billion
  * pairs.
  *
@@ -66,23 +66,23 @@ struct SketchPairEstimate { unsigned i, j; double est; };
  * hashes from i on, and keeps the pairs below the limit. Every (hash, pair) visit is
  * one array increment and the rows are independent. The counts are those of
  * countSharedSketchHashes and the estimate is formed by the same expression, so the
- * pairs and estimates are the ones the map gives (at the real constants, on 21 000
- * synthetic references: no difference in 220 489 500 pairs), and they are the same
+ * pairs and estimates are the ones the map gives (at the real constants, on 21000
+ * synthetic references: no difference in 220489500 pairs), and they are the same
  * whatever the thread count: a row is written by the one thread that counts it and
- * depends on nothing another thread does. At 55 000 references, with the pairs
+ * depends on nothing another thread does. At 55000 references, with the pairs
  * gathered in one list: 305 s on 4 threads and 3.4 GB.
  *
  * A pair is held once, in its row, and a row is allocated at its size: a thread
  * collects a row in a list it reuses and copies it out. Gathered into one list and
  * copied from there into the list of the merges, each list growing by doubling, the
- * pairs were held three times over: with every pair of 21 000 references below the
+ * pairs were held three times over: with every pair of 21000 references below the
  * limit the tree step peaked at 11.6 GB, and peaks at 3.4 GB with the rows, 16
  * bytes a pair.
  *
  * Returns an empty string, or what is wrong, and then leaves `rows` empty. While
  * the index is sorted it takes 24 bytes per sketch hash beside the sketches, and it
  * names the list of a hash by a 32-bit number: more than `mostLists` hashes held by
- * two references or more (4 294 967 295; the tree test lowers it) are refused,
+ * two references or more (4294967295; the tree test lowers it) are refused,
  * because the numbers would wrap and the pairs would then be counted on the lists
  * of other hashes without a word.
  */

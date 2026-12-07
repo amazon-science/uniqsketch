@@ -206,12 +206,12 @@ inline std::vector<TreeNode> buildHierarchicalTree(
 
     // Candidate distinguishing-k-mer estimates: only pairs that share sketch hashes
     // are scored (via an inverted index), rather than all O(n^2) pairs
-    // (countSharedSketchHashes; 458 s of the 5 493-genome build as map increments,
+    // (countSharedSketchHashes; 458 s of the 5493-genome build as map increments,
     // the same map in the same order from dense counts now).
     const size_t POPULAR_CAP = 20000;  // hashes in more references are counted by bit sets, not pair by pair
 #ifdef SKETCHPAIRSUTIL_HPP_
     // In uniqsketch, which includes SketchPairsUtil.hpp: above directPairRefs()
-    // references, 20 000, the map is not built and the pairs are counted directly
+    // references, 20000, the map is not built and the pairs are counted directly
     // (sketchPairsBelow, below). querysketch compiles the line after #else, as before.
     const bool direct = n > directPairRefs();
     std::unordered_map<uint64_t, uint32_t> sharedCnt;
@@ -225,9 +225,9 @@ inline std::vector<TreeNode> buildHierarchicalTree(
     // at any level (a pair that shares no sketch hash is not in the map at all), so
     // the levels below walk this list. Each of them walked the whole map, looking
     // both members up among the current representatives and the pair up again for
-    // its estimate: on 5 493 E. coli four walks of 15 083 778 pairs, 1.2 to 1.4 s
-    // each, where 380 992 pairs are below the largest threshold of that index,
-    // 1 000 000. On 1 000 genomes, 12 136 of 499 500 pairs, the merge stage took
+    // its estimate: on 5493 E. coli four walks of 15083778 pairs, 1.2 to 1.4 s
+    // each, where 380992 pairs are below the largest threshold of that index,
+    // 1000000. On 1000 genomes, 12136 of 499500 pairs, the merge stage took
     // 39 ms and takes 7, the one walk that is left. The list keeps the map's order
     // because a level makes its unions in the order it meets the pairs, hanging the
     // root of the first member under the root of the second: the order decides
@@ -235,7 +235,7 @@ inline std::vector<TreeNode> buildHierarchicalTree(
     // ids and the order of the children follow from them. The tree is the same
     // file byte for byte. The list takes 16 bytes a pair; where the largest
     // threshold lies above every estimate it holds every pair, beside the map, and
-    // the tree step peaks here: on 1 000 genomes with thresholds of 1 000 000 000
+    // the tree step peaks here: on 1000 genomes with thresholds of 1000000000
     // and more at 88.8 to 89.0 MB, where it peaked at 86.8 to 87.3 MB before, in
     // the pair counting.
     //
@@ -296,11 +296,11 @@ inline std::vector<TreeNode> buildHierarchicalTree(
     // each level, and it does not avoid chaining: a run of representatives, each
     // below the threshold from the next, becomes one node, and the genomes behind
     // a representative are not compared at that level, so a node can be wider
-    // than its threshold. On the tree of the 5 493-genome E. coli index
-    // (thresholds 1 000 000, 300 000, 100 000 and 10 000) the nodes, counted at
-    // each level they span, 1 533 in all, are in 1 485 cases the groups that plain
+    // than its threshold. On the tree of the 5493-genome E. coli index
+    // (thresholds 1000000, 300000, 100000 and 10000) the nodes, counted at
+    // each level they span, 1533 in all, are in 1485 cases the groups that plain
     // single linkage over all genomes makes of the same estimates (284 of 284 at
-    // the finest level, 240 of 256 at the coarsest), and 266 of the 1 143 nodes
+    // the finest level, 240 of 256 at the coarsest), and 266 of the 1143 nodes
     // hold two genomes estimated at their level's threshold or more apart, the
     // widest at 4.0 thresholds (331 nodes and 4.4 thresholds by the larger
     // one-sided difference counted on one k-mer in 50). Level numbering is
@@ -359,10 +359,10 @@ inline std::vector<TreeNode> buildHierarchicalTree(
         // of several representatives with the same k-mer count comes to stand for a
         // node, which decides what that node merges with from there on. The map
         // hands the groups out in the order of its hash table, which belongs to the
-        // C++ runtime. With the groups of 21 000 synthetic references taken in that
-        // order, 7 938 of 7 940 nodes have another id under the libstdc++ of GCC
+        // C++ runtime. With the groups of 21000 synthetic references taken in that
+        // order, 7938 of 7940 nodes have another id under the libstdc++ of GCC
         // 10.5 than under that of g++ 7.3.1, and where k-mer counts tie the two
-        // trees have 7 903 and 7 825 nodes, 7 598 of them in common. Up to
+        // trees have 7903 and 7825 nodes, 7598 of them in common. Up to
         // directPairRefs() references that order is kept, because the validated
         // trees are written in it. Above, the groups are taken in the order of
         // their first member. The clusters start in list order, so at every level
@@ -740,10 +740,10 @@ inline void recordRunMargin(const std::string& buildParamsPath, unsigned runMarg
  * with the querysketch of b7a7892 on copies of two stored indexes from which the
  * level-sketch lines that repeat a leaf signature of the same reference were
  * taken out, as a layout that keeps such a signature once would have them: on
- * the 1 000-genome index 19 of 20 tables changed, 27 strain rows by up to 60.7 %
+ * the 1000-genome index 19 of 20 tables changed, 27 strain rows by up to 60.7 %
  * of their hits and 77.7 % of their reads, with no row gained or lost and no
- * message; on the 5 493-genome index a strain row went from 2 257 hits on 245
- * reads to 1 718 on 87.
+ * message; on the 5493-genome index a strain row went from 2257 hits on 245
+ * reads to 1718 on 87.
  *
  * A change of layout that a querysketch of the format before would misread takes
  * the next number: uniqsketch then writes the line, and a querysketch that asks
@@ -924,8 +924,8 @@ inline std::string leafSketchMismatch(const std::vector<std::string>& leafRef,
  * leaves by this refId, but a leaf with no signatures of its own has no line in
  * either sketch, so until this file existed the query could not name it: it
  * could neither report it nor recognise it as the carrier of a within-group
- * signature. On a 5 493-genome E. coli index 416 leaves were in that position,
- * and one of them (a K-12 derivative at 90 % abundance) put 5 667 of its reads
+ * signature. On a 5493-genome E. coli index 416 leaves were in that position,
+ * and one of them (a K-12 derivative at 90 % abundance) put 5667 of its reads
  * into a relative's within-group signatures because the carrier mask could not
  * see it. Written by uniqsketch; loadTreeLeaves returns an empty vector for an
  * index that predates it, and the query then falls back to the names the
