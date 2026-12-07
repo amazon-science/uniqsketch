@@ -28,15 +28,13 @@ does not, and six samples hold the query to counting such a k-mer for the node
 of its first line alone, among a node's signatures and among those a member
 carries. In that index the two nodes stand at the last level above the leaves,
 and which of them the build numbers first is the order of a hash table of the
-C++ runtime (with that of g++ 7.3.1, the node of the first lines). An index of
+C++ runtime (with that of g++ 7.3.1, which the tools built with GCC 10.5 load
+as well on the validation machine, the node of the first lines; with that of
+GCC 11.2 the other). An index of
 those seven genomes and two more (gen_fixture.split_top) has the two nodes at the
-first of two levels and a member of the second node that no sketch has a line of;
-copies of it have the numbers of the two nodes exchanged, no leaves.tsv, and a
-count in the build's table below the lines the query takes from it. Eight queries
-of these hold what a member carries where such lines stand at the first level,
-whichever of the two nodes has the larger number, by the number that leaves.tsv
-gives the member, and, without the file, for the members that the leaf sketch
-numbers and with a note for the others. Each of these two indexes has a level
+first of two levels and a member of the second node that no sketch has a line of,
+which leaves.tsv alone numbers; three queries of it hold what a member carries
+where such lines stand at the first level. Each of these two indexes has a level
 sketch beside the one that holds such lines. The seven genomes built with one
 threshold (build_split_one) are a tree of one level, whose one level sketch
 holds them, and two queries of it, on samples of the six, hold what a member
@@ -48,7 +46,21 @@ where the first sketch of an index is not that of the tree's first level. The
 nine genomes built with three thresholds (build_split_three) are an index of
 three level sketches, the second of which holds such lines, and two queries of
 it hold what a member carries there, beside a resolved member and for the one
-that the leaf sketch has no line of. Three more builds hold --minhash-size,
+that the leaf sketch has no line of. Each of these five indexes has seven
+copies, made from its files and not built (split_copies): every combination of
+three changes, which are the numbers of the two nodes exchanged in the level
+sketch that holds such lines, no leaves.tsv, and a count in the build's table
+below the lines the query takes from it. An index and its copies are its eight
+forms, and each of the 14 samples that are queried on an index as built is
+queried on each of its seven copies as well, 98 queries: a copy with the
+numbers exchanged has to give the table of the form that differs from it in the
+exchange alone, so that each of the five indexes is queried with the first
+lines under the smaller of the two numbers and under the larger, whichever of
+them the runtime gave the build, with leaves.tsv and without, with the build's
+count and with the lower one; a copy without leaves.tsv numbers a member by its
+lines in the leaf sketch, and the query names the leaves that have no number;
+and a copy with the lower count takes from a count no more than it holds.
+Three more builds hold --minhash-size,
 which main() hands to the tree's clustering and to --cluster and which no unit
 test can follow there: the index with the default size spelled out, and a tree
 and a --cluster build with one hash a sketch; the rebuild from the tree file is
@@ -73,7 +85,7 @@ with a read that has the run one base off towards the relative's length, a
 strain row of the relative, is recorded as it is, and what has to hold whatever
 signatures a build selects is held beside it (run_length_checks). Nothing is
 committed but the generators and the expectations; the whole run takes
-about 19 s.
+about 22 s.
 
 Four stages, so that a failure says what moved:
   INDEX  the index holds the structures the samples rely on (read from the index
@@ -107,17 +119,20 @@ What the cases do not pin (each survived a one-edit mutant of querysketch):
   - how large the margin of a family row beside a resolved member may be (a
     tenth of the node's signatures in use, 50 at least): in P05_F3_F1 and in
     the cases of the same reads on the other four indexes of the lineage and
-    on the copies of one, the cases where the lines that are no signature of
-    the node could decide it, the excess is 199 or more for a margin of 53,
+    on the copies of the five, the cases where the lines that are no signature
+    of the node could decide it, the excess is 199 or more for a margin of 53,
     and a margin of three tenths, 159, which is more than a tenth of all the
     node's lines, reports the row as well;
   - what a member carries in an index of another shape than the five of the
     split lineage's indexes (one level sketch, under a tree of one level and
     as the second level of two; two level sketches, with the lines that are no
     signature of their node in the first and in the second; three, with such
-    lines in the second): with those lines taken from a member's count in
-    these five shapes and in no other, every check passes. Of the shapes left
-    out, each with a variant of its own that passes:
+    lines in the second), each of which the cases hold in eight forms: with
+    the numbers of the two nodes as built or exchanged, with leaves.tsv or
+    without, with the build's count or with one below those lines, in every
+    combination, forty forms in all. With those lines taken from a member's
+    count in these five shapes and in no other, every check passes. Of the
+    shapes left out, each with a variant of its own that passes:
       - four level sketches or more: the lines taken, or the leaves' numbers
         made, only in an index of three level sketches at most;
       - three level sketches with such lines in the first or in the last: the
@@ -129,10 +144,66 @@ What the cases do not pin (each survived a one-edit mutant of querysketch):
         split_skipped has it above the first: the lines taken, or the numbers
         made, only where the last level sketch is that of the level next
         above the leaves;
+      - a level without a sketch between two level sketches: the numbers made
+        unless such a level lies between two level sketches;
+      - two level sketches or more under a level without a sketch above the
+        first of them, where split_skipped has one: the lines taken under
+        such a level only in an index of one level sketch;
       - two levels or more without a sketch: the lines taken, or the numbers
         made, only under a tree with one such level at most;
       - such lines in two level sketches of one index: the lines taken only
         from the first sketch that has any;
+  - what a member carries on a form of the five shapes that is none of the
+    forty. In every one of them the two nodes have the numbers 2 and 3 of a
+    level of four references: what a member carries of a node that its level
+    numbers first is not held, nor under any other number, and with the
+    lines taken only under a node whose number is above 0 (or, besides, in an
+    index of two level sketches), only under the numbers 2 and 3, or only in
+    a level of four references, every check passes. The lower count of a
+    copy is half the second lines that F3 holds, for F3 alone: with a count
+    stopped at none only where it is half those lines or less, every check
+    passes. The two numbers are exchanged in the one sketch that holds such
+    lines and no other number of an index is changed, and a copy either has
+    the leaves.tsv of its index or none: an index whose leaves.tsv names
+    some of its leaves is none of the forms, and none was tried. Nor does a
+    form of one index hold the samples of another: those of F1 alone, of F1
+    beside G, of E1 and of E1 with F1 are queried on the eight forms of the
+    first index alone, that of F3 alone on those of three of the five, and
+    that of F4 on those of the two indexes of nine genomes;
+  - what a member carries under other numbers of the leaves, or by a table
+    whose rows stand in another order, than the test's own build gives.
+    Both differ with the build's C++ runtime, as the numbers of the two
+    nodes do, and no copy changes them: with the runtime of g++ 7.3.1,
+    which is the system's on the validation machine and which the tools
+    built there with GCC 10.5 load as well, the leaf numbered last is F3
+    in each of the five indexes and the last row of
+    ancestor_signatures.tsv is F3's of node F; with that of GCC 11.2, and
+    with GCC 10.5's own when its tools are linked with -static-libstdc++
+    instead, the last leaf is E1 and the last row is E1's of node E. Five
+    variants keyed on that pass every check with the one numbering and
+    fail with the other. With the lines not taken from the count of the
+    leaf numbered last, with that leaf given no number, or with the
+    table's last row not read, every check passes with the runtime of
+    GCC 11.2, and 73, 73 and 69 checks fail with that of g++ 7.3.1. With
+    the lines taken only from the count of the last leaf or of a leaf
+    without a line in the leaf sketch, or not from the count of the leaf
+    whose number is one above its node's, every check passes with the
+    runtime of g++ 7.3.1, and 73 and 32 fail with that of GCC 11.2. So the
+    test run with the one numbering does not hold what such a variant
+    changes on the forty forms as a build with the other numbers them;
+  - what F1, the member of node F without a line in the leaf sketch, carries
+    in the indexes of seven genomes where its count is the fewest of the
+    node. That is only on the copies with the lower count that have
+    leaves.tsv, where F3 carries none and is not counted: node F's call is
+    judged there against the 498 that F1 carries, and no case tells them
+    from the 528 signatures in use, which a count is capped at. With the
+    lines taken only from a member that has a line in the leaf sketch,
+    unless the tree has nine leaves, every check passes built with each of
+    the three compilers; the table of the sample of F1 alone on
+    split_lineage_low_count and on its copy with the numbers exchanged
+    changes with --tree-breadth=0.97, which no case has there: node F's
+    call is withheld at breadth 0.943 and the row of the five genomes of
+    the lineage stands in its place;
   - which leaves an index without leaves.tsv numbers beyond those of the leaf
     sketch: numbering a leaf by its within-group lines as well passes (no index
     here has a leaf of that kind under a node with lines that are no signature
@@ -154,6 +225,7 @@ import argparse
 import errno
 import gzip
 import hashlib
+import itertools
 import os
 import re
 import shutil
@@ -895,6 +967,319 @@ SPLIT = "split_lineage"         # the index of the seven genomes of gen_fixture.
 # bases a node has of its own leave short by more than the 1000 the two nodes share; and three carriers a
 # signature, which the 1000 bases have outside node E (the members of node F).
 SPLIT_BUILD = ["--tree=2000,300", "--node-carriers=3", "-c2000", "-k81"]
+# The three changes that a copy of an index of the split lineage can have (split_copy); a copy is under variants/ by
+# the index's name and the names of its changes, in this order:
+RENUMBERED = "_renumbered"      # the numbers of the two nodes exchanged in the level sketch that holds the second lines
+NO_LEAVES = "_no_leaves"        # no leaves.tsv
+LOW_COUNT = "_low_count"        # a table that counts for F3 half (rounded down) the second lines F3 holds
+CHANGES = (RENUMBERED, NO_LEAVES, LOW_COUNT)
+# The seven copies of an index, each by its changes in that order: the three with one change, the three with two and
+# the one with all three. With the index as built, which has none, they are the eight forms of the index.
+COPIES = tuple(c for n in (1, 2, 3) for c in itertools.combinations(CHANGES, n))
+# What a copy holds of its index beside the leaf sketch and the level sketches: the other files a query reads.
+SPLIT_FILES = ["tree_index.tsv", "leaves.tsv", "build_params.tsv", "sketch_group.tsv", "ancestor_signatures.tsv"]
+
+
+def copy_name(index, changes):
+    """The name under variants/ of the copy of `index` with `changes`, a tuple of COPIES; the index's own for none."""
+    return index + "".join(changes)
+
+
+def second_lines(path, first_node, second_node, first_carriers=None, second_carriers=None):
+    """Of a level sketch: the lines of first_node, its distinct k-mers, the lines of second_node, its second lines, and
+    those of them whose two lines name the carriers given.
+
+    A second line is a line of second_node whose k-mer an earlier line of first_node holds. The carriers are sets of
+    leaf ids, those the lines of first_node and of second_node are to name; without them the last number is 0.
+    """
+    first, a, b, shared, listed = {}, 0, 0, 0, 0
+    for r in tsv(path):
+        if r[2] == first_node:
+            a += 1
+            first.setdefault(r[0], r[6])
+        elif r[2] == second_node:
+            b += 1
+            if r[0] in first:
+                shared += 1
+                listed += (first_carriers is not None and set(first[r[0]].split(",")) == first_carriers and
+                           set(r[6].split(",")) == second_carriers)
+    return a, len(first), b, shared, listed
+
+
+def split_dir(work, index):
+    """The directory of an index of the split lineage under variants/, once it and those of its copies are removed."""
+    for changes in ((),) + COPIES:
+        shutil.rmtree(os.path.join(work, "variants", copy_name(index, changes)), ignore_errors=True)
+    return os.path.join(work, "variants", index)
+
+
+def split_files(top):
+    """The files of the index at `top` that a copy of it holds, by their paths in it: the leaf sketch, the level
+    sketches the build wrote and the files of SPLIT_FILES."""
+    out = os.path.join(top, "outdir")
+    levels = sorted(f for f in os.listdir(out) if f.startswith("sketch_level_") and f.endswith(".tsv")) if os.path.isdir(out) else []
+    return ["sketch_uniq.tsv"] + [os.path.join("outdir", f) for f in levels + SPLIT_FILES]
+
+
+def rewrite(path, row):
+    """The file at `path` with each line, as its list of fields, replaced by row(fields)."""
+    rows = [row(r) for r in tsv(path)]
+    with open(path, "w") as fh:
+        fh.write("".join("\t".join(r) + "\n" for r in rows))
+
+
+def exchange_numbers(top, out, sketch, node):
+    """The change RENUMBERED of a copy with the files `out`: the numbers of node E (its lines name E2) and node F (F2) in
+    `sketch`, each given to the other on every line that has it."""
+    p = os.path.join(out, sketch)
+    number = {r[2]: r[1] for r in tsv(p)}
+    other = {number.get("E2"): number.get("F2"), number.get("F2"): number.get("E2")}
+    rewrite(p, lambda r: r[:1] + [other.get(r[1], r[1])] + r[2:])
+
+
+def leave_out_leaves(top, out, sketch, node):
+    """The change NO_LEAVES of a copy with the files `out`."""
+    os.remove(os.path.join(out, "leaves.tsv"))
+
+
+def lower_count(top, out, sketch, node):
+    """The change LOW_COUNT of a copy with the files `out`: F3 holds the k-mer of every second line of `node`, node F
+    (the INDEX checks hold each index to that); the copy's count for F3 is half their number in the index at `top`,
+    rounded down."""
+    shared = second_lines(os.path.join(top, "outdir", sketch), "E2", "F2")[3]
+    rewrite(os.path.join(out, "ancestor_signatures.tsv"),
+            lambda r: r[:4] + [str(shared // 2)] + r[5:] if r[0] == "F3" and r[2] == node else r)
+
+
+CHANGE = {RENUMBERED: exchange_numbers, NO_LEAVES: leave_out_leaves, LOW_COUNT: lower_count}
+
+
+def split_copy(work, index, sketch, node, changes):
+    """One copy of an index of the split lineage, with `changes` (a tuple of COPIES), from the index's own files.
+
+    Nothing is built: a copy is the leaf sketch and the files of the index that a
+    query reads (split_files), and each change that its name says is made on
+    them, one after the other; a change touches one file, and no two the same.
+    """
+    top = os.path.join(work, "variants", index)
+    copy = os.path.join(work, "variants", copy_name(index, changes))
+    os.makedirs(os.path.join(copy, "outdir"))
+    for f in split_files(top):
+        shutil.copy(os.path.join(top, f), os.path.join(copy, f))
+    for c in changes:
+        CHANGE[c](top, os.path.join(copy, "outdir"), sketch, node)
+
+
+def split_copies(work, index, sketch, node, rc):
+    """The seven copies of an index of the split lineage, from the files its build wrote; returns rc, the build's exit
+    status, with which a build function ends.
+
+    Which of the two nodes a build numbers first is the order in which a hash table
+    of the C++ runtime hands out the level's groups (TreeSketchUtil.hpp): with the
+    runtime of g++ 7.3.1, which the tools built with GCC 10.5 load as well on the
+    validation machine, each of the five indexes has the node of the first lines,
+    node E, before node F, and with that of GCC 11.2 the three indexes of the
+    seven genomes have node F first.
+    So one change of a copy is the two numbers exchanged in `sketch`, the level
+    sketch that holds the second lines: of two forms of an index that differ in
+    this alone, one has the first lines under the smaller number and the other
+    under the larger, whichever the build gave them. The two other changes make
+    an index as no build writes it: no leaves.tsv, and a table that counts for F3
+    half as many lines of `node`, node F, as the second lines F3 holds, where a
+    build counts those and the node's other lines that F3 holds. A copy has one
+    of the three, two of them or all three (COPIES), so that the index and its
+    copies are every combination of the three: what a query does without
+    leaves.tsv, with the lower count and with both is held under either order of
+    the two numbers. No copy is made of a build that failed or lacks a file of
+    split_files or the sketch.
+    """
+    top = os.path.join(work, "variants", index)
+    files = split_files(top)
+    if rc != 0 or not all(os.path.exists(os.path.join(top, f)) for f in files + [os.path.join("outdir", sketch)]):
+        return rc
+    for changes in COPIES:
+        split_copy(work, index, sketch, node, changes)
+    return rc
+
+
+def copy_differences(work, index, sketch, node, shared, changes):
+    """What the copy of an index of the split lineage with `changes` is not, read against the index's own files: a list
+    of (path in the copy, words, whether the words are of the file's lines), empty for a copy that is what its name says.
+
+    The copy is to hold the files of split_files and no other, without leaves.tsv
+    where it has that change. Each file is read against the index's file of its
+    name: the level sketch that holds the second lines, in a copy with the numbers
+    exchanged, line for line against the index's lines with the number of node E
+    on every line that has node F's and node F's on every line that has node E's,
+    nothing else of a line changed; the table, in a copy with the lower count,
+    line for line against the index's lines with the count of F3 under node F at
+    half the node's second lines; every other file byte for byte.
+    """
+    top = os.path.join(work, "variants", index)
+    copy = os.path.join(work, "variants", copy_name(index, changes))
+    held = set(os.path.relpath(os.path.join(d, f), copy) for d, _, names in os.walk(copy) for f in names)
+    want = set(split_files(top)) - (set([os.path.join("outdir", "leaves.tsv")]) if NO_LEAVES in changes else set())
+    off = [(f, f, False) for f in sorted(held ^ want)]
+    made = {}       # the files that the changes rewrite, as the index's lines give them
+    if RENUMBERED in changes:
+        rows = tsv(os.path.join(top, "outdir", sketch))
+        e, f = (sorted(set(r[1] for r in rows if r[2] == n)) for n in ("E2", "F2"))
+        if len(e) == 1 and len(f) == 1 and e != f:
+            other = {e[0]: f[0], f[0]: e[0]}
+            made[os.path.join("outdir", sketch)] = [r[:1] + [other.get(r[1], r[1])] + r[2:] for r in rows]
+        else:
+            off.append((os.path.join("outdir", sketch), "the index's %s has not one number for node E and another for node F "
+                        "(%s and %s)" % (sketch, ",".join(e) or "none", ",".join(f) or "none"), True))
+    if LOW_COUNT in changes:
+        table = tsv(os.path.join(top, "outdir", "ancestor_signatures.tsv"))
+        lowered = sum(1 for r in table if r[0] == "F3" and r[2] == node)
+        if lowered == 1:
+            made[os.path.join("outdir", "ancestor_signatures.tsv")] = [
+                r[:4] + [str(shared // 2)] + r[5:] if r[0] == "F3" and r[2] == node else r for r in table]
+        else:
+            off.append((os.path.join("outdir", "ancestor_signatures.tsv"), "the index's table has %d lines of F3 under node F"
+                        % lowered, True))
+    for f in sorted(held & want):
+        if f in made:
+            got = tsv(os.path.join(copy, f))
+            differ = [i for i, (a, b) in enumerate(itertools.zip_longest(made[f], got), 1) if a != b]
+            if differ:
+                off.append((f, "%s is not the index's with that change at %d of its %d lines, the first of them line %d" %
+                            (f, len(differ), len(got), differ[0]), True))
+        else:
+            with open(os.path.join(top, f), "rb") as a, open(os.path.join(copy, f), "rb") as b:
+                if a.read() != b.read():
+                    off.append((f, "%s differs" % f, True))
+    return off
+
+
+def split_copy_checks(work, index, sketch, node, shared, of, sketch_words):
+    """INDEX: the seven copies of an index of the split lineage are the index but for the changes each is named for.
+
+    `of` names the index in the checks and `sketch_words` its level sketch `sketch`, the one that holds the second
+    lines, `shared` of them; `node` is node F as the build's table names it. Every line of every file of a copy is read
+    against the index's (copy_differences).
+    """
+    off = {changes: copy_differences(work, index, sketch, node, shared, changes) for changes in COPIES}
+
+    def at(changes, f):
+        return os.path.join(work, "variants", copy_name(index, changes), "outdir", f)
+
+    def said(changes, named, of_named):
+        """What the copy with `changes` is not, in words: of the lines of its file `named`, or of all else."""
+        return ["%s: %s" % (copy_name(index, changes), words) for f, words, lines in off[changes]
+                if (lines and f == os.path.join("outdir", named)) == of_named]
+
+    # The copy with the numbers exchanged is the index line for line but for the two numbers, on every line of the
+    # sketch, so the node of the first lines has the smaller number in one of the two and the larger in the other,
+    # whichever the build gave it.
+    def numbers(changes, name):
+        path = at(changes, sketch)
+        return " and ".join(sorted(set(r[1] for r in tsv(path) if r[2] == name))) if os.path.exists(path) else "no sketch"
+
+    wrong = said((RENUMBERED,), sketch, True)
+    check("INDEX", "-", "the copy of %s with the numbers of node E and node F exchanged: its %s is the "
+          "index's line for line but for those two numbers, each node having the other's, so the node of the first lines has "
+          "the smaller number in one of the two indexes and the larger in the other" % (of, sketch_words),
+          os.path.exists(at((RENUMBERED,), sketch)) and not wrong,
+          "node E %s and node F %s in the index, %s and %s in the copy%s" %
+          (numbers((), "E2"), numbers((), "F2"), numbers((RENUMBERED,), "E2"), numbers((RENUMBERED,), "F2"),
+           "".join("; " + w for w in wrong)))
+    # The table of the copy with the lower count is the index's line for line but for the count of F3 under node F.
+    table = tsv(at((), "ancestor_signatures.tsv"))
+    low = tsv(at((LOW_COUNT,), "ancestor_signatures.tsv")) if os.path.exists(at((LOW_COUNT,), "ancestor_signatures.tsv")) else []
+    f3 = [r for r in table if r[0] == "F3" and r[2] == node]
+    f3_low = [r for r in low if r[0] == "F3" and r[2] == node]
+    check("INDEX", "-", "the copies of %s without leaves.tsv and with a lower count: the one has no leaves.tsv, and the "
+          "other's table counts for F3 half as many lines of node F as the node has second lines, the other counts being the "
+          "index's" % of,
+          not os.path.exists(at((NO_LEAVES,), "leaves.tsv")) and len(f3) == 1 and
+          low == [r[:4] + [str(shared // 2)] + r[5:] if r is f3[0] else r for r in table],
+          "F3 %s in the copy's table, %s in the index's, %d second lines" %
+          (",".join(r[4] for r in f3_low) or "without a line", ",".join(r[4] for r in f3) or "without a line", shared))
+    # Nothing else differs: a copy holds no file beyond those of split_files, and each of them but the one it is named
+    # for is the index's.
+    wrong = (said((RENUMBERED,), sketch, False) + said((NO_LEAVES,), "leaves.tsv", False) +
+             said((LOW_COUNT,), "ancestor_signatures.tsv", False))
+    check("INDEX", "-", "the three copies of %s: each holds the leaf sketch and the files of the index that a query reads and "
+          "no other, byte for byte the index's but for the sketch with the two numbers exchanged, the leaves.tsv left out and "
+          "the table with the lower count" % of, not wrong, "; ".join(wrong))
+    # The copies with two changes and the one with all three: each change is what it is in the copy that has it alone.
+    wrong = ["%s: %s" % (copy_name(index, changes), words) for changes in COPIES if len(changes) > 1
+             for _, words, _ in off[changes]]
+    check("INDEX", "-", "the four copies of %s with two of the three changes or with all three: each holds the files of "
+          "the three copies and no other, without leaves.tsv where its name says so; its %s is the index's line for line "
+          "but for the two numbers, exchanged on every line, and its table the index's line for line but for the count of "
+          "F3 under node F, each where its name says so and byte for byte the index's where not, as is every other file" %
+          (of, sketch_words), not wrong, "; ".join(wrong))
+
+
+def split_built(work, index):
+    """Whether an index of the split lineage and its seven copies are there, each with its leaf sketch."""
+    return all(os.path.exists(os.path.join(work, "variants", copy_name(index, c), "sketch_uniq.tsv")) for c in ((),) + COPIES)
+
+
+NO_NUMBER = r"Tree query: (\d+) of (\d+) leaves have no number \(no line in the leaf sketch and no \S*leaves\.tsv\)"
+
+
+def form_facts(top, index, node, where):
+    """What the checks of the copies of an index of the split lineage (form_rule_checks) need of the index at `top`
+    beside what its own INDEX checks return: its name under variants/, node F as the table names it, the words of a
+    check for where its second lines stand, the table's count of node F's lines by member, the names that have a line
+    in the leaf sketch, the number of leaves and of those without such a line."""
+    table = {r[0]: int(r[4]) for r in tsv(os.path.join(top, "outdir", "ancestor_signatures.tsv"), 1) if r[2] == node}
+    sketched = set(r[2] for r in tsv(os.path.join(top, "sketch_uniq.tsv")))
+    leaves = set(r[1] for r in tsv(os.path.join(top, "outdir", "leaves.tsv"), 1))
+    return dict(index=index, node=node, where=where, table=table, sketched=sketched, leaves=len(leaves),
+                unnumbered=len(leaves - sketched))
+
+
+def beside_checks(R, node, own, margin, cases):
+    """RULE: node F's row beside its resolved member F3, by the line the query writes of it on stderr.
+
+    cases: (case, what F3 is to carry of the node, whether leaves without a number are to be named, the check's words).
+    """
+    beside = r"reported beside a resolved member.*\n  %s\tsigs_hit (\d+)/(\d+)\tresolved members carry at most (\d+)\n" % node
+    for case, carries, unnumbered, what in cases:
+        r = R[case]
+        m = re.search(beside, r.err)
+        hit, total, explained = map(int, m.groups()) if m else (0, 0, 0)
+        noted = re.search(NO_NUMBER, r.err) is not None
+        check("RULE", case, what,
+              m is not None and total == own and explained == carries and hit > explained + margin and noted == unnumbered,
+              ("sigs_hit %d/%d, resolved members carry at most %d; expected %d of %d, margin %d; %s" %
+               (hit, total, explained, carries, own, margin, "leaves without a number are named" if noted else "no leaf without a number")
+               if m else "no family row beside a resolved member"))
+
+
+def unnumbered_check(R, case, node, own, facts, what):
+    """RULE: the sample of F4, which no sketch has a line of, on a copy without leaves.tsv of an index of the nine genomes.
+
+    F4 has no number there: its count keeps the second lines and is capped at the signatures in use, and the fewest a
+    member carries is what F2 or F3 does, the members that the leaf sketch numbers. `facts` is what the index's INDEX
+    checks return.
+    """
+    r = R[case]
+    n = re.search(NO_NUMBER, r.err)
+    m = re.search(r"call\(s\) withheld.*\n  %s\tcount \d+\treads \d+\tsigs_hit (\d+)/(\d+)\tmember carries (\d+)\tbreadth " % node, r.err)
+    check("RULE", case, what,
+          n is not None and tuple(map(int, n.groups())) == (facts["unnumbered"], facts["leaves"]) and
+          m is not None and tuple(map(int, m.groups())) == (facts["f4"], own, facts["numbered"]),
+          "%s; %s; expected %d of %d leaves and sigs_hit %d/%d against %d" %
+          ("%s of %s leaves without a number" % n.groups() if n else "no note about leaves without a number",
+           "withheld on sigs_hit %s/%s, member carries %s" % m.groups() if m else "node F's call is not withheld",
+           facts["unnumbered"], facts["leaves"], facts["f4"], own, facts["numbered"]))
+
+
+def copy_rule_checks(R, node, own, f3, margin, no_leaves, low_count, where):
+    """RULE: the copies without leaves.tsv and with the lower count of an index of the split lineage, on the sample of
+    F3 and F1; `where` says in the checks' words which index it is."""
+    beside_checks(R, node, own, margin, (
+        (no_leaves, f3, True, "without leaves.tsv %s: node F's row is reported beside its resolved member F3, which has the "
+         "number its lines in the leaf sketch give it and carries the table's count without the node's second lines; the "
+         "leaves without a number are named" % where),
+        (low_count, 0, False, "a count in the table below the second lines the member holds %s is a count of none, and node "
+         "F's row is reported beside F3" % where)))
 
 
 def build_split(bindir, work, threads):
@@ -907,24 +1292,25 @@ def build_split(bindir, work, threads):
     thousands of such lines, and the fixture's index none: of its nodes only X is
     filled. Here every carried signature of the two nodes is of that kind, and the
     build's count of what a member of the second node carries (ancestor_signatures.tsv)
-    holds the second node's lines with them.
+    holds the second node's lines with them. The index has the seven copies of
+    split_copies.
     """
-    top = os.path.join(work, "variants", SPLIT)
-    shutil.rmtree(top, ignore_errors=True)
+    top = split_dir(work, SPLIT)
     G = gen_fixture.write_split(top)
     os.makedirs(os.path.join(work, "reads"), exist_ok=True)
     for name, reads in gen_reads.split_samples(G).items():
         gen_reads.write(os.path.join(work, "reads", name + ".fq"), reads)
-    return run([os.path.join(bindir, "uniqsketch")] + SPLIT_BUILD + ["-t", str(threads), "-o", "sketch_uniq.tsv", "-f", "outdir",
-                "-r", "db.tsv", "@list.txt"], top, os.path.join(top, "build.log"))
+    rc = run([os.path.join(bindir, "uniqsketch")] + SPLIT_BUILD + ["-t", str(threads), "-o", "sketch_uniq.tsv", "-f", "outdir",
+              "-r", "db.tsv", "@list.txt"], top, os.path.join(top, "build.log"))
+    return split_copies(work, SPLIT, "sketch_level_1.tsv", "cluster_L1_F2", rc)
 
 
 def split_checks(work, rc):
     """INDEX: the two nodes of the split lineage list the same carried k-mers; returns what the RULE stage needs, or None."""
     top = os.path.join(work, "variants", SPLIT)
     what = "the split lineage: E1 and E2 are a node at level 1, F1, F2 and F3 another, the five one node at level 0, G and H alone"
-    if rc != 0 or not os.path.exists(os.path.join(top, "sketch_uniq.tsv")):
-        check("INDEX", "-", what, False, "uniqsketch: exit %d, or no index (--reuse of a run without one); see %s" %
+    if rc != 0 or not split_built(work, SPLIT):
+        check("INDEX", "-", what, False, "uniqsketch: exit %d, or no index or no copy of it (--reuse of a run without one); see %s" %
               (rc, os.path.join(top, "build.log")))
         return None
     rows = tsv(os.path.join(top, "outdir", "tree_index.tsv"), 1)
@@ -969,38 +1355,52 @@ def split_checks(work, rc):
           "F3" in sketched and "F1" not in sketched and carried.get("F3", 0) >= own and f3 >= 100 and f1 - f3 > 2 * margin,
           "F3 %s, F1 %s of %d lines by the table; %d and %d without the %d second lines; margin %d; with leaf signatures: %s" %
           (carried.get("F3"), carried.get("F1"), f_lines, f3, f1, shared, margin, ",".join(sorted(sketched))))
-    return dict(e_lines=e_lines, f_lines=f_lines, shared=shared, f3=f3, margin=margin)
+    split_copy_checks(work, SPLIT, "sketch_level_1.tsv", "cluster_L1_F2", shared, "the index of the split lineage", "level-1 sketch")
+    return dict(e_lines=e_lines, f_lines=f_lines, shared=shared, f3=f3, margin=margin,
+                **form_facts(top, SPLIT, "cluster_L1_F2", "in the index of the split lineage"))
 
 
-def split_rule_checks(R, sp):
-    """RULE: a k-mer on a line of two nodes of a level is a signature of the first node alone."""
+EXCHANGED = "with the numbers of the two nodes exchanged, as %s: "      # before the words of a RULE check, on a renumbered copy
+
+
+def split_rule_checks(R, sp, cases=("P01_F1", "P02_F1_G", "P03_E1", "P04_E1_F1", "P05_F3_F1", "P06_F3"), lead=None):
+    """RULE: a k-mer on a line of two nodes of a level is a signature of the first node alone.
+
+    The six cases of the index, or with `cases` and `lead` those of the same samples on its copy with the numbers of the
+    two nodes exchanged, each held to what its case on the index is held to.
+    """
     own = sp["f_lines"] - sp["shared"]
-    r = R["P01_F1"]
+    p01, p02, p03, p04, p05, p06 = cases
+
+    def words(case, what):
+        return what if lead is None else lead % case + what
+
+    r = R[p01]
     f = r.rows.get("cluster_L1_F2", {})
-    check("RULE", "P01_F1", "node F's sigs_total is its lines without those whose k-mer node E lists first; no family call is "
-          "withheld; the level-0 call was dropped for the level-1 one",
+    check("RULE", p01, words("P01_F1", "node F's sigs_total is its lines without those whose k-mer node E lists first; no family call is "
+          "withheld; the level-0 call was dropped for the level-1 one"),
           f.get("sigs_total") == own and "call(s) withheld" not in r.err and "cluster_L0_F2\tfor cluster_L1_F2" in r.err,
           "sigs_total %s, expected %d of %d lines; %s" % (f.get("sigs_total"), own, sp["f_lines"],
                                                            "a call is withheld" if "call(s) withheld" in r.err else "none withheld"))
-    r = R["P02_F1_G"]
+    r = R[p02]
     ab = {n: v["abundance"] for n, v in r.rows.items()}
-    check("RULE", "P02_F1_G", "abundances within 0.03 of 0.5 and 0.5, node F's on the same sigs_total",
+    check("RULE", p02, words("P02_F1_G", "abundances within 0.03 of 0.5 and 0.5, node F's on the same sigs_total"),
           all(abs(ab.get(n, 0) - 0.5) < 0.03 for n in ("G", "cluster_L1_F2")) and
           r.rows.get("cluster_L1_F2", {}).get("sigs_total") == own, "%s; sigs_total %s" % (ab, r.rows.get("cluster_L1_F2", {}).get("sigs_total")))
-    r = R["P03_E1"]
+    r = R[p03]
     s = r.settle()
-    check("RULE", "P03_E1", "node E's sigs_total is all its lines: the carried signatures that node F lists too are in use "
-          "for node E, their first node, and were hit",
+    check("RULE", p03, words("P03_E1", "node E's sigs_total is all its lines: the carried signatures that node F lists too are in use "
+          "for node E, their first node, and were hit"),
           r.rows.get("cluster_L1_E2", {}).get("sigs_total") == sp["e_lines"] and s.get("used_hit", 0) >= sp["shared"],
           "sigs_total %s of %d lines; %s" % (r.rows.get("cluster_L1_E2", {}).get("sigs_total"), sp["e_lines"], s))
     # A member of each node: node E's carried signatures are set aside for their carrier F1, which is attested, and
     # its row stands on the rest, fewer than the lines the table counts for E1 (the cap of a member's count at the
     # signatures in use: against E1's whole count the call is under the floor).
-    r = R["P04_E1_F1"]
+    r = R[p04]
     s = r.settle()
     e = r.rows.get("cluster_L1_E2", {})
-    check("RULE", "P04_E1_F1", "node E's carried signatures are all set aside and its sigs_total is its lines without them, "
-          "node F's is its lines without the second ones; no family call is withheld",
+    check("RULE", p04, words("P04_E1_F1", "node E's carried signatures are all set aside and its sigs_total is its lines without them, "
+          "node F's is its lines without the second ones; no family call is withheld"),
           e.get("sigs_total") == sp["e_lines"] - sp["shared"] and s.get("aside") == sp["shared"] and
           r.rows.get("cluster_L1_F2", {}).get("sigs_total") == own and "call(s) withheld" not in r.err,
           "node E sigs_total %s, expected %d; node F %s, expected %d; %s; %s" %
@@ -1008,110 +1408,57 @@ def split_rule_checks(R, sp):
            "a call is withheld" if "call(s) withheld" in r.err else "none withheld"))
     # F3, resolved, beside F1, which has no signature of its own: what F3 carries of node F is the table's count
     # without the second lines, and the hits beyond it are F1's.
-    r = R["P05_F3_F1"]
+    r = R[p05]
     m = re.search(r"reported beside a resolved member.*\n  cluster_L1_F2\tsigs_hit (\d+)/(\d+)\tresolved members carry at most (\d+)\n", r.err)
     hit, total, explained = map(int, m.groups()) if m else (0, 0, 0)
-    check("RULE", "P05_F3_F1", "node F's row is reported beside its resolved member F3: F3 carries the table's count without "
-          "the node's second lines, and the node's hits exceed that by more than the margin",
+    check("RULE", p05, words("P05_F3_F1", "node F's row is reported beside its resolved member F3: F3 carries the table's count without "
+          "the node's second lines, and the node's hits exceed that by more than the margin"),
           m is not None and total == own and explained == sp["f3"] and hit > explained + sp["margin"],
           "sigs_hit %d/%d, resolved members carry at most %d; expected %d of %d, margin %d" %
           (hit, total, explained, sp["f3"], own, sp["margin"]) if m else "no family row beside a resolved member")
-    r = R["P06_F3"]
-    check("RULE", "P06_F3", "no family row beside F3 alone, and no call withheld: the signatures of node F that were hit are "
-          "those F3 carries", "reported beside a resolved member" not in r.err and "call(s) withheld" not in r.err)
+    r = R[p06]
+    check("RULE", p06, words("P06_F3", "no family row beside F3 alone, and no call withheld: the signatures of node F that were hit are "
+          "those F3 carries"), "reported beside a resolved member" not in r.err and "call(s) withheld" not in r.err)
+    if lead is None:
+        split_rule_checks(R, sp, ("P20_F1_lineage_renumbered", "P21_F1_G_lineage_renumbered", "P22_E1_lineage_renumbered",
+                                  "P23_E1_F1_lineage_renumbered", "P24_F3_F1_lineage_renumbered", "P25_F3_lineage_renumbered"),
+                          EXCHANGED)
+        copy_rule_checks(R, "cluster_L1_F2", own, sp["f3"], sp["margin"], "P26_F3_F1_lineage_no_leaves",
+                         "P27_F3_F1_lineage_low_count", "in the index of the split lineage")
 
 
 # ---------------------------------------------------------------- the split lineage with its two nodes at the first level
 SPLIT_TOP = "split_top"         # the index of the nine genomes of gen_fixture.split_top() (build_split_top), under variants/
-# The two nodes at level 0 and no node above them: E1, E2 and F1 to F4 at 335 distinguishing k-mers (of the first
-# thresholds tried, from 200 to 440, F4 is in node F at 290 and not at 280, and the two nodes are one at 400 and two at
-# 380), G and G2 alone at 18 (of the second thresholds tried, from 4 to 50, they are a node of the second level at 12
-# and not at 8, and F1 and F2 are one at 28 and not at 24); four carriers a signature, which the 1000 shared bases have
-# outside node E (the members of node F).
+# The two nodes at level 0 and no node above them: E1, E2 and F1 to F4 at 335 distinguishing k-mers, G and G2 alone at
+# 18; four carriers a signature, which the 1000 shared bases have outside node E (the members of node F). What other
+# thresholds give was tried one threshold at a time, and beside another value of the other than this build's: the
+# first beside a second threshold of 20, not 18, and the second beside a first of 300, not 335. Of the first
+# thresholds tried, from 200 to 440, F4 is in node F at 290 and not at 280, and the two nodes are one at 400 and two
+# at 380; of the second thresholds tried, from 4 to 50, G and G2 are a node of the second level at 12 and not at 8,
+# and F1 and F2 are a node of that level at 28 and not at 24. No build at any of those eight values is part of this
+# test.
 SPLIT_TOP_BUILD = ["--tree=335,18", "--node-carriers=4", "-c2000", "-k81"]
-SPLIT_TOP_RENUMBERED = SPLIT_TOP + "_renumbered"    # its copy with the numbers of the two nodes exchanged in the level-0 sketch
-SPLIT_TOP_NO_LEAVES = SPLIT_TOP + "_no_leaves"      # its copy without leaves.tsv
-SPLIT_TOP_LOW = SPLIT_TOP + "_low_count"            # its copy whose table counts for F3 half (rounded down) the second lines F3 holds
-SPLIT_TOP_FILES = ["tree_index.tsv", "leaves.tsv", "build_params.tsv", "sketch_level_0.tsv", "sketch_level_1.tsv",
-                   "sketch_group.tsv", "ancestor_signatures.tsv"]
-
-
-def second_lines(path, first_node, second_node, first_carriers=None, second_carriers=None):
-    """Of a level sketch: the lines of first_node, its distinct k-mers, the lines of second_node, its second lines, and
-    those of them whose two lines name the carriers given.
-
-    A second line is a line of second_node whose k-mer an earlier line of first_node holds. The carriers are sets of
-    leaf ids, those the lines of first_node and of second_node are to name; without them the last number is 0.
-    """
-    first, a, b, shared, listed = {}, 0, 0, 0, 0
-    for r in tsv(path):
-        if r[2] == first_node:
-            a += 1
-            first.setdefault(r[0], r[6])
-        elif r[2] == second_node:
-            b += 1
-            if r[0] in first:
-                shared += 1
-                listed += (first_carriers is not None and set(first[r[0]].split(",")) == first_carriers and
-                           set(r[6].split(",")) == second_carriers)
-    return a, len(first), b, shared, listed
 
 
 def build_split_top(bindir, work, threads):
-    """The index of the nine genomes of gen_fixture.split_top(), its sample and its three copies; the build's exit status.
+    """The index of the nine genomes of gen_fixture.split_top(), its sample and its seven copies; the build's exit status.
 
     The index of build_split holds the lines that are another node's signatures at
-    its last level above the leaves, under a node of the level before, and its
-    build numbers the node of the first lines before the other. Here the two nodes
-    are at the first of two levels with no node above them, the second level has a
-    node of two other genomes and no such line, and node F has a member, F4, that
-    no sketch has a line of: its number, by which the carrier lists name it, is in
-    leaves.tsv alone. Which of the two nodes the build numbers first is the order
-    in which a hash table of the C++ runtime hands out the level's groups
-    (TreeSketchUtil.hpp), so a copy has the two numbers exchanged: in one of the
-    two indexes the first lines are those of the node with the larger number.
-    Two more copies are an index as no build writes it: one without leaves.tsv, and
-    one whose table counts for F3 half as many of node F's lines as the second
-    lines F3 holds, where a build counts those and the node's other lines that F3
-    holds.
+    its last level above the leaves, under a node of the level before. Here the
+    two nodes are at the first of two levels with no node above them, the second
+    level has a node of two other genomes and no such line, and node F has a
+    member, F4, that no sketch has a line of: its number, by which the carrier
+    lists name it, is in leaves.tsv alone, and in a copy without that file it
+    has none. The seven copies are those of split_copies.
     """
-    top = os.path.join(work, "variants", SPLIT_TOP)
-    for name in (SPLIT_TOP, SPLIT_TOP_RENUMBERED, SPLIT_TOP_NO_LEAVES, SPLIT_TOP_LOW):
-        shutil.rmtree(os.path.join(work, "variants", name), ignore_errors=True)
+    top = split_dir(work, SPLIT_TOP)
     G = gen_fixture.write_split_top(top)
     os.makedirs(os.path.join(work, "reads"), exist_ok=True)
     for name, reads in gen_reads.split_top_samples(G).items():
         gen_reads.write(os.path.join(work, "reads", name + ".fq"), reads)
     rc = run([os.path.join(bindir, "uniqsketch")] + SPLIT_TOP_BUILD + ["-t", str(threads), "-o", "sketch_uniq.tsv", "-f", "outdir",
               "-r", "db.tsv", "@list.txt"], top, os.path.join(top, "build.log"))
-    if rc != 0 or not all(os.path.exists(os.path.join(top, "outdir", f)) for f in SPLIT_TOP_FILES):
-        return rc
-
-    def mk(name):
-        out = os.path.join(work, "variants", name, "outdir")
-        os.makedirs(out)
-        shutil.copy(os.path.join(top, "sketch_uniq.tsv"), os.path.join(work, "variants", name))
-        for f in SPLIT_TOP_FILES:
-            shutil.copy(os.path.join(top, "outdir", f), out)
-        return out
-
-    def rewrite(path, row):
-        rows = [row(r) for r in tsv(path)]
-        with open(path, "w") as fh:
-            fh.write("".join("\t".join(r) + "\n" for r in rows))
-
-    # The numbers of node E (its lines name E2) and node F (F2) in the level-0 sketch, each given to the other.
-    p = os.path.join(mk(SPLIT_TOP_RENUMBERED), "sketch_level_0.tsv")
-    number = {r[2]: r[1] for r in tsv(p)}
-    other = {number.get("E2"): number.get("F2"), number.get("F2"): number.get("E2")}
-    rewrite(p, lambda r: r[:1] + [other.get(r[1], r[1])] + r[2:])
-    os.remove(os.path.join(mk(SPLIT_TOP_NO_LEAVES), "leaves.tsv"))
-    # F3 holds the k-mer of every second line of node F (split_top_checks holds the index to that); the copy's count
-    # is half their number, rounded down.
-    shared = second_lines(os.path.join(top, "outdir", "sketch_level_0.tsv"), "E2", "F2")[3]
-    rewrite(os.path.join(mk(SPLIT_TOP_LOW), "ancestor_signatures.tsv"),
-            lambda r: r[:4] + [str(shared // 2)] + r[5:] if r[0] == "F3" and r[2] == "cluster_L0_F2" else r)
-    return rc
+    return split_copies(work, SPLIT_TOP, "sketch_level_0.tsv", "cluster_L0_F2", rc)
 
 
 def split_top_checks(work, rc):
@@ -1121,8 +1468,7 @@ def split_top_checks(work, rc):
     """
     top = os.path.join(work, "variants", SPLIT_TOP)
     what = "the split lineage at the first level: E1 and E2 are a node at level 0, F1 to F4 another, G and G2 one at level 1, H alone"
-    if rc != 0 or not all(os.path.exists(os.path.join(work, "variants", name, "sketch_uniq.tsv"))
-                          for name in (SPLIT_TOP, SPLIT_TOP_RENUMBERED, SPLIT_TOP_NO_LEAVES, SPLIT_TOP_LOW)):
+    if rc != 0 or not split_built(work, SPLIT_TOP):
         check("INDEX", "-", what, False, "uniqsketch: exit %d, or no index or no copy of it (--reuse of a run without one); see %s" %
               (rc, os.path.join(top, "build.log")))
         return None
@@ -1171,58 +1517,22 @@ def split_top_checks(work, rc):
           "F1 %d, F2 %d, F3 %d, F4 %d of the %d lines without the %d second lines; margin %d; with leaf signatures: %s; with "
           "within-group signatures: %s" % (f1, f2, f3, f4, own, shared, margin, ",".join(sorted(sketched)),
                                             ",".join(sorted(grouped)) or "none"))
-    # The copies. The one with the numbers exchanged is the index line for line but for the two numbers, so the node of
-    # the first lines has the smaller number in one of the two and the larger in the other, whichever the build gave it.
-    def numbers(name):
-        return [(r[1], r[2]) for r in tsv(os.path.join(work, "variants", name, "outdir", "sketch_level_0.tsv"))]
-
-    def rest(name):
-        return [r[:1] + r[2:] for r in tsv(os.path.join(work, "variants", name, "outdir", "sketch_level_0.tsv"))]
-
-    built, copy = dict((n, i) for i, n in numbers(SPLIT_TOP)), dict((n, i) for i, n in numbers(SPLIT_TOP_RENUMBERED))
-    check("INDEX", "-", "the copy of that index with the numbers of node E and node F exchanged: its level-0 sketch is the "
-          "index's line for line but for those two numbers, each node having the other's, so the node of the first lines has "
-          "the smaller number in one of the two indexes and the larger in the other",
-          rest(SPLIT_TOP) == rest(SPLIT_TOP_RENUMBERED) and built["E2"] != built["F2"] and
-          (copy["E2"], copy["F2"]) == (built["F2"], built["E2"]) and
-          all(copy[n] == i for n, i in built.items() if n not in ("E2", "F2")),
-          "node E %s and node F %s in the index, %s and %s in the copy" % (built["E2"], built["F2"], copy["E2"], copy["F2"]))
-    low = {r[0]: int(r[4]) for r in tsv(os.path.join(work, "variants", SPLIT_TOP_LOW, "outdir", "ancestor_signatures.tsv"), 1)
-           if r[2] == "cluster_L0_F2"}
-    check("INDEX", "-", "the copies of that index without leaves.tsv and with a lower count: the one has no leaves.tsv, and the "
-          "other's table counts for F3 half as many lines of node F as the node has second lines, the other counts being the index's",
-          not os.path.exists(os.path.join(work, "variants", SPLIT_TOP_NO_LEAVES, "outdir", "leaves.tsv")) and
-          low.get("F3") == shared // 2 and all(low.get(n) == c for n, c in carried.items() if n != "F3"),
-          "F3 %s in the copy's table, %s in the index's, %d second lines" % (low.get("F3"), carried.get("F3"), shared))
+    split_copy_checks(work, SPLIT_TOP, "sketch_level_0.tsv", "cluster_L0_F2", shared, "that index", "level-0 sketch")
     return dict(f_lines=f_lines, shared=shared, f3=f3, f4=f4, numbered=min(f2, f3), margin=margin,
-                leaves=len(leaf_id), unnumbered=len(set(leaf_id) - sketched))
-
-
-NO_NUMBER = r"Tree query: (\d+) of (\d+) leaves have no number \(no line in the leaf sketch and no \S*leaves\.tsv\)"
+                **form_facts(top, SPLIT_TOP, "cluster_L0_F2", "at the first of two levels"))
 
 
 def split_top_rule_checks(R, st):
     """RULE: the lines that are another node's signatures leave a member's count at the first of two levels, under either
     numbering of the two nodes, and by the number that leaves.tsv gives the member."""
     own = st["f_lines"] - st["shared"]
-    beside = r"reported beside a resolved member.*\n  cluster_L0_F2\tsigs_hit (\d+)/(\d+)\tresolved members carry at most (\d+)\n"
-    for case, carries, what in (
-            ("P07_F3_F1_top", st["f3"], "node F's row is reported beside its resolved member F3, which carries the table's count "
-             "without the node's second lines, at the first of two levels; no leaf is without a number"),
-            ("P10_F3_F1_renumbered", st["f3"], "the same with the numbers of the two nodes exchanged"),
-            ("P12_F3_F1_no_leaves", st["f3"], "the same without leaves.tsv: F3 has the number its lines in the leaf sketch give it"),
-            ("P14_F3_F1_low_count", 0, "a count in the table below the second lines the member holds is a count of none, and "
-             "node F's row is reported beside F3")):
-        r = R[case]
-        m = re.search(beside, r.err)
-        hit, total, explained = map(int, m.groups()) if m else (0, 0, 0)
-        noted = re.search(NO_NUMBER, r.err) is not None
-        check("RULE", case, what,
-              m is not None and total == own and explained == carries and hit > explained + st["margin"] and
-              noted == (case == "P12_F3_F1_no_leaves"),
-              ("sigs_hit %d/%d, resolved members carry at most %d; expected %d of %d, margin %d; %s" %
-               (hit, total, explained, carries, own, st["margin"], "leaves without a number are named" if noted else "no leaf without a number")
-               if m else "no family row beside a resolved member"))
+    beside_checks(R, "cluster_L0_F2", own, st["margin"], (
+        ("P07_F3_F1_top", st["f3"], False, "node F's row is reported beside its resolved member F3, which carries the table's "
+         "count without the node's second lines, at the first of two levels; no leaf is without a number"),
+        ("P10_F3_F1_renumbered", st["f3"], False, "the same with the numbers of the two nodes exchanged"),
+        ("P12_F3_F1_no_leaves", st["f3"], True, "the same without leaves.tsv: F3 has the number its lines in the leaf sketch give it"),
+        ("P14_F3_F1_low_count", 0, False, "a count in the table below the second lines the member holds is a count of none, and "
+         "node F's row is reported beside F3")))
     r = R["P08_F3_top"]
     check("RULE", "P08_F3_top", "no family row beside F3 alone, and no call withheld: the signatures of node F that were hit are "
           "those F3 carries", "reported beside a resolved member" not in r.err and "call(s) withheld" not in r.err)
@@ -1237,19 +1547,9 @@ def split_top_rule_checks(R, st):
               re.search(NO_NUMBER, r.err) is None,
               "sigs_hit %s/%s, expected %d/%d; %s" % (f.get("sigs_hit"), f.get("sigs_total"), st["f4"], own,
                                                        "a call is withheld" if "call(s) withheld" in r.err else "none withheld"))
-    # The same sample on the copy without leaves.tsv: F4 has no number, its count keeps the second lines and is capped
-    # at the signatures in use, and the fewest a member carries is what F2 or F3 does.
-    r = R["P13_F4_no_leaves"]
-    n = re.search(NO_NUMBER, r.err)
-    m = re.search(r"call\(s\) withheld.*\n  cluster_L0_F2\tcount \d+\treads \d+\tsigs_hit (\d+)/(\d+)\tmember carries (\d+)\tbreadth ", r.err)
-    check("RULE", "P13_F4_no_leaves", "without leaves.tsv the query names the leaves that have no number, those without a line in "
-          "the leaf sketch, and node F's call is withheld on the count of a member that has one",
-          n is not None and tuple(map(int, n.groups())) == (st["unnumbered"], st["leaves"]) and
-          m is not None and tuple(map(int, m.groups())) == (st["f4"], own, st["numbered"]),
-          "%s; %s; expected %d of %d leaves and sigs_hit %d/%d against %d" %
-          ("%s of %s leaves without a number" % n.groups() if n else "no note about leaves without a number",
-           "withheld on sigs_hit %s/%s, member carries %s" % m.groups() if m else "node F's call is not withheld",
-           st["unnumbered"], st["leaves"], st["f4"], own, st["numbered"]))
+    unnumbered_check(R, "P13_F4_no_leaves", "cluster_L0_F2", own, st,
+                     "without leaves.tsv the query names the leaves that have no number, those without a line in "
+                     "the leaf sketch, and node F's call is withheld on the count of a member that has one")
 
 
 # ---------------------------------------------------------------- the split lineage as a tree of one level
@@ -1257,9 +1557,10 @@ SPLIT_ONE = "split_one"         # the index of the seven genomes of gen_fixture.
 # One threshold, the second of SPLIT_BUILD: E1, E2 and F1, F2, F3 are the two nodes of the tree's one level, G and H
 # alone, and the index has one level sketch. Of the thresholds tried, from 100 to 2000, F3 is in node F at 204 and not
 # at 200, and the two nodes are one at 425 and two at 420. A second threshold of 4, 12, 20 or 24 adds a level without
-# a node, for which a build writes no sketch: the same one level sketch under a tree of two levels (at 25 F1 and F2
-# are a node of that level). The one threshold leaves nothing between this index and that of build_split but the
-# level above the two nodes. The quota and the carriers are those of SPLIT_BUILD.
+# a node, for which a build writes no sketch: the one level sketch under a tree of two levels is then this index's
+# line for line but for the numbers of the two nodes, each of which has the other's in the builds made at those four
+# values with g++ 7.3.1 (at 25 F1 and F2 are a node of that level). The one threshold leaves nothing between this
+# index and that of build_split but the level above the two nodes. The quota and the carriers are those of SPLIT_BUILD.
 SPLIT_ONE_BUILD = ["--tree=300"] + SPLIT_BUILD[1:]
 
 
@@ -1273,13 +1574,14 @@ def build_split_one(bindir, work, threads):
     a query that took them from a member's count only in an index of two level
     sketches or more passed every check on those two. The genomes are those of
     build_split, written once more for a build from inside its own directory, and
-    the samples are two of that index's: nothing is written under reads/.
+    the samples are two of that index's: nothing is written under reads/. The index
+    has the seven copies of split_copies.
     """
-    top = os.path.join(work, "variants", SPLIT_ONE)
-    shutil.rmtree(top, ignore_errors=True)
+    top = split_dir(work, SPLIT_ONE)
     gen_fixture.write_split(top)
-    return run([os.path.join(bindir, "uniqsketch")] + SPLIT_ONE_BUILD + ["-t", str(threads), "-o", "sketch_uniq.tsv", "-f", "outdir",
-                "-r", "db.tsv", "@list.txt"], top, os.path.join(top, "build.log"))
+    rc = run([os.path.join(bindir, "uniqsketch")] + SPLIT_ONE_BUILD + ["-t", str(threads), "-o", "sketch_uniq.tsv", "-f", "outdir",
+              "-r", "db.tsv", "@list.txt"], top, os.path.join(top, "build.log"))
+    return split_copies(work, SPLIT_ONE, "sketch_level_0.tsv", "cluster_L0_F2", rc)
 
 
 def split_one_checks(work, rc):
@@ -1290,8 +1592,8 @@ def split_one_checks(work, rc):
     top = os.path.join(work, "variants", SPLIT_ONE)
     what = "the split lineage as a tree of one level: E1 and E2 are a node at level 0, F1, F2 and F3 another, G and H alone, " \
            "the leaves are at level 1 and the index has one level sketch, that of level 0"
-    if rc != 0 or not os.path.exists(os.path.join(top, "sketch_uniq.tsv")):
-        check("INDEX", "-", what, False, "uniqsketch: exit %d, or no index (--reuse of a run without one); see %s" %
+    if rc != 0 or not split_built(work, SPLIT_ONE):
+        check("INDEX", "-", what, False, "uniqsketch: exit %d, or no index or no copy of it (--reuse of a run without one); see %s" %
               (rc, os.path.join(top, "build.log")))
         return None
     rows = tsv(os.path.join(top, "outdir", "tree_index.tsv"), 1)
@@ -1330,23 +1632,39 @@ def split_one_checks(work, rc):
           "F3" in sketched and "F1" not in sketched and carried.get("F3", 0) >= own and f3 >= 100 and f1 - f3 > 2 * margin,
           "F3 %s, F1 %s of %d lines by the table; %d and %d without the %d second lines; margin %d; with leaf signatures: %s" %
           (carried.get("F3"), carried.get("F1"), f_lines, f3, f1, shared, margin, ",".join(sorted(sketched))))
-    return dict(f_lines=f_lines, shared=shared, f3=f3, margin=margin)
+    split_copy_checks(work, SPLIT_ONE, "sketch_level_0.tsv", "cluster_L0_F2", shared,
+                      "the index of the split lineage as a tree of one level", "one level sketch")
+    return dict(f_lines=f_lines, shared=shared, f3=f3, margin=margin,
+                **form_facts(top, SPLIT_ONE, "cluster_L0_F2", "in a tree of one level"))
 
 
-def split_one_rule_checks(R, so):
-    """RULE: the lines that are another node's signatures leave a member's count where the index has one level sketch."""
+def split_one_rule_checks(R, so, cases=("P15_F3_F1_one", "P16_F3_one"), lead=None):
+    """RULE: the lines that are another node's signatures leave a member's count where the index has one level sketch.
+
+    The two cases of the index, or with `cases` and `lead` those of the same samples on its copy with the numbers of the
+    two nodes exchanged.
+    """
     own = so["f_lines"] - so["shared"]
-    r = R["P15_F3_F1_one"]
+    p15, p16 = cases
+
+    def words(case, what):
+        return what if lead is None else lead % case + what
+
+    r = R[p15]
     m = re.search(r"reported beside a resolved member.*\n  cluster_L0_F2\tsigs_hit (\d+)/(\d+)\tresolved members carry at most (\d+)\n", r.err)
     hit, total, explained = map(int, m.groups()) if m else (0, 0, 0)
-    check("RULE", "P15_F3_F1_one", "node F's row is reported beside its resolved member F3 in a tree of one level: F3 carries the "
-          "table's count without the second lines of the one level sketch, and the node's hits exceed that by more than the margin",
+    check("RULE", p15, words("P15_F3_F1_one", "node F's row is reported beside its resolved member F3 in a tree of one level: F3 carries the "
+          "table's count without the second lines of the one level sketch, and the node's hits exceed that by more than the margin"),
           m is not None and total == own and explained == so["f3"] and hit > explained + so["margin"],
           "sigs_hit %d/%d, resolved members carry at most %d; expected %d of %d, margin %d" %
           (hit, total, explained, so["f3"], own, so["margin"]) if m else "no family row beside a resolved member")
-    r = R["P16_F3_one"]
-    check("RULE", "P16_F3_one", "no family row beside F3 alone, and no call withheld: the signatures of node F that were hit are "
-          "those F3 carries", "reported beside a resolved member" not in r.err and "call(s) withheld" not in r.err)
+    r = R[p16]
+    check("RULE", p16, words("P16_F3_one", "no family row beside F3 alone, and no call withheld: the signatures of node F that were hit are "
+          "those F3 carries"), "reported beside a resolved member" not in r.err and "call(s) withheld" not in r.err)
+    if lead is None:
+        split_one_rule_checks(R, so, ("P28_F3_F1_one_renumbered", "P29_F3_one_renumbered"), EXCHANGED)
+        copy_rule_checks(R, "cluster_L0_F2", own, so["f3"], so["margin"], "P30_F3_F1_one_no_leaves", "P31_F3_F1_one_low_count",
+                         "in a tree of one level")
 
 
 # ---------------------------------------------------------------- the split lineage under a level that has no sketch
@@ -1377,13 +1695,14 @@ def build_split_skipped(bindir, work, threads):
     at level 1 of a tree whose level 0 has no node, and the one level sketch, that
     of level 1, holds those lines. The genomes are those of build_split, written
     once more for a build from inside its own directory, and the sample is one of
-    that index's: nothing is written under reads/.
+    that index's: nothing is written under reads/. The index has the seven copies
+    of split_copies.
     """
-    top = os.path.join(work, "variants", SPLIT_SKIPPED)
-    shutil.rmtree(top, ignore_errors=True)
+    top = split_dir(work, SPLIT_SKIPPED)
     gen_fixture.write_split(top)
-    return run([os.path.join(bindir, "uniqsketch")] + SPLIT_SKIPPED_BUILD + ["-t", str(threads), "-o", "sketch_uniq.tsv", "-f", "outdir",
-                "-r", "db.tsv", "@list.txt"], top, os.path.join(top, "build.log"))
+    rc = run([os.path.join(bindir, "uniqsketch")] + SPLIT_SKIPPED_BUILD + ["-t", str(threads), "-o", "sketch_uniq.tsv", "-f", "outdir",
+              "-r", "db.tsv", "@list.txt"], top, os.path.join(top, "build.log"))
+    return split_copies(work, SPLIT_SKIPPED, "sketch_level_1.tsv", "cluster_L1_F2", rc)
 
 
 def split_skipped_checks(work, rc):
@@ -1394,8 +1713,8 @@ def split_skipped_checks(work, rc):
     top = os.path.join(work, "variants", SPLIT_SKIPPED)
     what = "the split lineage under a level that has no sketch: E1 and E2 are a node at level 1, F1, F2 and F3 another, G and H " \
            "alone, no node is at level 0, the leaves are at level 2 and the index has one level sketch, that of level 1"
-    if rc != 0 or not os.path.exists(os.path.join(top, "sketch_uniq.tsv")):
-        check("INDEX", "-", what, False, "uniqsketch: exit %d, or no index (--reuse of a run without one); see %s" %
+    if rc != 0 or not split_built(work, SPLIT_SKIPPED):
+        check("INDEX", "-", what, False, "uniqsketch: exit %d, or no index or no copy of it (--reuse of a run without one); see %s" %
               (rc, os.path.join(top, "build.log")))
         return None
     rows = tsv(os.path.join(top, "outdir", "tree_index.tsv"), 1)
@@ -1437,21 +1756,33 @@ def split_skipped_checks(work, rc):
           "F3" in sketched and "F1" not in sketched and carried.get("F3", 0) >= own and f3 >= 100 and f1 - f3 > 2 * margin,
           "F3 %s, F1 %s of %d lines by the table; %d and %d without the %d second lines; margin %d; with leaf signatures: %s" %
           (carried.get("F3"), carried.get("F1"), f_lines, f3, f1, shared, margin, ",".join(sorted(sketched))))
-    return dict(f_lines=f_lines, shared=shared, f3=f3, margin=margin)
+    split_copy_checks(work, SPLIT_SKIPPED, "sketch_level_1.tsv", "cluster_L1_F2", shared,
+                      "the index of the split lineage under a level that has no sketch", "one level sketch, that of level 1,")
+    return dict(f_lines=f_lines, shared=shared, f3=f3, margin=margin,
+                **form_facts(top, SPLIT_SKIPPED, "cluster_L1_F2", "under a level that has no sketch"))
 
 
-def split_skipped_rule_checks(R, sk):
-    """RULE: the lines that are another node's signatures leave a member's count where a level of the tree has no sketch."""
+def split_skipped_rule_checks(R, sk, case="P17_F3_F1_skipped", lead=None):
+    """RULE: the lines that are another node's signatures leave a member's count where a level of the tree has no sketch.
+
+    The case of the index, or with `case` and `lead` that of the same sample on its copy with the numbers of the two
+    nodes exchanged.
+    """
     own = sk["f_lines"] - sk["shared"]
-    r = R["P17_F3_F1_skipped"]
+    r = R[case]
     m = re.search(r"reported beside a resolved member.*\n  cluster_L1_F2\tsigs_hit (\d+)/(\d+)\tresolved members carry at most (\d+)\n", r.err)
     hit, total, explained = map(int, m.groups()) if m else (0, 0, 0)
-    check("RULE", "P17_F3_F1_skipped", "node F's row is reported beside its resolved member F3 under a level that has no sketch: F3 "
+    check("RULE", case, ("" if lead is None else lead % "P17_F3_F1_skipped") +
+          "node F's row is reported beside its resolved member F3 under a level that has no sketch: F3 "
           "carries the table's count without the second lines of the sketch of level 1, the first the query loads, and the "
           "node's hits exceed that by more than the margin",
           m is not None and total == own and explained == sk["f3"] and hit > explained + sk["margin"],
           "sigs_hit %d/%d, resolved members carry at most %d; expected %d of %d, margin %d" %
           (hit, total, explained, sk["f3"], own, sk["margin"]) if m else "no family row beside a resolved member")
+    if lead is None:
+        split_skipped_rule_checks(R, sk, "P32_F3_F1_skipped_renumbered", EXCHANGED)
+        copy_rule_checks(R, "cluster_L1_F2", own, sk["f3"], sk["margin"], "P33_F3_F1_skipped_no_leaves",
+                         "P34_F3_F1_skipped_low_count", "under a level that has no sketch")
 
 
 # ---------------------------------------------------------------- the split lineage among three level sketches
@@ -1481,13 +1812,13 @@ def build_split_three(bindir, work, threads):
     the member's count, the row of the six stands in its place. The genomes are
     those of build_split_top, written once more for a build from inside its own
     directory, and the samples are two of the other indexes': nothing is written
-    under reads/.
+    under reads/. The index has the seven copies of split_copies.
     """
-    top = os.path.join(work, "variants", SPLIT_THREE)
-    shutil.rmtree(top, ignore_errors=True)
+    top = split_dir(work, SPLIT_THREE)
     gen_fixture.write_split_top(top)
-    return run([os.path.join(bindir, "uniqsketch")] + SPLIT_THREE_BUILD + ["-t", str(threads), "-o", "sketch_uniq.tsv", "-f", "outdir",
-                "-r", "db.tsv", "@list.txt"], top, os.path.join(top, "build.log"))
+    rc = run([os.path.join(bindir, "uniqsketch")] + SPLIT_THREE_BUILD + ["-t", str(threads), "-o", "sketch_uniq.tsv", "-f", "outdir",
+              "-r", "db.tsv", "@list.txt"], top, os.path.join(top, "build.log"))
+    return split_copies(work, SPLIT_THREE, "sketch_level_1.tsv", "cluster_L1_F2", rc)
 
 
 def split_three_checks(work, rc):
@@ -1499,8 +1830,8 @@ def split_three_checks(work, rc):
     what = "the split lineage among three level sketches: the six of the lineage are one node at level 0, E1 and E2 a node at " \
            "level 1 and F1 to F4 another, G and G2 one at level 2, H alone, the leaves are at level 3 and each of the three " \
            "levels has its sketch"
-    if rc != 0 or not os.path.exists(os.path.join(top, "sketch_uniq.tsv")):
-        check("INDEX", "-", what, False, "uniqsketch: exit %d, or no index (--reuse of a run without one); see %s" %
+    if rc != 0 or not split_built(work, SPLIT_THREE):
+        check("INDEX", "-", what, False, "uniqsketch: exit %d, or no index or no copy of it (--reuse of a run without one); see %s" %
               (rc, os.path.join(top, "build.log")))
         return None
     # The nodes by their level and their children: the node of the six is named after a member that the build
@@ -1561,36 +1892,224 @@ def split_three_checks(work, rc):
           "within-group signatures: %s; of the node of the six: %s" %
           (f1, f2, f3, f4, own, shared, margin, ",".join(sorted(sketched)), ",".join(sorted(grouped)) or "none",
            ", ".join("%s %d of %d" % (n, above[n][1], above[n][0]) for n in sorted(above))))
-    return dict(f_lines=f_lines, shared=shared, f3=f3, f4=f4, margin=margin)
+    split_copy_checks(work, SPLIT_THREE, "sketch_level_1.tsv", "cluster_L1_F2", shared,
+                      "the index of the split lineage among three level sketches", "level-1 sketch")
+    return dict(f_lines=f_lines, shared=shared, f3=f3, f4=f4, numbered=min(f2, f3), margin=margin, above=True,
+                **form_facts(top, SPLIT_THREE, "cluster_L1_F2", "in an index of three level sketches"))
 
 
-def split_three_rule_checks(R, s3):
-    """RULE: the lines that are another node's signatures leave a member's count in the second of three level sketches."""
+def split_three_rule_checks(R, s3, cases=("P18_F3_F1_three", "P19_F4_three"), lead=None):
+    """RULE: the lines that are another node's signatures leave a member's count in the second of three level sketches.
+
+    The two cases of the index, or with `cases` and `lead` those of the same samples on its copy with the numbers of the
+    two nodes exchanged.
+    """
     own = s3["f_lines"] - s3["shared"]
-    r = R["P18_F3_F1_three"]
+    p18, p19 = cases
+
+    def words(case, what):
+        return what if lead is None else lead % case + what
+
+    r = R[p18]
     m = re.search(r"reported beside a resolved member.*\n  cluster_L1_F2\tsigs_hit (\d+)/(\d+)\tresolved members carry at most (\d+)\n", r.err)
     hit, total, explained = map(int, m.groups()) if m else (0, 0, 0)
-    check("RULE", "P18_F3_F1_three", "node F's row is reported beside its resolved member F3 in an index of three level sketches: "
+    check("RULE", p18, words("P18_F3_F1_three", "node F's row is reported beside its resolved member F3 in an index of three level sketches: "
           "F3 carries the table's count without the second lines of the second sketch, and the node's hits exceed that by "
-          "more than the margin; no leaf is without a number",
+          "more than the margin; no leaf is without a number"),
           m is not None and total == own and explained == s3["f3"] and hit > explained + s3["margin"] and
           re.search(NO_NUMBER, r.err) is None,
           "sigs_hit %d/%d, resolved members carry at most %d; expected %d of %d, margin %d" %
           (hit, total, explained, s3["f3"], own, s3["margin"]) if m else "no family row beside a resolved member")
     # F4 alone: its hits are the lines of node F it carries without the second ones, the call is judged against that
     # count and stands, and the call of the node of the six, every signature of which was hit, is dropped for it.
-    r = R["P19_F4_three"]
+    r = R[p19]
     f = r.rows.get("cluster_L1_F2", {})
     dropped = re.search(r"dropped for a reported sub-group.*\n  cluster_L0_\S+\tfor cluster_L1_F2\t", r.err) is not None
-    check("RULE", "P19_F4_three", "node F's row on the signatures F4 carries, which are the table's count without the second lines "
+    check("RULE", p19, words("P19_F4_three", "node F's row on the signatures F4 carries, which are the table's count without the second lines "
           "of the second sketch: no call is withheld, no leaf is without a number, and the call of the node of the six is "
-          "dropped for node F's",
+          "dropped for node F's"),
           f.get("sigs_hit") == s3["f4"] and f.get("sigs_total") == own and "call(s) withheld" not in r.err and
           re.search(NO_NUMBER, r.err) is None and dropped,
           "sigs_hit %s/%s, expected %d/%d; %s; %s" % (f.get("sigs_hit"), f.get("sigs_total"), s3["f4"], own,
                                                        "a call is withheld" if "call(s) withheld" in r.err else "none withheld",
                                                        "the level-0 call is dropped for node F's" if dropped else
                                                        "no level-0 call dropped for node F's"))
+    if lead is None:
+        split_three_rule_checks(R, s3, ("P35_F3_F1_three_renumbered", "P36_F4_three_renumbered"), EXCHANGED)
+        copy_rule_checks(R, "cluster_L1_F2", own, s3["f3"], s3["margin"], "P37_F3_F1_three_no_leaves",
+                         "P39_F3_F1_three_low_count", "in an index of three level sketches")
+        unnumbered_check(R, "P38_F4_three_no_leaves", "cluster_L1_F2", own, s3,
+                         "without leaves.tsv in an index of three level sketches the query names the leaves that have no "
+                         "number, those without a line in the leaf sketch, and node F's call is withheld on the count of a "
+                         "member that has one")
+
+
+# ---------------------------------------------------------------- the eight forms of each index of the split lineage
+def carries(ix, member, form):
+    """What `member` of node F carries of the node in a form of the index `ix`, by the query's rule (querysketch.cpp).
+
+    `form` is the changes of a copy without the exchange of the two numbers, which is to change nothing: the count is
+    the table's, or half the node's second lines for F3 in a copy with the lower count; a member that has a number
+    carries it without the node's second lines, all of which each member holds, and not fewer than none; a member
+    without a number, which without leaves.tsv is one without a line in the leaf sketch, keeps its count whole.
+    """
+    count = ix["shared"] // 2 if LOW_COUNT in form and member == "F3" else ix["table"][member]
+    if NO_LEAVES in form and member not in ix["sketched"]:
+        return count
+    return count - min(count, ix["shared"])
+
+
+def fewest(ix, form):
+    """The count that a call of node F is judged against in a form of the index `ix` (familyBreadthRatio): the fewest
+    that a member carries, a member that carries none not counted and no count above the node's signatures in use."""
+    own = ix["f_lines"] - ix["shared"]
+    held = [min(c, own) for c in (carries(ix, m, form) for m in sorted(ix["table"])) if c > 0]
+    return min(held) if held else own
+
+
+BESIDE = r"reported beside a resolved member.*\n  %s\tsigs_hit (\d+)/(\d+)\tresolved members carry at most (\d+)\n"
+WITHHELD = r"call\(s\) withheld.*\n  %s\tcount \d+\treads \d+\tsigs_hit (\d+)/(\d+)\tmember carries (\d+)\tbreadth "
+FORM_WORDS = {(): "", (NO_LEAVES,): "without leaves.tsv %s: ", (LOW_COUNT,): "with the lower count for F3 %s: ",
+              (NO_LEAVES, LOW_COUNT): "without leaves.tsv and with the lower count for F3 %s: "}
+
+
+def form_check(r, ix, form, reads):
+    """What a query of the sample `reads` on a form of the index `ix` is held to: the words of its RULE check after
+    those that name the form, whether it holds, and what was found.
+
+    `form` is as in carries(). The samples are those of the five indexes as built, each held here to what its case on
+    the index is held to where the form changes nothing for it, and to what the rule gives where it does: without
+    leaves.tsv the query names the leaves without a number, a carrier among them cannot be taken for absent, and a
+    member among them keeps the node's second lines in its count; with the lower count F3 carries none of node F.
+    """
+    node, own, shared, margin = ix["node"], ix["f_lines"] - ix["shared"], ix["shared"], ix["margin"]
+    f = r.rows.get(node, {})
+    held = "a call is withheld" if "call(s) withheld" in r.err else "none withheld"
+    n = re.search(NO_NUMBER, r.err)
+    if NO_LEAVES in form:
+        noted = n is not None and tuple(map(int, n.groups())) == (ix["unnumbered"], ix["leaves"])
+        note = "; the query names the leaves without a number, those without a line in the leaf sketch"
+    else:
+        noted = n is None
+        note = "; no leaf is without a number"
+    found = "; %s, expected %s" % ("%s of %s leaves without a number" % n.groups() if n else "no leaf without a number",
+                                   "%d of %d" % (ix["unnumbered"], ix["leaves"]) if NO_LEAVES in form else "none")
+    beside = re.search(BESIDE % node, r.err)
+    hit, total, explained = map(int, beside.groups()) if beside else (0, 0, 0)
+    if reads == "P01_F1.fq":
+        return ("node F's sigs_total is its lines without those whose k-mer node E lists first; no family call is withheld; "
+                "the level-0 call was dropped for the level-1 one" + note,
+                f.get("sigs_total") == own and "call(s) withheld" not in r.err and "cluster_L0_F2\tfor %s" % node in r.err and noted,
+                "sigs_total %s, expected %d of %d lines; %s%s" % (f.get("sigs_total"), own, ix["f_lines"], held, found))
+    if reads == "P02_F1_G.fq":
+        ab = {name: v["abundance"] for name, v in r.rows.items()}
+        return ("abundances within 0.03 of 0.5 and 0.5, node F's on its lines without those whose k-mer node E lists first" + note,
+                all(abs(ab.get(name, 0) - 0.5) < 0.03 for name in ("G", node)) and f.get("sigs_total") == own and noted,
+                "%s; sigs_total %s, expected %d%s" % (ab, f.get("sigs_total"), own, found))
+    if reads == "P03_E1.fq":
+        s = r.settle()
+        e = r.rows.get("cluster_L1_E2", {})
+        if NO_LEAVES in form:
+            return ("node E's carried signatures, those node F lists too, are all set aside for a carrier that may be "
+                    "present: F1, without a line in the leaf sketch, has no name by which a lineage of its own could be "
+                    "seen silent; node E's sigs_total is its lines without them" + note,
+                    e.get("sigs_total") == ix["e_lines"] - shared and s.get("aside") == shared and
+                    s.get("aside_possible") == shared and noted,
+                    "sigs_total %s, expected %d of %d lines; %s%s" % (e.get("sigs_total"), ix["e_lines"] - shared, ix["e_lines"], s, found))
+        return ("node E's sigs_total is all its lines: the carried signatures that node F lists too are in use for node E, "
+                "their first node, and were hit" + note,
+                e.get("sigs_total") == ix["e_lines"] and s.get("used_hit", 0) >= shared and noted,
+                "sigs_total %s of %d lines; %s%s" % (e.get("sigs_total"), ix["e_lines"], s, found))
+    if reads == "P04_E1_F1.fq":
+        s = r.settle()
+        e = r.rows.get("cluster_L1_E2", {})
+        return ("node E's carried signatures are all set aside and its sigs_total is its lines without them, node F's is its "
+                "lines without the second ones; no family call is withheld" + note,
+                e.get("sigs_total") == ix["e_lines"] - shared and s.get("aside") == shared and f.get("sigs_total") == own and
+                "call(s) withheld" not in r.err and noted,
+                "node E sigs_total %s, expected %d; node F %s, expected %d; %s; %s%s" %
+                (e.get("sigs_total"), ix["e_lines"] - shared, f.get("sigs_total"), own, s, held, found))
+    if reads == "P05_F3_F1.fq":
+        f3 = carries(ix, "F3", form)
+        return ("node F's row is reported beside its resolved member F3, which %scarries %s, and the node's hits exceed that "
+                "by more than the margin" %
+                ("has the number its lines in the leaf sketch give it and " if NO_LEAVES in form else "",
+                 "none of the node's signatures by a count below the second lines it holds" if LOW_COUNT in form else
+                 "the table's count without the node's second lines") + note,
+                beside is not None and total == own and explained == f3 and hit > explained + margin and noted,
+                ("sigs_hit %d/%d, resolved members carry at most %d; expected %d of %d, margin %d" %
+                 (hit, total, explained, f3, own, margin) if beside else "no family row beside a resolved member") + found)
+    if reads == "P06_F3.fq":
+        if LOW_COUNT in form:
+            return ("F3 carries none of node F's signatures by a count below the second lines it holds: the node's hits, on the "
+                    "lines that F3 holds beside those, are all beyond what it carries, and node F's row is reported beside "
+                    "F3 alone" + note,
+                    beside is not None and (hit, total, explained) == (ix["f3"], own, 0) and hit > margin and noted,
+                    ("sigs_hit %d/%d, resolved members carry at most %d; expected %d/%d and 0, margin %d" %
+                     (hit, total, explained, ix["f3"], own, margin) if beside else "no family row beside a resolved member") + found)
+        return ("no family row beside F3 alone, and no call withheld: the signatures of node F that were hit are those F3 "
+                "carries" + note,
+                beside is None and "call(s) withheld" not in r.err and noted,
+                "%s; %s%s" % ("a family row beside a resolved member" if beside else "no family row beside F3", held, found))
+    if reads == "P09_F4.fq":
+        if NO_LEAVES in form:
+            m = re.search(WITHHELD % node, r.err)
+            against = fewest(ix, form)
+            return ("F4, without a line in the leaf sketch, has no number and its count keeps the node's second lines: node "
+                    "F's call is withheld, judged against the fewest that a member is counted to carry, no count above the "
+                    "node's signatures in use" + note,
+                    m is not None and tuple(map(int, m.groups())) == (ix["f4"], own, against) and noted,
+                    "%s; expected sigs_hit %d/%d against %d%s" %
+                    ("withheld on sigs_hit %s/%s, member carries %s" % m.groups() if m else "node F's call is not withheld",
+                     ix["f4"], own, against, found))
+        above = ix.get("above", False)
+        dropped = re.search(r"dropped for a reported sub-group.*\n  cluster_L0_\S+\tfor %s\t" % node, r.err) is not None
+        return ("node F's row on the signatures F4 carries, which are the table's count without the node's second lines: no "
+                "call is withheld%s" % (", and the call of the node of the six is dropped for node F's" if above else "") + note,
+                f.get("sigs_hit") == ix["f4"] and f.get("sigs_total") == own and "call(s) withheld" not in r.err and
+                dropped == above and noted,
+                "sigs_hit %s/%s, expected %d/%d; %s; %s%s" %
+                (f.get("sigs_hit"), f.get("sigs_total"), ix["f4"], own, held,
+                 "a level-0 call is dropped for node F's" if dropped else "no level-0 call dropped for node F's", found))
+    return ("a sample that the checks of the forms know", False, "%s is none of the samples of the five indexes" % reads)
+
+
+def form_rule_checks(R, cases, ix):
+    """RULE: what a member carries is held on each of the eight forms of an index of the split lineage.
+
+    `ix` is what the index's INDEX checks return. Every sample that expected.tsv
+    queries on the index as built is to be queried on each of its seven copies, by
+    one case with the same options: a copy or a sample left out is a failed check.
+    A case of a copy that the checks before these did not hold is held here
+    (form_check) to what the query's rule gives on its form; on a copy with the
+    numbers of the two nodes exchanged that is what the case of the same sample
+    on the copy without the exchange is held to, which the check names.
+    """
+    done = set(c[1] for c in checks if c[0] == "RULE")
+
+    def on(changes, built):
+        return [c for c in cases if c["index"] == copy_name(ix["index"], changes) and c["reads"] == built["reads"] and
+                c["options"] == built["options"]]
+
+    missing = []
+    for built in [c for c in cases if c["index"] == ix["index"]]:
+        for changes in COPIES:
+            found = on(changes, built)
+            if len(found) != 1:
+                missing.append("%s: %d cases on %s" % (built["id"], len(found), copy_name(ix["index"], changes)))
+            form = tuple(c for c in changes if c != RENUMBERED)
+            for case in found:
+                if case["id"] in done:
+                    continue
+                words, ok, detail = form_check(R[case["id"]], ix, form, case["reads"][0])
+                lead = ""
+                if RENUMBERED in changes:
+                    same = on(form, built)
+                    lead = EXCHANGED % (same[0]["id"] if len(same) == 1 else "the case without the exchange")
+                    ok = ok and len(same) == 1
+                check("RULE", case["id"], lead + (FORM_WORDS[form] % ix["where"] if form else "") + words, ok, detail)
+    check("RULE", "-", "the cases of %s: every sample that is queried on the index as built is queried on each of its seven "
+          "copies as well, by one case with the same options" % ix["index"], not missing, "; ".join(missing))
 
 
 def index_digest(work, path):
@@ -4789,6 +5308,9 @@ def main():
             split_skipped_rule_checks(R, sk)
         if s3 is not None:
             split_three_rule_checks(R, s3)
+        for built in (sp, st, so, sk, s3):
+            if built is not None:
+                form_rule_checks(R, cases, built)
         run_length_checks(work, R, facts, G, ix)
         run_margin_rule(R)
         stale_levels_rule(R)
