@@ -120,8 +120,8 @@ cmake --build build --target test
 make test
 ```
 Both run the seven unit suites and the tree query's rule-stack test (`test/tree_rules/`), which builds a
-small synthetic tree index with the freshly built binaries and checks 182 queries against
-`test/tree_rules/expected.tsv`; that test needs `python3` and takes about 19 s on the validation
+small synthetic tree index with the freshly built binaries and checks 275 queries against
+`test/tree_rules/expected.tsv`; that test needs `python3` and takes about 22 s on the validation
 machine (g++ 7.3.1, four OpenMP threads, idle).
 
 ## Quick Start

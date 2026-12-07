@@ -2581,7 +2581,10 @@ void testCededLines() {
       19  K16 node3 4       ceded to node 5, which is numbered after node 3: leaf 1, by the list of line 17
       20  K17 node4 -       node 4's own: a node without such a line between two that have one
     Node 6 has no line, so the level ends on a node without such a line as well. Loaded on one thread with one
-    range a file, and on four with ranges of a line or two.
+    range a file, and on four with ranges of a line or two. The index is opened three times: as that level sketch
+    and the leaf sketch alone, with the second level between them, and with a third level after the second, which
+    has no such line either. Which lines are another node's is the same each time: it does not follow from the
+    number of sketches, and lines 17 to 19 hold it to the order of the lines, not of the nodes' numbers, in each.
     */
     const unsigned k = 21;
     std::vector<std::string> K;
@@ -2608,35 +2611,49 @@ void testCededLines() {
         const std::vector<std::pair<unsigned, unsigned>> lines = {{11, 0}, {12, 1}, {12, 2}, {13, 3}, {14, 4}, {15, 5}};
         for (const auto& [kmer, leaf] : lines) out << K[kmer] << "\t" << leaf << "\tleaf" << leaf << "\t6\tcontig\t" << 10 * leaf << "\n";
     }
-    for (const auto& [threads, rangeBytes] : std::vector<std::pair<unsigned, uint64_t>>{{1, uint64_t(8) << 20}, {4, 64}, {3, 150}}) {
-        SketchIndex ix;
-        ix.limits.rangeBytes = rangeBytes;
-        ix.open({{0u, "ceded_level_0.tsv"}, {1u, "ceded_level_1.tsv"}, {2u, "ceded_leaf.tsv"}}, "");
-        ix.load(k, threads, true);
-        const SketchLevel& L = ix.levels[0];
-        // The signatures: K1 to K6 are node 0's alone, node 1 has K7, node 2 K8, node 4 K17 and node 5 K16, node 3 none;
-        // seven of them are carried, and K1 once more below.
-        assert(L.live == std::vector<uint32_t>({6, 1, 1, 0, 1, 1, 0}) && L.distinct == 10 && ix.carried.size() == 8);
-        // Node 4, which has no such line, begins and ends where node 3 ends, and so does node 6 after node 5.
-        assert(L.cededBegin == std::vector<uint32_t>({0, 0, 5, 7, 8, 8, 9, 9}));
-        assert(L.cededLeaf == std::vector<uint32_t>({0, 2, 3, 4, 5, 4, 5, 1, 1}));
-        assert(L.cededLines == std::vector<uint32_t>({1, 1, 3, 1, 1, 1, 1, 1, 1}));
-        assert(L.cededCarried(1, 0) == 1 && L.cededCarried(1, 1) == 0 && L.cededCarried(1, 2) == 1 && L.cededCarried(1, 3) == 3);
-        assert(L.cededCarried(1, 4) == 1 && L.cededCarried(1, 5) == 1 && L.cededCarried(1, 6) == 0 && L.cededCarried(1, 9) == 0);
-        assert(L.cededCarried(2, 4) == 1 && L.cededCarried(2, 5) == 1 && L.cededCarried(2, 0) == 0 && L.cededCarried(2, 3) == 0);
-        // Node 3's line of K16 is ceded to a node with a larger number, node 5's line of K8 to one with a smaller; the
-        // leaf is the one the k-mer's first list names (leaf 1 both times), not the one node 3's own line names (4).
-        assert(L.cededCarried(3, 1) == 1 && L.cededCarried(3, 4) == 0 && L.cededCarried(3, 0) == 0);
-        assert(L.cededCarried(5, 1) == 1 && L.cededCarried(5, 0) == 0 && L.cededCarried(5, 4) == 0);
-        for (uint32_t leaf = 0; leaf < 8; leaf++)
-            assert(L.cededCarried(0, leaf) == 0 && L.cededCarried(4, leaf) == 0 && L.cededCarried(6, leaf) == 0 && L.cededCarried(7, leaf) == 0);
-        // No such line in the second level, and none is looked for in the last.
-        assert(ix.levels[1].live == std::vector<uint32_t>({1, 1}) && ix.levels[1].cededBegin.empty() && ix.levels[1].cededCarried(1, 0) == 0);
-        const SketchLevel& leaves = ix.levels[2];
-        assert(leaves.live == std::vector<uint32_t>({1, 1, 1, 1, 1, 1}) && leaves.cededBegin.empty() && leaves.cededLeaf.empty());
-        assert(leaves.cededCarried(2, 1) == 0);
+    {
+        // The third level, of the index opened as four files: a line of each of two nodes, and no k-mer under two.
+        std::ofstream out("ceded_level_2.tsv");
+        out << K[10] << "\t0\tgroup0\t2\tcontig\t3\t-\n" << K[18] << "\t1\tgroup1\t2\tcontig\t9\t-\n";
     }
-    for (const char* f : {"ceded_level_0.tsv", "ceded_level_1.tsv", "ceded_leaf.tsv"}) std::remove(f);
+    // One level sketch, two and three before the leaf sketch: the lines above are those of the first each time.
+    const std::vector<std::vector<std::pair<unsigned, std::string>>> forms = {
+        {{0u, "ceded_level_0.tsv"}, {1u, "ceded_leaf.tsv"}},
+        {{0u, "ceded_level_0.tsv"}, {1u, "ceded_level_1.tsv"}, {2u, "ceded_leaf.tsv"}},
+        {{0u, "ceded_level_0.tsv"}, {1u, "ceded_level_1.tsv"}, {2u, "ceded_level_2.tsv"}, {3u, "ceded_leaf.tsv"}}};
+    for (const auto& sketches : forms) {
+        for (const auto& [threads, rangeBytes] : std::vector<std::pair<unsigned, uint64_t>>{{1, uint64_t(8) << 20}, {4, 64}, {3, 150}}) {
+            SketchIndex ix;
+            ix.limits.rangeBytes = rangeBytes;
+            ix.open(sketches, "");
+            ix.load(k, threads, true);
+            const SketchLevel& L = ix.levels[0];
+            // The signatures: K1 to K6 are node 0's alone, node 1 has K7, node 2 K8, node 4 K17 and node 5 K16, node 3 none;
+            // seven of them are carried, and K1 once more below, where the index has the second level.
+            assert(L.live == std::vector<uint32_t>({6, 1, 1, 0, 1, 1, 0}) && L.distinct == 10);
+            assert(ix.carried.size() == (sketches.size() == 2 ? 7u : 8u));
+            // Node 4, which has no such line, begins and ends where node 3 ends, and so does node 6 after node 5.
+            assert(L.cededBegin == std::vector<uint32_t>({0, 0, 5, 7, 8, 8, 9, 9}));
+            assert(L.cededLeaf == std::vector<uint32_t>({0, 2, 3, 4, 5, 4, 5, 1, 1}));
+            assert(L.cededLines == std::vector<uint32_t>({1, 1, 3, 1, 1, 1, 1, 1, 1}));
+            assert(L.cededCarried(1, 0) == 1 && L.cededCarried(1, 1) == 0 && L.cededCarried(1, 2) == 1 && L.cededCarried(1, 3) == 3);
+            assert(L.cededCarried(1, 4) == 1 && L.cededCarried(1, 5) == 1 && L.cededCarried(1, 6) == 0 && L.cededCarried(1, 9) == 0);
+            assert(L.cededCarried(2, 4) == 1 && L.cededCarried(2, 5) == 1 && L.cededCarried(2, 0) == 0 && L.cededCarried(2, 3) == 0);
+            // Node 3's line of K16 is ceded to a node with a larger number, node 5's line of K8 to one with a smaller; the
+            // leaf is the one the k-mer's first list names (leaf 1 both times), not the one node 3's own line names (4).
+            assert(L.cededCarried(3, 1) == 1 && L.cededCarried(3, 4) == 0 && L.cededCarried(3, 0) == 0);
+            assert(L.cededCarried(5, 1) == 1 && L.cededCarried(5, 0) == 0 && L.cededCarried(5, 4) == 0);
+            for (uint32_t leaf = 0; leaf < 8; leaf++)
+                assert(L.cededCarried(0, leaf) == 0 && L.cededCarried(4, leaf) == 0 && L.cededCarried(6, leaf) == 0 && L.cededCarried(7, leaf) == 0);
+            // No such line in a level after the first, and none is looked for in the last.
+            for (size_t li = 1; li + 1 < ix.levels.size(); li++)
+                assert(ix.levels[li].live == std::vector<uint32_t>({1, 1}) && ix.levels[li].cededBegin.empty() && ix.levels[li].cededCarried(1, 0) == 0);
+            const SketchLevel& leaves = ix.levels.back();
+            assert(ix.levels.size() == sketches.size() && leaves.live == std::vector<uint32_t>({1, 1, 1, 1, 1, 1}));
+            assert(leaves.cededBegin.empty() && leaves.cededLeaf.empty() && leaves.cededCarried(2, 1) == 0);
+        }
+    }
+    for (const char* f : {"ceded_level_0.tsv", "ceded_level_1.tsv", "ceded_level_2.tsv", "ceded_leaf.tsv"}) std::remove(f);
 
     std::cerr << "PASSED: Test the lines of a node that are another node's signature, by the leaves that hold them\n";
 }

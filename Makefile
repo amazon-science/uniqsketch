@@ -95,9 +95,10 @@ e2etest: test/e2etest.cpp
 # synthetic genomes and their reads, builds a tree index of 19 of them, three of
 # seven others, with two thresholds, with one and with two that part them alike,
 # and two of those seven with two more, with two thresholds and with three,
-# and checks 182 queries against test/tree_rules/expected.tsv (about 19 s; needs
-# python3; the two other genomes are for the builds with --run-margin). Its last
-# stage runs command lines of all three tools that main() has to refuse.
+# makes seven copies of each of those five from its files, and checks 275
+# queries against test/tree_rules/expected.tsv (about 22 s; needs python3; the
+# two other genomes are for the builds with --run-margin). Its last stage runs
+# command lines of all three tools that main() has to refuse.
 # The tools are file targets here, so they are rebuilt only when a source is
 # newer than the binary (the uniqsketch and querysketch targets always compile).
 # The file targets wait for `all` or a tool target named in the same call and
