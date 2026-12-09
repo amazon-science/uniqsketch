@@ -300,6 +300,62 @@ inline std::string headerLineDefect(const std::string& fPath) {
     return std::string();
 }
 
+/**
+ * Are two paths, each as stat gave it, one file? Told by the device and the inode
+ * together: an inode number is a file's own within its device alone, so that one
+ * number on two devices is two files.
+ */
+inline bool isOneFile(const struct stat& a, const struct stat& b) {
+    return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
+
+/**
+ * What uniqsketch refuses a sketch file (-o) for before it writes anything: the
+ * file is one this build reads, a reference, a list of references or the tree of
+ * --tree-file (`treeFile`, empty without the option). The message names -o as it
+ * was given, says which input the file is and names that as it was given; an empty
+ * string when -o names no such file.
+ *
+ * A build writes its sketch over whatever is under -o, and late. With -o on a
+ * reference, on the list or on the tree file, a build that came to its sketch wrote
+ * the sketch over that file (7 of 7 builds of two generated genomes, flat and tree,
+ * 5 of them with exit status 0), and one that ended without a signature left the
+ * file at 0 bytes (21 of 21).
+ *
+ * The file is told by its device and inode, so under another spelling of its path,
+ * under a second name (a hard link) and through a symbolic link as well. A path
+ * with nothing under it, which is what a build is usually given, has no defect, and
+ * neither has any other file: an earlier sketch, or a copy of a reference, is
+ * written over as it was. Nor is anything under -o that is no regular file asked
+ * about: nothing is lost where the sketch goes to a device or a pipe, so that
+ * -o /dev/null is what it was whatever the build reads.
+ *
+ * uniqsketch asks this once its references, its lists and its tree file are known
+ * to be there, and before it makes its output directory, the first thing a build
+ * creates. And once more when it has made that directory: an -o whose path leads
+ * through the directory (-f D -o D/../list.txt, or a symbolic link to such a path)
+ * has nothing under it until the directory is there, so the first question finds
+ * no file for it, and the build went on to write its sketch over the input.
+ */
+inline std::string sketchFileDefect(const std::string& sketch, const std::vector<std::string>& references,
+                                    const std::vector<std::string>& lists, const std::string& treeFile) {
+    struct stat under;
+    if (stat(sketch.c_str(), &under) != 0 || !S_ISREG(under.st_mode)) return std::string();
+    auto isUnder = [&under](const std::string& path) {
+        struct stat input;
+        return stat(path.c_str(), &input) == 0 && isOneFile(input, under);
+    };
+    auto defect = [&sketch](const std::string& input) {
+        return "the sketch file (-o) " + sketch + " is " + input + ", which this build reads; nothing was written";
+    };
+    for (const std::string& f : references)
+        if (isUnder(f)) return defect("the reference file " + f);
+    for (const std::string& f : lists)
+        if (isUnder(f)) return defect("the list file " + f);
+    if (!treeFile.empty() && isUnder(treeFile)) return defect("the tree file " + treeFile + " (--tree-file)");
+    return std::string();
+}
+
 /** Wrap padding for a build: k-1 bases with --circular, none without. */
 inline unsigned wrapPad(const UniqSketchConfig& cfg) {
     return cfg.circular && cfg.kmerLen > 1 ? cfg.kmerLen - 1 : 0;
@@ -2103,9 +2159,13 @@ void buildSketch(const UniqSketchConfig& cfg, const std::string& statFile, const
 
     // What "no signatures" means depends on the build. In a flat index the
     // reference can never be reported. In a tree index the leaf sketch is not the
-    // only way to a leaf: family rows and within-group signatures still reach it,
-    // so the leaf-level message says what is missing, not that it is lost. A coarse
-    // level's representatives get one summary line and no advice: a representative
+    // only way to a leaf: within-group signatures or a family row reach it as
+    // well, where it has them, so the leaf-level message says what is missing and
+    // what such a reference needs, not that it is lost and not that it is reached.
+    // Which of the two a reference has, if either, is found after this function,
+    // when the within-group signatures are selected and the reachability scan has
+    // run (reportReachability, whose line says it). A coarse level's
+    // representatives get one summary line and no advice: a representative
     // without level signatures just has no family row at that level, and the
     // candidate scan has already named the empty pools.
     size_t noSignature = 0, consumed = 0;
@@ -2133,9 +2193,22 @@ void buildSketch(const UniqSketchConfig& cfg, const std::string& statFile, const
         std::cerr << cfg.levelLabel << ": " << noSignature << " of " << refSelected.size()
                   << " representatives hold no signatures at this level (no family row there)\n";
     } else if (cfg.treeBuild) {
+        // The words that say the need are compiled where the translation unit
+        // defines UNIQSKETCH_LEAF_SUMMARY_SAYS_NEED before its includes, as
+        // uniqsketch does, the one tool that calls this function. Without the name
+        // the function is what it was, token for token: querysketch, which includes
+        // this header and so compiles the function without ever calling it, does not
+        // define the name and is the same binary. The words under #else said of
+        // every such reference what holds of those alone that have within-group
+        // signatures or a family row in an index that a query takes.
         std::cerr << noSignature << " of " << refSelected.size()
+#ifdef UNIQSKETCH_LEAF_SUMMARY_SAYS_NEED
+                  << " references hold no leaf signatures; they need within-group signatures or"
+                     " a family row to be reported at all\n";
+#else
                   << " references hold no leaf signatures; they are reachable only through"
                      " within-group signatures and family rows\n";
+#endif
     } else {
         // What would reach them is said for each margin in force, side by side,
         // because which filter consumed a pool is not known here: the remedies of

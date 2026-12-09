@@ -508,6 +508,116 @@ void testOutputProbes() {
     std::cerr << "PASSED: Test output probes\n";
 }
 
+// sketchFileDefect: what uniqsketch refuses an -o for before it writes anything.
+// The sketch file is one the build reads, a reference, a list or the tree of
+// --tree-file: under the name the build reads it by, under another spelling of the
+// path, under a second name and through a symbolic link, the file being told by
+// device and inode (isOneFile, which is asked as well about one inode number on
+// two devices). The message names -o and the input as they were given and says
+// which input it is; of a file that is two inputs it names the first, a reference
+// before a list before the tree file. Nothing under -o, another file (an earlier
+// sketch, a copy of a reference with its bytes), a link that names nothing and
+// what is no regular file have no defect: such a build writes as it did. The
+// function writes nothing.
+void testSketchFileDefect() {
+    std::cerr << "START: Test an -o that names a file the build reads... \t";
+    auto put = [](const std::string& path, const std::string& text) {
+        std::ofstream out(path);
+        out << text;
+    };
+    auto made = [](int result) {
+        assert(result == 0);
+        (void)result;
+    };
+    const std::string ref = "sfd_ref.fa", other = "sfd_other.fa", list = "sfd_list.txt", tree = "sfd_tree.tsv";
+    const std::string hard = "sfd_hard.tsv", linked = "sfd_link.tsv", dangling = "sfd_dangling.tsv", dir = "sfd_dir";
+    const std::string sketch = "sfd_sketch.tsv", copy = "sfd_copy.fa", reference = ">a reference\nACGT\n";
+    for (const std::string& f : {hard, linked, dangling, sketch, copy}) std::remove(f.c_str());
+    rmdir(dir.c_str());
+    put(ref, reference);
+    put(other, ">another\nTTTT\n");
+    put(list, other + "\n" + ref + "\n");
+    put(tree, "node_id\tname\tlevel\tparent_id\tis_leaf\tchildren\tfile_path\n");
+    const std::vector<std::string> refs = {other, ref}, lists = {list}, none;
+    auto is = [](const std::string& under, const std::string& input) {
+        return "the sketch file (-o) " + under + " is " + input + ", which this build reads; nothing was written";
+    };
+
+    // Each of the three inputs under the name the build reads it by, the second reference as the first.
+    assert(sketchFileDefect(other, refs, lists, tree) == is(other, "the reference file " + other));
+    assert(sketchFileDefect(ref, refs, lists, tree) == is(ref, "the reference file " + ref));
+    assert(sketchFileDefect(list, refs, lists, tree) == is(list, "the list file " + list));
+    assert(sketchFileDefect(tree, refs, lists, tree) == is(tree, "the tree file " + tree + " (--tree-file)"));
+    // The second of two lists. And a file that this build does not read is another file: a build without that
+    // reference, without a list, without --tree-file.
+    assert(sketchFileDefect(list, refs, {tree, list}, "") == is(list, "the list file " + list));
+    assert(sketchFileDefect(ref, {other}, lists, tree).empty());
+    assert(sketchFileDefect(list, refs, none, tree).empty());
+    assert(sketchFileDefect(tree, refs, lists, "").empty());
+
+    // Told by device and inode. Another spelling of the path, of -o and of the input.
+    made(mkdir(dir.c_str(), 0777));
+    char here[4096];
+    const bool known = getcwd(here, sizeof here) != nullptr;
+    assert(known);
+    (void)known;
+    for (const std::string& spelled : {"./" + ref, dir + "/../" + ref, std::string(here) + "/" + ref}) {
+        assert(sketchFileDefect(spelled, refs, lists, tree) == is(spelled, "the reference file " + ref));
+        assert(sketchFileDefect(ref, {other, spelled}, lists, tree) == is(ref, "the reference file " + spelled));
+    }
+    // A second name of the file, and a symbolic link to it: as -o, and as the name the build reads it by.
+    made(link(ref.c_str(), hard.c_str()));
+    made(symlink(ref.c_str(), linked.c_str()));
+    for (const std::string& name : {hard, linked}) {
+        assert(sketchFileDefect(name, refs, lists, tree) == is(name, "the reference file " + ref));
+        assert(sketchFileDefect(ref, {name}, none, "") == is(ref, "the reference file " + name));
+        assert(sketchFileDefect(ref, {other}, {name}, "") == is(ref, "the list file " + name));
+        assert(sketchFileDefect(ref, {other}, none, name) == is(ref, "the tree file " + name + " (--tree-file)"));
+    }
+    assert(sketchFileDefect(hard, {linked}, none, "") == is(hard, "the reference file " + linked));
+    // The comparison itself (isOneFile), on what stat gives. The files of a test are on one device, where one
+    // inode number is one file, so the device is changed by hand: one number on two devices is two files (a
+    // comparison by the number alone takes them for one), as two numbers on one device are.
+    struct stat one, two;
+    made(stat(ref.c_str(), &one));
+    made(stat(hard.c_str(), &two));
+    assert(isOneFile(one, two) && isOneFile(two, one));
+    two.st_dev = one.st_dev + 1;
+    assert(two.st_ino == one.st_ino && !isOneFile(one, two) && !isOneFile(two, one));
+    made(stat(other.c_str(), &two));
+    assert(two.st_dev == one.st_dev && two.st_ino != one.st_ino && !isOneFile(one, two) && !isOneFile(two, one));
+
+    // One line: a file that is two inputs is named as the first of them, reference, list, tree file.
+    assert(sketchFileDefect(ref, refs, {ref}, ref) == is(ref, "the reference file " + ref));
+    assert(sketchFileDefect(ref, {other}, {list, ref}, ref) == is(ref, "the list file " + ref));
+    assert(sketchFileDefect(ref, {hard, ref}, none, "") == is(ref, "the reference file " + hard));
+
+    // No defect. Nothing under -o yet, which is what a build is usually given.
+    assert(sketchFileDefect(sketch, refs, lists, tree).empty());
+    // Another file: an earlier sketch, and a copy of a reference, which has its bytes and is not that file.
+    put(sketch, "earlier\n");
+    put(copy, reference);
+    assert(sketchFileDefect(sketch, refs, lists, tree).empty());
+    assert(sketchFileDefect(copy, refs, lists, tree).empty());
+    // A symbolic link that names nothing, and one to another file.
+    made(symlink("sfd_no_such_file.tsv", dangling.c_str()));
+    assert(sketchFileDefect(dangling, refs, lists, tree).empty());
+    std::remove(dangling.c_str());
+    made(symlink(sketch.c_str(), dangling.c_str()));
+    assert(sketchFileDefect(dangling, refs, lists, tree).empty());
+    // What is no regular file, though the build is given it as an input too: a device, a directory.
+    assert(sketchFileDefect("/dev/null", {"/dev/null", ref}, {"/dev/null"}, "/dev/null").empty());
+    assert(sketchFileDefect(dir, {dir}, {dir}, dir).empty());
+
+    // Nothing was written: every file has the bytes it had, and the name that a link pointed at is still not there.
+    assert(slurp(ref) == reference && slurp(hard) == reference && slurp(copy) == reference);
+    assert(slurp(other) == ">another\nTTTT\n" && slurp(list) == other + "\n" + ref + "\n" && slurp(sketch) == "earlier\n");
+    assert(!fileExists("sfd_no_such_file.tsv"));
+    for (const std::string& f : {ref, other, list, tree, hard, linked, dangling, sketch, copy}) std::remove(f.c_str());
+    rmdir(dir.c_str());
+    std::cerr << "PASSED: Test an -o that names a file the build reads\n";
+}
+
 // scanFasta reads a FASTA with CRLF line endings as the same contigs: the
 // carriage return is part of the line ending, not of the header or the sequence.
 void testScanFastaLineEndings() {
@@ -3224,6 +3334,7 @@ int main() {
     testScanFastaCaseFold();
     testGzLineReader();
     testOutputProbes();
+    testSketchFileDefect();
     testScanFastaLineEndings();
     testGzipReference(cfg);
     testCandidateFile();

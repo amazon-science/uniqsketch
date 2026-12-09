@@ -1,6 +1,10 @@
 // Before any header: the readers of this tool end the run when they are refused
 // memory (MemoryUtil.hpp; FileUtil.hpp and vendor/kseq_gz.h read the name).
 #define UNIQSKETCH_READERS_END_FOR_MEMORY
+// And the line of a tree build on its references without a leaf signature says
+// what they need (buildSketch in UniqSketchUtil.hpp reads the name; querysketch
+// compiles that function as well, defines no such name and is the binary it was).
+#define UNIQSKETCH_LEAF_SUMMARY_SAYS_NEED
 
 #include <getopt.h>
 #include <sys/stat.h>
@@ -503,7 +507,38 @@ int main(int argc, char** argv) {
         }
     }
 
-    mkdir(cfg.outdir.c_str(), 0777);
+    // An -o that names a file this build reads, a reference, a list or the tree
+    // file (sketchFileDefect): the build ran and wrote its sketch over that file.
+    // Asked last of what is refused before anything is written, so that a command
+    // line that was refused before is refused as it was, and before the output
+    // directory is made, the first thing a build creates.
+    const std::string treeFileRead = treeFileGiven ? treeFileArg : std::string();
+    {
+        const std::string defect = sketchFileDefect(cfg.outfile, refFiles, listFiles, treeFileRead);
+        if (!defect.empty()) {
+            std::cerr << "Error: " << defect << "\n";
+            exit(EXIT_FAILURE);
+        }
+    }
+
+    // And asked once more when this build has made that directory. An -o whose
+    // path leads through it (-f D -o D/../list.txt, or an -o that is a symbolic
+    // link to such a path) has nothing under it until the directory is there: the
+    // question above finds no file, and the build wrote its sketch over the input
+    // as it did before the refusal. Refused here, the build takes the directory
+    // away again, so that this command line leaves nothing either. Where the
+    // directory was there already or could not be made, nothing has changed since
+    // the question above. The write probes below come after this: a path of -o
+    // that leads through a directory the build makes later does not resolve when
+    // they are made, and is refused there as a sketch file that cannot be written.
+    if (mkdir(cfg.outdir.c_str(), 0777) == 0) {
+        const std::string defect = sketchFileDefect(cfg.outfile, refFiles, listFiles, treeFileRead);
+        if (!defect.empty()) {
+            rmdir(cfg.outdir.c_str());
+            std::cerr << "Error: " << defect << "\n";
+            exit(EXIT_FAILURE);
+        }
+    }
 
     // Everything the build writes goes under -f, to -o and to -r, and none of them
     // was checked: with -o in a missing directory the build ran to the end, wrote
@@ -526,12 +561,8 @@ int main(int argc, char** argv) {
     }
     // From here on the build may write: what is under -o now, for the ending that has
     // to tell a sketch this build began from one it has not touched (leaveNoPartialIndex).
-    // And what the build reads: a reference, a list or the tree file that -o names as
-    // well is no sketch, and that ending leaves it until the build has written there.
+    // A file the build reads is not under -o by now (sketchFileDefect, above).
     buildMayWrite(cfg.outfile, cfg.outdir);
-    for (const std::string& f : refFiles) buildReads(f);
-    for (const std::string& f : listFiles) buildReads(f);
-    if (treeFileGiven) buildReads(treeFileArg);
 
     // The k-mer cardinality a tree build measures for its node levels, and the list
     // it was measured on (empty until then). The leaf level below is built over
@@ -709,7 +740,7 @@ int main(int argc, char** argv) {
                            cfg.kmerLen, cfg.threads, refFiles);
             universeFiles = refFiles;
         }
-        cfg.treeBuild = true;   // messages: a leaf without leaf signatures is not lost
+        cfg.treeBuild = true;   // messages: a leaf without leaf signatures may be reached another way
         // Per-genome carriage of every k-mer, for the nodes' carried pools
         // (NodeCarrierUtil.hpp): one pass over all genomes, sized by the index's
         // distinct k-mers. Freed once the levels are built.
@@ -939,12 +970,19 @@ int main(int argc, char** argv) {
         // group), so the message says what no sketch there holds, not that they
         // are empty.
         //
-        // One signature anywhere and the build ends as it did. A tree whose leaf
-        // sketch is empty reports its references through the level sketches
-        // (genomes too close for a leaf signature under the strict margin, which
-        // is the common case and a valid index), and one whose only signatures
-        // are within-group ones still ends with exit status 0, though querysketch
-        // takes no index without a signature in its leaf or level sketches.
+        // Nor can a tree index whose only signatures are within-group ones: a
+        // query takes its k from the level sketches and the leaf sketch and
+        // refuses an index in which none of them holds a signature, whatever the
+        // within-group sketch holds ("no sketch of the index holds a signature").
+        // That build ended with exit status 0. It ends with the error as well,
+        // in a line of its own: the first is not true of it, since a sketch
+        // under the directory does hold signatures.
+        //
+        // One signature in the leaf sketch or in a level sketch and the build
+        // ends as it did. A tree whose leaf sketch is empty reports its
+        // references through the level sketches (genomes too close for a leaf
+        // signature under the strict margin, which is the common case and a
+        // valid index).
         //
         // What a sketch holds is read from the size of its file, which only a
         // regular file has: a leaf sketch that is a device or a pipe (-o /dev/null,
@@ -956,12 +994,17 @@ int main(int argc, char** argv) {
             if (stat(path.c_str(), &st) != 0) return true;                  // no such sketch
             return S_ISREG(st.st_mode) && st.st_size == 0;
         };
-        bool noSignature = holdsNothing(cfg.outfile) && holdsNothing(groupSketchPath(cfg.outdir));
+        bool noSignature = holdsNothing(cfg.outfile);
         for (unsigned level : builtLevels)
             noSignature = noSignature && holdsNothing(cfg.outdir + "/sketch_level_" + std::to_string(level) + ".tsv");
         if (noSignature) {
-            std::cerr << "Error: no reference got a signature at any level of the tree; the sketch " << cfg.outfile
-                      << " is empty and no sketch under " << cfg.outdir << " holds a signature\n";
+            if (holdsNothing(groupSketchPath(cfg.outdir)))
+                std::cerr << "Error: no reference got a signature at any level of the tree; the sketch " << cfg.outfile
+                          << " is empty and no sketch under " << cfg.outdir << " holds a signature\n";
+            else
+                std::cerr << "Error: no reference got a signature other than within-group ones; the sketch " << cfg.outfile
+                          << " is empty and no level sketch under " << cfg.outdir << " holds a signature, and a query takes "
+                             "no index without a signature in one of them\n";
             exit(EXIT_FAILURE);
         }
     }

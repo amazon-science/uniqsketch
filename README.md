@@ -366,6 +366,20 @@ nothing. The selection parameters are recorded in `<outdir>/build_params.tsv`, w
 `querysketch --tree` reads to choose its read cutoff (see
 [querysketch](#querysketch-1)).
 
+`-o, --out=STRING` names the sketch, which a build writes late and over whatever is
+under that name. It cannot name a file the same build reads: an `-o` that is a
+reference, a list of references or the tree of `--tree-file` is refused before
+anything is written, with exit status 1 and one line, `Error: the sketch file (-o)
+<file> is the reference file <file>, which this build reads; nothing was written`
+(or `the list file <file>`, or `the tree file <file> (--tree-file)`). The file is
+told by its device and inode: another spelling of its path, a hard link and a
+symbolic link to it are refused as well, and a copy of it is another file. A path
+that leads to the file through the output directory (`-f D -o D/../list.txt`) names
+it only once that directory is there: a build that has made the directory asks once
+more, and takes the directory away again when it refuses. A build with such an `-o`
+used to run and write its sketch over that file. Only a regular file is asked about,
+so `-o /dev/null` stays what it was.
+
 `-e, --entropy=F` is the threshold of the low-complexity filter. A candidate is
 dropped when its aggregate entropy rate is at or below F: the Shannon entropies of
 its 1-mer to 5-mer spectra, taken over the whole k-mer and added up, as a share of
@@ -379,9 +393,12 @@ a threshold closer to the rate than that is taken and left to the build. The def
 0.65 is in range from k=7 to k=138253; at `-k 6`, where no rate is above 0.6051, it
 takes a smaller `-e`, and below `-k 6` the filter passes nothing at all, so `-k` is
 refused there. A negative F drops nothing and switches the filter off. A `--tree`
-build that ends without a signature at any level is an error, as a flat build with
-an empty sketch is. The tree build reads that from the sizes of its sketch files, and
-a leaf sketch that is no regular file (`-o /dev/null`) is not taken for an empty one.
+build that ends without a signature in its leaf sketch and in every level sketch is
+an error, as a flat build with an empty sketch is, also when its within-group sketch
+holds signatures: `querysketch` takes no index without a signature in the leaf
+sketch or in a level sketch. The tree build reads that from the sizes of its sketch
+files, and a leaf sketch that is no regular file (`-o /dev/null`) is not taken for
+an empty one.
 
 `--max-homopolymer=N` drops signature candidates containing a single-base run
 longer than N bp — a run of exactly N is kept, N+1 is rejected. It is off by
@@ -489,8 +506,8 @@ reference whose unique k-mers all have one gets none of its own (in a tree index
 then reported through within-group signatures or a family row, or by no query
 when it has neither, as when the thresholds join it with no other reference;
 the build's `Reachability` line and `reachability.tsv` say which, and a `--tree`
-build that ends without a signature at any level is an error, as the paragraph
-on `-e` above says). A flat build cannot report such
+build that ends without a signature in its leaf sketch and in every level sketch
+is an error, as the paragraph on `-e` above says). A flat build cannot report such
 a reference: its warning `no signatures selected from <n> unique k-mer(s)` names the run
 margin among the filters that consumed the pool, and the build's last line says what
 would reach the references without signatures, a larger `--run-margin` or none before
@@ -1420,8 +1437,9 @@ its own sketch over it. What is removed is the name under `-o`: where that is a
 symbolic link, the file it named stays and the line says so, and a removal that fails
 is said as well (`uniqsketch: could not remove <sketch> (-o), <reason>: ...`); in both
 cases the sketch is still there and must not be queried with that directory. A file
-the build reads that `-o` names too (a reference, the list, the tree of `--tree-file`)
-is no sketch and is left where it is until the build writes its sketch there. A flat
+the build reads is not under `-o` then: an `-o` that names a reference, the list or
+the tree of `--tree-file` is refused before the build writes anything (see
+[uniqsketch](#uniqsketch-1)). A flat
 build removes a sketch it has begun and leaves one it has not touched, as a tree build
 does that ends before its tree; `comparesketch` leaves its table without a row.
 
