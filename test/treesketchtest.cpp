@@ -3532,10 +3532,11 @@ void testNoMemoryEnding() {
 // what main() tells the ending as the build goes (buildMayWrite once it may write,
 // the flag once a tree build has made its tree), and what the ending says: std::cerr
 // is taken for the call and given back. Then what is under -o and is not this
-// build's to remove, or cannot be removed: a file the build reads (buildReads),
-// which the ending deleted as "this sketch"; a symbolic link, of which the name
+// build's to remove, or cannot be removed: a symbolic link, of which the name
 // goes and the file stays, as the line now says; and a sketch in a directory that
-// cannot be written, of which the ending said nothing.
+// cannot be written, of which the ending said nothing. (A file the build reads is
+// not among them: an -o that names one is refused before the build may write,
+// sketchFileDefect, which uniqsketchtest holds.)
 void testLeaveNoPartialIndex() {
     std::cerr << "START: Test what a build that ends for want of memory takes back... \t";
     const std::string sketch = "pi_sketch.tsv", dir = "pi_outdir";
@@ -3631,56 +3632,13 @@ void testLeaveNoPartialIndex() {
         rmdir("pi_dir");
     }
 
-    // A file the build reads that -o names as well is the user's and no sketch: a reference, a list, the tree of
-    // --tree-file. With the tree made it was removed, as "this sketch". It stays and nothing is said, whether -o
-    // is its own name, a second name of the file or a symbolic link to it; a file the build reads that is not
-    // the one under -o changes nothing.
-    const std::string read = "pi_read.fa", other = "pi_other.fa", reference = ">a reference\nACGT\n";
+    // A symbolic link under -o: the name is removed and the file it named stays, as the earlier sketch it was or
+    // with as much of the new one as the build wrote through the link. The line said "removed" and no more.
+    const std::string target = "pi_target.tsv";
     auto bytes = [](const std::string& path) {
         std::ifstream in(path);
         return std::string((std::istreambuf_iterator<char>(in)), {});
     };
-    put(read, reference);
-    put(other, ">another\nTTTT\n");
-    for (const int how : {0, 1, 2}) {
-        const std::string under = how == 0 ? read : sketch;
-        const int named = how == 1 ? link(read.c_str(), sketch.c_str()) : how == 2 ? symlink(read.c_str(), sketch.c_str()) : 0;
-        assert(named == 0);
-        (void)named;
-        buildMayWrite(under, dir);
-        buildReads(other);
-        assert(!buildOutputs().sketchIsRead);
-        buildReads(read);
-        assert(buildOutputs().sketchIsRead);
-        buildOutputs().treeMade = true;
-        assert(ending().empty() && there(under) && bytes(read) == reference && bytes(under) == reference);
-        if (how) std::remove(sketch.c_str());
-    }
-    // Once the build has written its sketch there, as the command line asked, what is there is that sketch.
-    buildMayWrite(read, dir);
-    buildReads(read);
-    buildOutputs().treeMade = true;
-    put(read, "this build's sketch, where the reference was\n");
-    assert(ending() == "uniqsketch: removed pi_read.fa (-o): the tree this build made in pi_outdir (-f) is not a whole "
-                       "index, and a query given that directory with this sketch would have read the two as one\n");
-    assert(!there(read));
-    // An earlier sketch under -o beside a file the build reads goes as before, and buildMayWrite puts the answer down.
-    put(sketch, "earlier\n");
-    buildMayWrite(sketch, dir);
-    buildReads(other);
-    buildOutputs().treeMade = true;
-    assert(ending() == tree && !there(sketch));
-    put(read, reference);
-    buildMayWrite(read, dir);
-    buildReads(read);
-    buildMayWrite(read, dir);
-    assert(!buildOutputs().sketchIsRead);
-    std::remove(read.c_str());
-    std::remove(other.c_str());
-
-    // A symbolic link under -o: the name is removed and the file it named stays, as the earlier sketch it was or
-    // with as much of the new one as the build wrote through the link. The line said "removed" and no more.
-    const std::string target = "pi_target.tsv";
     auto linkTo = [&](const std::string& to) {
         const int linked = symlink(to.c_str(), sketch.c_str());
         assert(linked == 0);

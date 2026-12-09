@@ -105,9 +105,12 @@ Four stages, so that a failure says what moved:
   CLI    command lines of the three tools that have to be refused, and beside them
          ones that have to be taken as before, a build that ended in a fault and
          has to complete, and tree builds that run to their last file and have to
-         end with exit status 1, having selected no signature: exit status,
-         message and what was written; what a flat build says of a reference
-         that it leaves without a signature, with --run-margin and without it; and
+         end with exit status 1, having selected no signature or none but
+         within-group ones: exit status, message and what was written; an -o
+         that names a file the build reads, which has to be refused with that
+         file as it was and nothing written; what a flat build says of a reference
+         that it leaves without a signature, with --run-margin and without it;
+         what a tree build says of those it leaves without a leaf signature; and
          what a tree build with --run-margin selects for H6 and H7 (the block
          before main(); main() of a tool is in no suite).
 A failed INDEX check means the build changed and the samples no longer test what
@@ -4178,9 +4181,16 @@ def cli_entropy_threshold(bindir, work):
     The other side of that error: tree builds, -e and --max-homopolymer at their defaults, whose leaf sketch is
     empty and that have to end with exit status 0, as they did. With the driver's options, one of a genome under
     three names, whose signatures are those of the node in a level sketch (the common case: genomes too close for a
-    leaf signature), and one of three genomes that have within-group signatures and no other. And two that leave
-    two level sketches of which one is of no byte, the second and the first: the error is for a tree without a
-    signature in any sketch, and a build that looked at one level sketch would end these with it.
+    leaf signature). And two that leave two level sketches of which one is of no byte, the second and the first:
+    the error is for a tree without a signature in its leaf sketch and in every level sketch, and a build that
+    looked at one level sketch would end these with it.
+
+    Between the two, a tree build of three genomes that have within-group signatures and no other, with the
+    driver's options. It ended with exit status 0, and a query takes no such index: it has to end with exit
+    status 1 and a line of its own, the first one not being true of it (a sketch under the directory holds
+    signatures), behind the files it wrote; and a query of what it left has to be refused, which is what the line
+    says. The same three genomes under a tree whose first level joins all three, built with their within-group
+    signatures, have to end with exit status 0: one signature in a level sketch, and the build ends as it did.
 
     The error again where the output directory holds no sketch file (two genomes too close for a leaf signature
     under a tree that does not join them: no level sketch is built and no within-group one): a sketch that is not
@@ -4248,18 +4258,22 @@ def cli_entropy_threshold(bindir, work):
                 fh.write(">%s%s synthetic\n" % (genome, "_%d" % (i + 1) if i else "") +
                          "".join(seq[j:j + 70] + "\n" for j in range(0, len(seq), 70)))
 
-    def no_leaf_signature(name, genomes, what, holds, options=BUILD):
+    def tree_build(name, genomes, options=BUILD):
         """A tree build of `genomes` ((name, sequence or sequences)...) with the driver's options, or with `options`:
-        exit status 0, no "Error:" line, a leaf sketch of no byte, and `holds` (given the bytes of the level sketches,
-        the coarsest level first, and of the within-group sketch, -1 where the build wrote none)."""
+        its exit status, its "Error:" lines, and the bytes of its sketches (sketch_sizes)."""
         for genome, sequences in genomes:
             write_genome(genome, sequences)
         with open(os.path.join(work, CLI, "list_%s.txt" % name), "w") as fh:
             fh.write("".join("%s/%s.fa\n" % (CLI, genome) for genome, _ in genomes))
         rc, said, _ = cli_run(bindir, work, name, "uniqsketch", options + listed[:-1] + ["@%s/list_%s.txt" % (CLI, name)])
-        sizes = sketch_sizes(name)
+        return rc, [line for line in said.split("\n") if line.startswith("Error:")], sketch_sizes(name)
+
+    def no_leaf_signature(name, genomes, what, holds, options=BUILD):
+        """That build has to end with exit status 0, no "Error:" line, a leaf sketch of no byte, and `holds` (given
+        the bytes of the level sketches, the coarsest level first, and of the within-group sketch, -1 where the
+        build wrote none)."""
+        rc, errors, sizes = tree_build(name, genomes, options)
         levels = [n for f, n in sizes.items() if f.startswith("sketch_level_")]
-        errors = [line for line in said.split("\n") if line.startswith("Error:")]
         check("CLI", "-", "a tree build of %s%s ends as it did: exit status 0 and no error, with a leaf sketch of no byte and %s" %
               (" and ".join(", ".join(genome for genome, _ in genomes).rsplit(", ", 1)),
                "" if options is BUILD else " with " + " ".join(options), what),
@@ -4283,10 +4297,34 @@ def cli_entropy_threshold(bindir, work):
             seq = gen_fixture.substitute(seq, at)
         return seq
     decoy = substituted(wc, 40)
-    no_leaf_signature("only_group", [("gW", wc + z), ("gV", wc), ("gU", decoy + z)],
-                      "level sketches of no byte, its only signatures being within-group ones (gW = WC Z, gV = WC and gU = WC' Z, "
-                      "WC' being WC with a substitution every %d bases)" % KMER,
-                      lambda levels, group: bool(levels) and not any(levels) and group > 0)
+    # Such a build ended with exit status 0, and a query takes no index without a signature in its leaf sketch or in
+    # a level sketch: an error, in a line of its own, with the files it wrote left as they are.
+    rc, errors, sizes = tree_build("only_group", [("gW", wc + z), ("gV", wc), ("gU", decoy + z)])
+    want = "Error: no reference got a signature other than within-group ones; the sketch %s/only_group/sketch_uniq.tsv is " \
+           "empty and no level sketch under %s/only_group/outdir holds a signature, and a query takes no index without a " \
+           "signature in one of them" % (CLI, CLI)
+    levels = [n for f, n in sizes.items() if f.startswith("sketch_level_")]
+    written = [f for f in ("tree_index.tsv", "build_params.tsv", "leaves.tsv", "reachability.tsv")
+               if cli_file(work, "only_group", "outdir/" + f)]
+    check("CLI", "-", "a tree build of gW, gV and gU, whose only signatures are within-group ones (gW = WC Z, gV = WC and "
+          "gU = WC' Z, WC' being WC with a substitution every %d bases), is an error: exit status 1 and the one line "
+          "\"%s\", behind a leaf sketch and level sketches of no byte, a within-group sketch that holds signatures and "
+          "the tree, the parameters, the leaves and the reachability table it wrote" % (KMER, want),
+          rc == 1 and errors == [want] and sizes.get("sketch_uniq.tsv") == 0 and bool(levels) and not any(levels) and
+          sizes.get("sketch_group.tsv", -1) > 0 and len(written) == 4,
+          "exit %d; %s; bytes of its sketches: %s; %d of the 4 other files written" %
+          (rc, " | ".join(errors)[:400] if errors else "no \"Error:\" line", ", ".join("%s %d" % item for item in sizes.items()),
+           len(written)))
+    # What the line says of a query: the tree query of that directory with that sketch is refused.
+    index = "%s/only_group" % CLI
+    rc, said, left = cli_run(bindir, work, "only_group_query", "querysketch", ["-t", "2", "--tree=%s/outdir" % index, "--ref",
+                             "%s/sketch_uniq.tsv" % index, "--r1", "reads/S01_X2.fq", "--out", "@OUT@/out.tsv"])
+    want = "Error: no sketch of the index holds a signature: %s/outdir, %s/sketch_uniq.tsv" % (index, index)
+    errors = [line for line in said.split("\n") if line.startswith("Error:")]
+    check("CLI", "-", "a query of what that build left is refused, as the build's line says: exit status 1 and the one "
+          "line \"%s\", no table written" % want, rc == 1 and errors == [want] and not left,
+          "exit %d; %s; written: %s" %
+          (rc, " | ".join(errors)[:400] if errors else "no \"Error:\" line", ", ".join(left) or "nothing"))
     # Two level sketches of which one is of no byte. The same three genomes under four thresholds, the first of
     # which joins all three, and without within-group signatures: the node of all three has signatures in the first
     # level sketch (k-mers over Z, which it holds against no other node), and the level of gW and gV beside gU has
@@ -4295,6 +4333,14 @@ def cli_entropy_threshold(bindir, work):
                       "two level sketches of which the first alone holds signatures (the node of all three; no within-group sketch)",
                       lambda levels, group: len(levels) == 2 and levels[0] > 0 and levels[1] == 0 and group == -1,
                       ["--tree=40000,12000,4000,300", "--no-group-signatures"] + BUILD[2:])
+    # The same build with its within-group signatures, which is the build of only_group with one signature in a
+    # level sketch: it ends as it did. An error for every tree with an empty leaf sketch and within-group signatures
+    # would end it with exit status 1.
+    no_leaf_signature("level_and_group", [("gW", wc + z), ("gV", wc), ("gU", decoy + z)],
+                      "two level sketches of which the first alone holds signatures, and a within-group sketch that holds "
+                      "signatures: one signature in a level sketch, and the within-group ones are no error",
+                      lambda levels, group: len(levels) == 2 and levels[0] > 0 and levels[1] == 0 and group > 0,
+                      ["--tree=40000,12000,4000,300"] + BUILD[2:])
     # And the other way round. hC is two sequences, WC with a substitution every 81 bases from base 40 and from base
     # 20; hA1 and hA2 are both WC Z. The tree is read (--tree-file): hA1 and hA2 under a node at its second level, hC
     # and that node under the root. With the largest member as a node's representative the root is represented by
@@ -4377,6 +4423,70 @@ def cli_entropy_threshold(bindir, work):
           "exit %d; the table %s; the threshold %s; the query of the index %s" %
           (rc, "is the same" if table == plain else "differs or is missing", "said" if want in said else "not said",
            "says none" if quiet else "says one"))
+
+
+LEAF_SUMMARY = "%s of %s references hold no leaf signatures; they need within-group signatures or a family row to be reported at all"
+
+
+def cli_leaf_summary(work):
+    """CLI: what a tree build says of the references that it leaves without a leaf signature.
+
+    One line, when it has written its leaf sketch: "N of M references hold no leaf signatures; they need
+    within-group signatures or a family row to be reported at all". The build selects its within-group signatures
+    after that, and then scans what each reference can be reported through (its "Reachability:" line and
+    reachability.tsv), so the line says what such references need, and the scan which of them have it. The line
+    said that they "are reachable only through within-group signatures and family rows": of a reference, too, that
+    the Reachability line of the same build then counted among those with nothing at any level, and in a build
+    that ends with exit status 1 because no query takes its index.
+
+    Nothing is run here. The line is read from what the tree builds of cli_entropy_threshold said that leave a
+    reference without a leaf signature, and N and M from the reachability.tsv that each of them wrote. Among those
+    references there have to be some with within-group signatures, some with a family row alone and some with
+    nothing at any level, and among the builds some that end with an "Error:" line and some that end without one:
+    the words are the same in each. The end of a build is told by that line alone: the "Runtime(sec)" line, the
+    last of a build that completes, is printed by a tool built with OpenMP and by no other. The build of two
+    unrelated genomes there (leaf_to_device) selects leaf signatures for both and has to say no such line. Its
+    sketch goes to /dev/null, where the scan finds none to count, so its reachability.tsv gives both references
+    no leaf signature and is not read.
+    """
+    names = ("same_genome", "level_and_group", "first_level", "second_level", "only_group", "no_sketch_file",
+             "entropy_below_ceiling", "homopolymer_1", "homopolymer_1_near", "entropy_low", "entropy_off")
+    wrong, have, ends = [], {}, {}
+    for name in names:
+        log, table = os.path.join(work, CLI, name + ".log"), os.path.join(work, CLI, name, "outdir", "reachability.tsv")
+        if not (os.path.exists(log) and os.path.exists(table)):
+            wrong.append("%s: no log of it, or no reachability.tsv" % name)
+            continue
+        with open(log, errors="replace") as fh:
+            lines = [line for line in fh.read().splitlines() if line.strip()]
+        rows = tsv(table)
+        leaf, status = rows[0].index("leaf_signatures"), rows[0].index("status")
+        without = [r[status] for r in rows[1:] if r[leaf] == "0"]
+        want = LEAF_SUMMARY % (len(without), len(rows) - 1)
+        said = [i for i, line in enumerate(lines) if "references hold no leaf signatures" in line]
+        scan = [i for i, line in enumerate(lines) if line.startswith("Reachability: ")]
+        if not without or len(said) != 1 or lines[said[0]] != want or len(scan) != 1 or said[0] > scan[0]:
+            wrong.append("%s: %s, where \"%s\" was to be said once, before the one Reachability line" %
+                         (name, " | ".join("\"%s\"" % lines[i] for i in said) or "no such line", want))
+        for s in without:
+            have[s] = have.get(s, 0) + 1
+        end = "an Error line" if lines and lines[-1].startswith("Error: ") else "another line"
+        ends[end] = ends.get(end, 0) + 1
+    quiet = os.path.join(work, CLI, "leaf_to_device.log")
+    if not os.path.exists(quiet):
+        wrong.append("leaf_to_device: no log of it")
+    else:
+        with open(quiet, errors="replace") as fh:
+            if "references hold no leaf signatures" in fh.read():
+                wrong.append("leaf_to_device: says such a line")
+    check("CLI", "-", "a tree build that leaves references without a leaf signature says once, before its Reachability line, "
+          "\"%s\", N and M as its reachability.tsv counts them: %d builds of the command lines above (%s), whose references "
+          "without a leaf signature have within-group signatures, a family row alone or nothing at any level, and which end "
+          "with an error or without one; the tree build of two unrelated genomes with -o /dev/null says no such "
+          "line" % (LEAF_SUMMARY % ("N", "M"), len(names), ", ".join(names)),
+          not wrong and all(have.get(s) for s in ("group", "family", "none")) and sorted(ends) == ["an Error line", "another line"],
+          "; ".join(wrong) or "references without a leaf signature by their status in reachability.tsv: %s; last lines of the builds: %s" %
+          (", ".join("%s %d" % item for item in sorted(have.items())), ", ".join("%s %d" % item for item in sorted(ends.items()))))
 
 
 def cli_no_signature(bindir, work):
@@ -4950,6 +5060,172 @@ def cli_query_sketches(bindir, work):
               "exit %d; %d Error line(s): %s; written: %s" % (rc, len(got), " | ".join(got)[:300], ", ".join(left) or "nothing"))
 
 
+# What uniqsketch says of an -o that names a file the build reads: -o as it was given, and which input the file is,
+# named as it was given ("the reference file <file>", "the list file <file>", "the tree file <file> (--tree-file)").
+SKETCH_IS_INPUT = "Error: the sketch file (-o) %s is %s, which this build reads; nothing was written"
+
+
+def cli_sketch_names_input(bindir, work):
+    """CLI: an -o that names a file the build reads is refused before anything is written.
+
+    A build writes its sketch over whatever -o names. With -o on a reference, on the list or on the tree of
+    --tree-file, a build that came to its sketch wrote the sketch over that file (a flat build and a tree build
+    with -o on the list did so with exit status 0), and one that ended without a signature left the file at 0
+    bytes. The refusal is in uniqsketch's main(), which no suite calls: one line that names -o, says which input
+    the file is and names that input, both as they were given, and exit status 1.
+
+    Each command line has a directory of its own, cli/<name>, with copies of the three genomes of 300 bases
+    (tiny_build), a list of the copies and a copy of the tree of their tree build, and nothing else; -f and -r
+    point into it. After a refusal the directory has to hold what it held: every file with its bytes and the time
+    it was last written, a link as the link it was, and no new name (no output directory, no stat file, nothing
+    left of a probe).
+
+    - The kinds of build and of input: a tree build with -o on a reference of its list and on the list; a tree
+      build from a tree file with -o on a reference, on the list and on the tree file; a flat build with -o on a
+      reference given on the command line and on the list; a --cluster build with -o on a reference; a tree build
+      with -o on a gzip reference.
+    - The file is told by device and inode: -o as another spelling of the reference's path, as a second name of
+      the file (a hard link) and as a symbolic link to it. The message names -o as given. (Its absolute path is
+      held on the function, in uniqsketchtest, and not here: a tool takes no option value with a blank in it, so
+      a check that gives -o the path of the work directory fails wherever that path has one.)
+    - A path of -o that leads to the file through the output directory, which is not there until the build makes
+      it (-f D -o D/../T2.fa). Such a path has nothing under it when the build asks first, so the build asks once
+      more when it has made the directory, and takes the directory away again when it refuses: -o on a reference,
+      on the list and on the tree file through that directory, and as a symbolic link to such a path. (A build
+      that asked before it made the directory alone went on and wrote its sketch over the file.)
+    - What was refused before is refused as it was: a tree file with a threshold too few, which is the last thing
+      asked before the first write, with -o on the list, ends with the tree file's line and no word of -o.
+    - What is no such file builds as before: -o on a name that is not there yet, and -o on a copy of a reference,
+      which has the reference's bytes and is another file. Each has to end with exit status 0 and leave under -o
+      the leaf sketch of the tree build of the three genomes (variants/tiny_tree), every input as it was.
+    """
+    with open(os.path.join(work, "variants", TINY_TREE, "sketch_uniq.tsv"), "rb") as fh:
+        tiny_sketch = fh.read()
+    genomes = ("T1", "T1s", "T2")
+    flat = [o for o in BUILD if not o.startswith(("--tree", "--node-carriers"))]
+    tree_file = ["--tree-file=@OUT@/tree.tsv"]
+    listed, given = ["@@OUT@/list.txt"], ["@OUT@/%s.fa" % g for g in genomes]
+
+    def ran(name, options, under, inputs, setup=None):
+        """One build on copies of its own under cli/<name>, with -o `under`: its exit status, its Error lines, the
+        names under cli/<name> that are gone, new, changed or written again, and what the directory holds now."""
+        out = os.path.join(CLI, name)
+        top = os.path.join(work, out)
+        shutil.rmtree(top, ignore_errors=True)
+        os.makedirs(top)
+        for g in genomes:
+            shutil.copy(os.path.join(work, "tiny", g + ".fa"), top)
+        with open(os.path.join(top, "list.txt"), "w") as fh:
+            fh.write("".join("%s/%s.fa\n" % (out, g) for g in genomes))
+        shutil.copy(os.path.join(work, "variants", TINY_TREE, "outdir", "tree_index.tsv"), os.path.join(top, "tree.tsv"))
+        if setup is not None:
+            setup(top, out)
+        before = holds(top)
+        log = os.path.join(work, CLI, name + ".log")
+        arguments = options + ["-t", "2", "-o", under, "-f", "@OUT@/outdir", "-r", "@OUT@/db.tsv"] + inputs
+        rc = run([os.path.join(bindir, "uniqsketch")] + [a.replace("@OUT@", out) for a in arguments], work, log)
+        with open(log, errors="replace") as fh:
+            errors = [line for line in fh.read().splitlines() if line.startswith("Error")]
+        now = holds(top)
+        return rc, errors, sorted(n for n in set(before) | set(now) if before.get(n, 0) != now.get(n, 0)), now
+
+    def refused(name, what, options, under, inputs, is_input, setup=None, how="is refused before anything is written"):
+        out = os.path.join(CLI, name)
+        rc, errors, changed, _ = ran(name, options, under, inputs, setup)
+        want = SKETCH_IS_INPUT % (under.replace("@OUT@", out), is_input.replace("@OUT@", out))
+        check("CLI", "-", "%s %s: exit status 1 and the one line \"%s\", every file of its directory as it was and "
+              "nothing new there" % (what, how, want),
+              rc == 1 and errors == [want] and not changed,
+              "exit %d; %d Error line(s): %s; %d name(s) gone, new, changed or written again: %s" %
+              (rc, len(errors), " | ".join(errors)[:300], len(changed), ", ".join(changed[:6])))
+
+    refused("o_reference_tree", "a tree build with -o on a reference of its list", BUILD,
+            "@OUT@/T2.fa", listed, "the reference file @OUT@/T2.fa")
+    refused("o_list_tree", "a tree build with -o on its list", BUILD,
+            "@OUT@/list.txt", listed, "the list file @OUT@/list.txt")
+    refused("o_reference_tree_file", "a tree build from a tree file with -o on a reference", BUILD + tree_file,
+            "@OUT@/T1.fa", listed, "the reference file @OUT@/T1.fa")
+    refused("o_list_tree_file", "a tree build from a tree file with -o on the list", BUILD + tree_file,
+            "@OUT@/list.txt", listed, "the list file @OUT@/list.txt")
+    refused("o_tree_tree_file", "a tree build from a tree file with -o on that file", BUILD + tree_file,
+            "@OUT@/tree.tsv", listed, "the tree file @OUT@/tree.tsv (--tree-file)")
+    refused("o_reference_flat", "a flat build of references given on the command line with -o on one of them", flat,
+            "@OUT@/T2.fa", given, "the reference file @OUT@/T2.fa")
+    refused("o_list_flat", "a flat build with -o on its list", flat,
+            "@OUT@/list.txt", listed, "the list file @OUT@/list.txt")
+    refused("o_reference_cluster", "a --cluster build with -o on a reference (T1s, which is T1 with one substitution)",
+            flat + ["--cluster=300"], "@OUT@/T1s.fa", listed, "the reference file @OUT@/T1s.fa")
+
+    def gzipped(top, out):
+        with open(os.path.join(top, "T2.fa"), "rb") as fh:
+            fasta = fh.read()
+        os.remove(os.path.join(top, "T2.fa"))
+        with open(os.path.join(top, "T2.fa.gz"), "wb") as fh:
+            fh.write(gzip.compress(fasta))
+        with open(os.path.join(top, "list.txt"), "w") as fh:
+            fh.write("%s/T1.fa\n%s/T1s.fa\n%s/T2.fa.gz\n" % (out, out, out))
+    refused("o_reference_gzip", "a tree build with -o on a gzip reference", BUILD,
+            "@OUT@/T2.fa.gz", listed, "the reference file @OUT@/T2.fa.gz", gzipped)
+
+    # The same file under another name: told by device and inode, and -o named as it was given.
+    refused("o_reference_spelling", "a tree build with -o on another spelling of a reference's path", BUILD,
+            "@OUT@/../o_reference_spelling/./T2.fa", listed, "the reference file @OUT@/T2.fa")
+    refused("o_reference_hard_link", "a tree build with -o on a second name of a reference (a hard link)", BUILD,
+            "@OUT@/sketch_uniq.tsv", listed, "the reference file @OUT@/T2.fa",
+            lambda top, out: os.link(os.path.join(top, "T2.fa"), os.path.join(top, "sketch_uniq.tsv")))
+    refused("o_reference_link", "a tree build with -o on a symbolic link to a reference", BUILD,
+            "@OUT@/sketch_uniq.tsv", listed, "the reference file @OUT@/T2.fa",
+            lambda top, out: os.symlink("T2.fa", os.path.join(top, "sketch_uniq.tsv")))
+
+    # A path that leads to the file through the output directory (-f), which no command line here has made: nothing
+    # is under such a path until the build makes that directory, so the build asks once more when it has made it,
+    # and takes it away again. A build that asked before it made the directory alone wrote its sketch over the file.
+    through = "is refused once the build has made that directory, and the directory is taken away again"
+    refused("o_reference_through_outdir", "a tree build with -o on a path that leads to a reference through the output "
+            "directory, which is not there yet,", BUILD,
+            "@OUT@/outdir/../T2.fa", listed, "the reference file @OUT@/T2.fa", how=through)
+    refused("o_list_through_outdir", "a tree build with -o on a path that leads to its list through the output "
+            "directory, which is not there yet,", BUILD,
+            "@OUT@/outdir/../list.txt", listed, "the list file @OUT@/list.txt", how=through)
+    refused("o_tree_through_outdir", "a tree build from a tree file with -o on a path that leads to that file through "
+            "the output directory, which is not there yet,", BUILD + tree_file,
+            "@OUT@/outdir/../tree.tsv", listed, "the tree file @OUT@/tree.tsv (--tree-file)", how=through)
+    refused("o_link_through_outdir", "a tree build with -o on a symbolic link to a path that leads to a reference "
+            "through the output directory, a link that names nothing until that directory is there,", BUILD,
+            "@OUT@/sketch_uniq.tsv", listed, "the reference file @OUT@/T2.fa",
+            lambda top, out: os.symlink("outdir/../T2.fa", os.path.join(top, "sketch_uniq.tsv")), how=through)
+
+    # What was refused before is refused as it was: the tree file is asked before -o is.
+    name = "o_list_tree_refused"
+    out = os.path.join(CLI, name)
+    rc, errors, changed, _ = ran(name, [BUILD[0].rsplit(",", 1)[0]] + BUILD[1:] + tree_file, "@OUT@/list.txt", listed)
+    want = "Error: --tree-file %s/tree.tsv: " % out
+    reason = "with 2 threshold(s) in --tree the leaves are at level 2"
+    check("CLI", "-", "a tree build from a tree file with a threshold too few and -o on its list is refused for the tree "
+          "file, as before, and not for -o: exit status 1, the one line \"%s... %s\", nothing written" % (want, reason),
+          rc == 1 and len(errors) == 1 and errors[0].startswith(want) and reason in errors[0] and not changed,
+          "exit %d; %d Error line(s): %s; %d name(s) gone, new, changed or written again: %s" %
+          (rc, len(errors), " | ".join(errors)[:300], len(changed), ", ".join(changed[:6])))
+
+    # What is no file the build reads builds as before.
+    def built(name, what, under, setup=None):
+        rc, errors, changed, now = ran(name, BUILD, "@OUT@/" + under, listed, setup)
+        sketch = now.get(under)
+        inputs = [n for n in changed if n in ("list.txt", "tree.tsv") or n.endswith(".fa")]
+        check("CLI", "-", "%s builds as before: exit status 0 and no error, under -o the leaf sketch of the tree build of "
+              "the three genomes of %d bases, the references and the list as they were" % (what, TINY),
+              rc == 0 and not errors and bool(tiny_sketch) and sketch is not None and sketch[0] == tiny_sketch and
+              not [n for n in inputs if n != under] and "outdir" in now,
+              "exit %d; %s; the sketch under -o %s; inputs gone, changed or written again: %s" %
+              (rc, errors[-1] if errors else "no \"Error\" line",
+               "is the same" if sketch is not None and sketch[0] == tiny_sketch else "differs or is missing",
+               ", ".join(n for n in inputs if n != under) or "none"))
+
+    built("o_new", "a tree build with -o on a name that is not there yet", "sketch_uniq.tsv")
+    built("o_copy", "a tree build with -o on a copy of a reference, which has its bytes and is another file,", "copy.fa",
+          lambda top, out: shutil.copy(os.path.join(top, "T2.fa"), os.path.join(top, "copy.fa")))
+
+
 def cli_no_memory(bindir, work):
     """CLI: a build or a comparison that asks for memory no machine has ends with one line and exit status 1.
 
@@ -4970,10 +5246,11 @@ def cli_no_memory(bindir, work):
       there is a level it goes without), is removed and said to be, and a query of what is left is refused;
     - a comparison on two threads: one line that names the filter each thread has, and no row in the table.
 
-    A fifth holds what the ending may not take back: the same tree build three times, with -o on a file the
-    build reads (a reference, the list, the tree of --tree-file). The tree is made and the run ends with the
-    line; the file is the user's and no sketch, and it is there with its bytes (it was removed, as "this
-    sketch").
+    A fifth holds what the ending does not meet: the same tree build three times, with -o on a file the
+    build reads (a reference, the list, the tree of --tree-file). Such an -o is refused before the build may
+    write (cli_sketch_names_input), so the run ends with the line of that refusal and asks for no filter:
+    the file is there with its bytes and the earlier index is whole, no file of it removed or written. (The
+    build ran, made its tree and ended for want of memory, and the ending was told to leave that file.)
 
     Three more hold the requests that are not a filter's, which the limit alone refuses:
 
@@ -5111,8 +5388,9 @@ def cli_no_memory(bindir, work):
     with open(os.path.join(work, "list.txt")) as fh:
         listed = fh.read().split()
     kept = []
-    for what, file in (("a reference", "U.fa"), ("the list", "list.txt"), ("the tree of --tree-file", "tree_index.tsv")):
-        earlier_index(work, name)
+    for what, file, is_input in (("a reference", "U.fa", "the reference file %s"), ("the list", "list.txt", "the list file %s"),
+                                 ("the tree of --tree-file", "tree_index.tsv", "the tree file %s (--tree-file)")):
+        top = earlier_index(work, name)
         shutil.rmtree(os.path.join(work, given), ignore_errors=True)
         os.makedirs(os.path.join(work, given))
         shutil.copy(os.path.join(work, "genomes", "U.fa"), os.path.join(work, given))
@@ -5120,27 +5398,23 @@ def cli_no_memory(bindir, work):
         with open(os.path.join(work, given, "list.txt"), "w") as fh:
             fh.write("".join((given + "/U.fa" if f == "genomes/U.fa" else f) + "\n" for f in listed))
         under = os.path.join(given, file)
-        with open(os.path.join(work, under), "rb") as fh:
-            was = fh.read()
+        before = holds(os.path.join(work, given)), holds(top)
         tree = ["--tree-file=%s/tree_index.tsv" % given] if file == "tree_index.tsv" else []
         rc, said = run_limited("uniqsketch", BUILD + tree + ["-t", "1", "-b", bits, "-o", under, "-f", out + "/outdir",
                                                              "-r", out + "/db.tsv", "@%s/list.txt" % given],
                                "%s_%s" % (name, file.split(".")[0]))
-        ok, got = told(said, " of tree level 0")
-        there = os.path.exists(os.path.join(work, under))
-        if there:
-            with open(os.path.join(work, under), "rb") as fh:
-                there = fh.read() == was
-        taken = ("uniqsketch: removed %s (-o)" % under) in said
-        made = "tree_index.tsv" in os.listdir(os.path.join(work, out, "outdir")) and \
-            not [f for f in os.listdir(os.path.join(work, out, "outdir")) if f.startswith("sketch_")]
-        kept.append((rc == 1 and ok and there and not taken and made,
-                     "%s: exit %d, %d Error line(s), the file %s%s, the tree %s" %
-                     (what, rc, len(got), "is there with its bytes" if there else "IS GONE OR ANOTHER",
-                      "; its removal is said" if taken else "", "made" if made else "not made")))
+        got = errors(said)
+        want = SKETCH_IS_INPUT % (under, is_input % under)
+        now = holds(os.path.join(work, given)), holds(top)
+        kept.append((rc == 1 and got == [want] and now == before,
+                     "%s: exit %d, %d Error line(s): %s; the file and the other inputs %s, the earlier index %s" %
+                     (what, rc, len(got), " | ".join(got)[:300],
+                      "are as they were" if now[0] == before[0] else "ARE NOT AS THEY WERE",
+                      "is whole, no file of it removed or written" if now[1] == before[1] else "is not as it was")))
     check("CLI", "-", "a tree build with -b %s whose -o names a file the build reads (a reference, the list, the tree of "
-          "--tree-file), into a copy of the index's directory: exit status 1 and the line of the filter of tree level 0, "
-          "the tree made; the file is no sketch and stays, with its bytes, and no removal of it is said" % bits,
+          "--tree-file), into a copy of the index's directory, is refused before it asks for memory or makes its tree: "
+          "exit status 1 and the one line of that -o, none of the filter of tree level 0; the file has its bytes and "
+          "the earlier index is whole, no file of it removed or written" % bits,
           all(ok for ok, _ in kept), "; ".join(("" if ok else "NOT SO: ") + what for ok, what in kept))
 
     name = "no_memory_compare"
@@ -5307,12 +5581,14 @@ def cli_checks(bindir, work, G, R, reads, far):
     cli_option_values(bindir, work, G)
     cli_flat_build_values(bindir, work)
     cli_entropy_threshold(bindir, work)
+    cli_leaf_summary(work)
     cli_no_signature(bindir, work)
     cli_entropy_with_run_margin(bindir, work, G, far)
     cli_tree_twice(bindir, work)
     cli_seeded_bytes(bindir, work, G)
     cli_compare_inputs(bindir, work, G)
     cli_build_unreadable(bindir, work)
+    cli_sketch_names_input(bindir, work)
     cli_no_memory(bindir, work)
 
 

@@ -320,7 +320,6 @@ struct BuildOutputs {
     std::string outdir;                 // -f
     bool sketchWasThere = false;        // was anything under -o when the build began,
     struct stat sketchWas;              // and what
-    bool sketchIsRead = false;          // it is a file this build reads (buildReads)
     bool treeMade = false;              // a tree build has made its tree, which it writes next
 };
 inline BuildOutputs& buildOutputs() {
@@ -337,22 +336,7 @@ inline void buildMayWrite(const std::string& sketch, const std::string& outdir) 
     outputs.sketch = sketch;
     outputs.outdir = outdir;
     outputs.sketchWasThere = stat(sketch.c_str(), &outputs.sketchWas) == 0;
-    outputs.sketchIsRead = false;
     outputs.treeMade = false;
-}
-
-/**
- * A file this build reads: a reference, a list of them, the tree of --tree-file.
- * Told after buildMayWrite, for the one that stands under -o as well, by that name
- * or by another (a link): it is the user's and no sketch, and the ending leaves it
- * where it is for as long as the build has not written there (leaveNoPartialIndex).
- */
-inline void buildReads(const std::string& path) {
-    BuildOutputs& outputs = buildOutputs();
-    struct stat read;
-    if (outputs.sketchWasThere && stat(path.c_str(), &read) == 0 && read.st_dev == outputs.sketchWas.st_dev &&
-        read.st_ino == outputs.sketchWas.st_ino)
-        outputs.sketchIsRead = true;
 }
 
 /**
@@ -383,11 +367,11 @@ inline void buildReads(const std::string& path) {
  * a whole index, stays, as it does in a tree build that ends before its tree.
  * What is under -o and is not a regular file (a pipe, /dev/null) stays as well.
  *
- * So does a file the build reads, as long as the build has not written there
- * (buildReads): a reference, a list or the tree of --tree-file that is named by -o
- * too is no sketch of any index, and the ending removed it, tree made, as "this
- * sketch". Nothing is said of it. Once the build has written its sketch over it,
- * as the command line asked, what is there is that sketch and goes like any other.
+ * A file the build reads is not under -o when the ending comes: an -o that names
+ * a reference, a list or the tree of --tree-file is refused before the build may
+ * write (sketchFileDefect, UniqSketchUtil.hpp). While a build still ran with such
+ * an -o, the ending was told the files the build reads and left one that stood
+ * under -o until the build had written its sketch there.
  *
  * What is removed is the name under -o. Where that is a symbolic link, the file it
  * named stays, as the earlier sketch it was or with as much of the new one as the
@@ -403,7 +387,6 @@ inline void leaveNoPartialIndex() {
     const bool begun = !outputs.sketchWasThere || now.st_size != outputs.sketchWas.st_size ||
                        now.st_mtime != outputs.sketchWas.st_mtime;
     if (!outputs.treeMade && !begun) return;
-    if (outputs.sketchIsRead && !begun) return;
     const bool link = lstat(outputs.sketch.c_str(), &name) == 0 && S_ISLNK(name.st_mode);
     const bool removed = std::remove(outputs.sketch.c_str()) == 0;
     const char* const why = removed ? "" : std::strerror(errno);
