@@ -370,7 +370,7 @@ L_crlf_flat_S22	flat:crlf_all	S22_mix.fq	-	0	=F_mix_S22	a leaf sketch with CR LF
 # wide_leaf: the leaf sketch of 40 MB (a seventh field in the lines of X2), above the size from which the loader before
 # this one read a sketch in two byte ranges when it had the threads; the driver compares the three log_ files.
 L_wide_t1_S01	wide_leaf	S01_X2.fq	-t 1	0	=S01_X2	a leaf sketch of 40 MB at one thread: the table of the index as built
-L_wide_t2_S01	wide_leaf	S01_X2.fq	-	0	=S01_X2	the same at two threads, where the leaf sketch was read in one byte range as at one thread: the same table, and the log_ file of one thread
+L_wide_t2_S01	wide_leaf	S01_X2.fq	-t 2	0	=S01_X2	the same at two threads, where the leaf sketch was read in one byte range as at one thread: the same table, and the log_ file of one thread
 L_wide_t8_S01	wide_leaf	S01_X2.fq	-t 8	0	=S01_X2	the same at eight threads, where it was read in two byte ranges: the same table, and the lines of that log_ file
 # The run margin. run_off and run_on are the genomes but H6 and H7 and the pair H1 and H2 (gen_fixture.py: one
 # sequence but for two runs, of three bases in one where the other has four) built without and with uniqsketch
