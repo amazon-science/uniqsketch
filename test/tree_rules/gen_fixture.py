@@ -121,9 +121,10 @@ RUN_MARGIN = 4                      # the --run-margin their two runs are made f
 RUN_SITES = (5000, 9500)            # where the runs are written into block Hp
 # The 17 are the genomes of list.txt but H6 and H7, which list_run.txt leaves out. Those two differ by a run
 # themselves, of RUN bases against RUN + 1, and a build with --run-margin=RUN_MARGIN selects for neither a
-# signature across it (measured; no check holds it): with them in the list, the lines of the genomes other than
-# H1 and H2 would not be the lines they were, which is what run_tree_rules.py holds the builds of list_run.txt
-# to (run_margin_checks). No case joins the run margin with that pair.
+# signature across it: with them in the list, the lines of the genomes other than H1 and H2 would not be the
+# lines they were, which is what run_tree_rules.py holds the builds of list_run.txt to (run_margin_checks).
+# What such a build selects for that pair is held on a build of list.txt (cli_run_margin_pair there). No case
+# joins the run margin with the pair: that build is not queried.
 RUN_LIST_WITHOUT = ["H6", "H7"]
 
 

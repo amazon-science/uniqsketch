@@ -73,7 +73,12 @@ differs by one base of two runs (gen_fixture.py, which says why those two are
 left out of the list), without the option and with it. Without it each
 of the pair has signatures at both runs, and one read of the other that lost a
 base of a run puts a row on it; with it the signatures such a read shows are in
-no sketch of the index, leaf, node or within-group, and the row is gone. A last
+no sketch of the index, leaf, node or within-group, and the row is gone. What
+the option selects for H6 and H7 is held on a build of the 19 genomes with it,
+which the last stage makes (cli_run_margin_pair): no sketch of that build has a
+k-mer of either across the run in which the two differ, and the leaf signatures
+of each are those of the index less the ones that a read of the other shows
+after one base of that run gained or lost. A last
 block runs the flat query, which lives in querysketch's main(): the leaf sketch
 queried without --tree, for the flat breadth floor and --breadth, and the sketch
 of a uniqsketch --cluster build of the same genomes, queried with reads of a
@@ -101,9 +106,10 @@ Four stages, so that a failure says what moved:
          ones that have to be taken as before, a build that ended in a fault and
          has to complete, and tree builds that run to their last file and have to
          end with exit status 1, having selected no signature: exit status,
-         message and what was written; and what a flat build says of a reference
-         that it leaves without a signature, with --run-margin and without it (the
-         block before main(); main() of a tool is in no suite).
+         message and what was written; what a flat build says of a reference
+         that it leaves without a signature, with --run-margin and without it; and
+         what a tree build with --run-margin selects for H6 and H7 (the block
+         before main(); main() of a tool is in no suite).
 A failed INDEX check means the build changed and the samples no longer test what
 they claim; the ROWS and RULE failures that follow it are consequences.
 
@@ -3099,6 +3105,10 @@ RUN_BASES = {"H6": gen_fixture.RUN, "H7": gen_fixture.RUN + 1}      # the bases 
 # expected.tsv says which).
 RUN_SIGNATURES = {"H6": 71, "H7": 72}
 KNOWN_HITS = 69
+# What a build with --run-margin=gen_fixture.RUN_MARGIN selects, in figures: the leaf signatures of either genome,
+# which are the 670 and 671 of the index less the RUN_SIGNATURES above (cli_run_margin_pair says why, and holds
+# the one build of the test that has the option and the two genomes to them).
+RUN_MARGIN_SIGNATURES = {"H6": 599, "H7": 599}
 # case, the genome sequenced, its relative, the bases of the run in the reads named for an error
 RUN_CASES = [("S44_H6_T7", "H6", "H7", RUN_BASES["H6"] + 1), ("S45_H7_T6", "H7", "H6", RUN_BASES["H7"] - 1),
              ("S46_H6_T5", "H6", "H7", RUN_BASES["H6"] - 1), ("S47_H7_T8", "H7", "H6", RUN_BASES["H7"] + 1),
@@ -3122,6 +3132,21 @@ def run_pair(G):
     far = {n: {p: G[n][p:p + KMER] for p in range(len(G[n]) - KMER + 1) if far_from(G[n][p:p + KMER], kmers[other])}
            for n, other in (("H6", "H7"), ("H7", "H6"))}
     return kmers, far
+
+
+def one_base_off(seq, least):
+    """The k-mers, on either strand, that a read of a sequence shows after one base gained or lost in a single-base
+    run of `least` bases or more: every such run of the sequence made one base longer and one base shorter, and
+    each k-mer of the sequence so edited that holds a base of the run. Some of them are k-mers of the sequence as
+    it stands: those that begin or end in the run, unless it is the whole of a lengthened run that they begin or
+    end with."""
+    shown = set()
+    for m in re.finditer(r"(.)\1{%d,}" % (least - 1), seq):
+        before, behind = seq[max(0, m.start() - KMER + 1):m.start()], seq[m.end():m.end() + KMER - 1]
+        for bases in (len(m.group(0)) + 1, len(m.group(0)) - 1):
+            edited = before + m.group(1) * bases + behind
+            shown.update(edited[i:i + KMER] for i in range(len(edited) - KMER + 1))
+    return shown | set(gen_reads.revcomp(k) for k in shown)
 
 
 def runs(seq):
@@ -4424,7 +4449,96 @@ def cli_no_signature(bindir, work):
           b["rc"] == 0 and b["sketched"] == ["U"] and sorted(b["warned"]) == warnings and b["last"] == [last], got(b))
 
 
-def cli_entropy_with_run_margin(bindir, work):
+def cli_run_margin_pair(work, G, far, name, options):
+    """CLI: what a tree build of the fixture's genomes with --run-margin selects for H6 and H7 (the build cli/<name>).
+
+    The builds of list_run.txt hold the option on a pair made for it and leave H6 and H7 out (gen_fixture.py says
+    why). This build, made for the two lines of build_params.tsv, is of list.txt: the one build of the test that
+    has the option and those two genomes, which differ by a run of six bases against seven. Without the option
+    each has as leaf signatures its k-mers that are two substitutions or more from every k-mer of the other
+    (`far`, to which index_checks holds the index), and 71 and 72 of them hold the run: H6's are what a read of H7
+    shows after one base lost from its run, H7's what a read of H6 shows after one base gained in its run, the
+    hits behind S45 and S44. Both runs have gen_fixture.RUN_MARGIN bases or more, so with that margin the build
+    has to select none of them, and it has to refuse nothing else of the two genomes. What a read of the other
+    shows after such an error is made here from the two sequences, for every run of that length or more
+    (one_base_off), and the leaf signatures of each have to be the k-mers of `far` that are none of those, all of
+    them, each at its position, and no other k-mer: 599 for each, the 670 and 671 less the ones that hold the
+    run. Neither genome reaches the quota, so the build chooses nothing there; and the threshold that the command
+    line gives with -e is below the default, so it refuses no k-mer that the default admits, and the default
+    refuses none of `far`.
+
+    The margin is in every selection of a build, and the lines of a node are k-mers of its representative: the
+    index has lines across the run in each of its level sketches, those of the node of the two at the levels
+    where it is scored and those of the two leaves at the level where each stands alone. So no line of any sketch
+    of the build may be a k-mer of either genome that holds the run, whatever reference the line names.
+
+    The pair of list_run.txt has runs of three bases against four, and a base gained in a run of three is below
+    the margin: the builds of that list refuse for a base lost alone. H7's signatures across the run are refused
+    for a base gained in a run inside the k-mer, and a uniqsketch that does not ask about one passes every other
+    check of this test.
+
+    Nothing here follows the number of a leaf or of a node, or the order of a sketch's lines: a leaf signature is
+    taken by the name of its reference and its position, a line across the run by its k-mer. The build has the
+    two threads of cli_command whatever the driver is given. No query is made of the build, so what S44 and S45
+    give on an index with the margin is not held, and neither is what another margin than this one selects.
+    """
+    n = gen_fixture.RUN_MARGIN
+    # The positions of either genome whose k-mer holds the run and a base on either side of it.
+    at_run = {g: range(gen_fixture.RUN_AT + RUN_BASES[g] - KMER + 1, gen_fixture.RUN_AT) for g in RUN_BASES}
+    # What the build has to select for each, as {position: k-mer}, and the positions that the option takes from
+    # `far`, which have to be the ones that hold the run, by their number and by where they lie.
+    want, taken = {}, {}
+    for own, other in (("H6", "H7"), ("H7", "H6")):
+        shown = one_base_off(G[other], n)
+        want[own] = {p: k for p, k in far[own].items() if k not in shown}
+        taken[own] = sorted(set(far[own]) - set(want[own]))
+    figures = all(len(want[g]) == RUN_MARGIN_SIGNATURES[g] and len(taken[g]) == RUN_SIGNATURES[g] and
+                  taken[g] == sorted(p for p in far[g] if p in at_run[g]) for g in far)
+
+    def lines(top, sketch):
+        return tsv(os.path.join(top, sketch)) if os.path.exists(os.path.join(top, sketch)) else None
+
+    # The leaf signatures that the build has for each, by the name on the line, as (position, k-mer), and the
+    # positions at which they are not what is wanted: no signature, another k-mer, a signature too many.
+    built, index = os.path.join(work, CLI, name), os.path.join(work, "idx")
+    leaf = lines(built, "sketch_uniq.tsv") or []
+    got = {g: [(int(r[5]), r[0]) for r in leaf if r[2] == g] for g in far}
+    at = {g: dict(got[g]) for g in far}
+    differ = {g: sorted(p for p in set(want[g]) | set(at[g])
+                        if p not in want[g] or at[g].get(p) not in (want[g][p], gen_reads.revcomp(want[g][p]))) for g in far}
+    exact = all(len(got[g]) == len(at[g]) and not differ[g] for g in far)
+    # The k-mers of either genome that hold the run, on either strand, and the lines of each sketch that are one:
+    # the leaf sketch, the level sketches, the within-group sketch (None: no such file).
+    across = set(G[g][p:p + KMER] for g in RUN_BASES for p in at_run[g])
+    across |= set(gen_reads.revcomp(k) for k in across)
+    sketches = ["sketch_uniq.tsv"] + [os.path.join("outdir", f) for f in QUERY_FILES if f.startswith("sketch_level_")] + \
+               [os.path.join("outdir", "sketch_group.tsv")]
+
+    def held(top):
+        return [None if rows is None else sum(1 for r in rows if r[0] in across) for rows in (lines(top, f) for f in sketches)]
+
+    here, there = held(built), held(index)
+    check("CLI", "-", "a tree build of the genomes with %s: the leaf signatures of H6 and of H7 are the k-mers of each that "
+          "are two substitutions or more from every k-mer of the other, less those that a read of the other shows after "
+          "one base gained or lost in a run of %d bases or more, all of them, each at its position, and no other k-mer, "
+          "which is %s, those left out being the ones that hold the run in which the two differ; and no line of a sketch "
+          "of the build (leaf sketch, level sketches, within-group sketch) is a k-mer of either that holds that run, "
+          "where the index has such lines in its leaf sketch and in each of its level sketches" %
+          (" ".join(options), n, " and ".join("%d of %d for %s" % (RUN_MARGIN_SIGNATURES[g], RUN_MARGIN_SIGNATURES[g] +
+                                                                    RUN_SIGNATURES[g], g) for g in sorted(far))),
+          figures and exact and all(c == 0 for c in here) and all(there[:-1]),
+          "%s; lines that are a k-mer across the run, in the leaf sketch, the level sketches and the within-group sketch: "
+          "%s in the build, %s in the index" %
+          ("; ".join("%s: %d leaf signatures at %d positions, %d position(s) at which they differ from the %d expected%s "
+                     "(the %d such k-mers less %d, %d of which hold the run)" %
+                     (g, len(got[g]), len(at[g]), len(differ[g]), len(want[g]),
+                      (": %s" % ",".join(map(str, differ[g][:8]))) if differ[g] else "", len(far[g]), len(taken[g]),
+                      sum(1 for p in taken[g] if p in at_run[g])) for g in sorted(far)),
+           ", ".join("no file" if c is None else str(c) for c in here),
+           ", ".join("no file" if c is None else str(c) for c in there)))
+
+
+def cli_entropy_with_run_margin(bindir, work, G, far):
     """CLI: -e and --run-margin on one command line. Each has its checks above, and none of them gives both.
 
     uniqsketch's main() looks at the two values one after the other and writes the two lines of build_params.tsv
@@ -4435,6 +4549,9 @@ def cli_entropy_with_run_margin(bindir, work):
     does today, the order of the lines and of the messages included: without them a main() that left out the line
     of the threshold where the margin is on, wrote the two lines in the other order, or said the refusal of the
     margin only where nothing was refused before it, passed every check.
+
+    The tree build is also the one build of the test that has the margin and the genomes H6 and H7, which
+    list_run.txt leaves out, and a third check holds what it selects for those two (cli_run_margin_pair).
     """
     n = gen_fixture.RUN_MARGIN
     options = ["-e", "0.3", "--run-margin=%d" % n]
@@ -4446,6 +4563,7 @@ def cli_entropy_with_run_margin(bindir, work):
           "the lines \"entropy 0.3\" and \"run_margin %d\" after it, in that order" % (" ".join(options), n),
           rc == 0 and got == want.encode(),
           "exit %d; build_params.tsv: %s" % (rc, (got or b"none").decode(errors="replace").replace("\n", " | ")))
+    cli_run_margin_pair(work, G, far, "entropy_run_margin", options)
     options = ["-e", "1", "--run-margin=1"]
     first = "uniqsketch: -e 1 %s\n" % (NO_KMER_PASSES % (KMER, "0.996893", KMER))
     second = "uniqsketch: --run-margin must be 0 (off) or at least 2 and less than k (%d): the bases of the shortest run " \
@@ -5179,7 +5297,7 @@ def cli_no_memory(bindir, work):
           "the tool starts in %d kB; %s" % (starts, "; ".join(("" if ok else "NOT SO: ") + what for ok, what in ends)))
 
 
-def cli_checks(bindir, work, G, R, reads):
+def cli_checks(bindir, work, G, R, reads, far):
     """The checks of this block: the K_ cases among the queries, then every command line, in WORKDIR/cli."""
     cli_samples_without_kmers(R, reads)
     cli_query_sketches(bindir, work)
@@ -5190,7 +5308,7 @@ def cli_checks(bindir, work, G, R, reads):
     cli_flat_build_values(bindir, work)
     cli_entropy_threshold(bindir, work)
     cli_no_signature(bindir, work)
-    cli_entropy_with_run_margin(bindir, work)
+    cli_entropy_with_run_margin(bindir, work, G, far)
     cli_tree_twice(bindir, work)
     cli_seeded_bytes(bindir, work, G)
     cli_compare_inputs(bindir, work, G)
@@ -5316,7 +5434,7 @@ def main():
         stale_levels_rule(R)
         group_line_checks(work, R)
         damaged_checks(work, R, refused)
-        cli_checks(bindir, work, G, R, cli_reads)
+        cli_checks(bindir, work, G, R, cli_reads, ix["far"])
 
     failed = [c for c in checks if not c[3]]
     for stage, case, what, ok, detail in checks:
