@@ -110,7 +110,10 @@ jobs:
     # sample; none of them changed a result, and none was visible to the matrix
     # above. -fno-sanitize-recover makes an undefined-behaviour report fatal, so
     # the exit status of `make test` is the verdict. -O1 keeps the instrumented
-    # suites to a few minutes.
+    # suites to a few minutes. An instrumented tool cannot start under a limit
+    # on its address space, and the nine checks of the rule-stack test that set
+    # one are left out: the job runs 812 of that test's 821 checks (counted on
+    # tools built with these flags and g++ 7.3.1, December 2026).
     name: ASan + UBSan
     runs-on: ubuntu-latest
     env:

@@ -2127,7 +2127,11 @@ def index_digest(work, path):
     The index is built from relative paths, so two builds of one source are expected
     to give the same lines whatever the machine or compiler, under one standard
     library (at 99d4462, 9 of the 11 lines differed between the runtimes of GCC 7.3.1
-    and GCC 10.5, the query tables being the same); `diff` of two such files names
+    and GCC 10.5, the query tables being the same; the library that a tool loads
+    decides, not its compiler: on the validation machine, in December 2026, tools
+    built with GCC 10.5 load the libstdc++ of g++ 7.3.1 and write its index, and
+    write another with GCC 10.5's own library linked statically, the one that
+    tools built with GCC 11.2 write with theirs); `diff` of two such files names
     what differs.
     """
     idx = os.path.join(work, "idx")

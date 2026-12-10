@@ -317,9 +317,9 @@ A list of files containing file names in each row can be passed with @ prefix.
                         --exact) estimate distances [2000]. A hash stands for 1/N of a genome's k-mers (2 500
                         of 5 Mb at 2000, 250 at 20000). Another N can give another tree, hence another
                         index (see below); keep N below the distinct k-mers of the smallest reference
-      --min-margin=N    min Hamming distance of signatures to other references (1=off, 2) [1; 2 with --tree]
+      --min-margin=N    min Hamming distance of signatures to other refs (1=off, 2) [1; 2 with --tree]
       --max-homopolymer=N  drop signatures with a homopolymer run > N bp (0=off) [0]
-      --strict-margin   enforce --min-margin as a hard requirement (no margin-1 fallback) [on with --tree unless --min-margin=1]
+      --strict-margin   enforce --min-margin as a hard requirement (no margin-1 fallback; may yield fewer signatures) [on with --tree unless --min-margin=1]
       --run-margin=N    drop signatures that a read of another reference shows after one base gained or lost in
                         a single-base run of N bp or more of that reference (0=off; N from 2 to k-1; see below) [0]
       --circular        references are circular: also take the k-1 k-mers spanning each contig's end-to-start join
@@ -327,8 +327,8 @@ A list of files containing file names in each row can be passed with @ prefix.
       --node-carriers=N fill a tree node's signature quota, when its node-unique k-mers leave it short,
                         from k-mers carried by up to N genomes outside the node (recorded; the query
                         sets them aside when a carrier is present) [min(50, leaves/10); 0=off]
-      --node-representative=WHICH  the member a tree node's signatures come from: central (the one
-                        whose node-unique k-mers the other members carry) or largest [central]
+      --node-representative=WHICH  the member a tree node's signatures come from: central (the one whose
+                        node-unique k-mers the other members carry) or largest [central]
       --discard-candidates  remove each reference's candidate file (<name>.cand, .carried under -f) once its
                         signatures are selected; they are scratch for the build and no query reads them
       --sensitive       sets sensitivity parameter c to 100 (an explicit -c wins)
@@ -388,8 +388,9 @@ the rate stays below 1: at most 0.9969 at k=81 and 0.9457 at k=31. A threshold a
 that highest rate would drop every candidate, and `uniqsketch` refuses it for the
 `-k` in use before it reads a reference (`-e 1`, or `-e 0.9969` at k=81); a build
 with it used to run to an index without a signature. The refusal begins a millionth
-of a millionth above the rate, which is more than the rounding of the sums comes to:
-a threshold closer to the rate than that is taken and left to the build. The default
+of a millionth of that rate above it, which is more than the rounding of the sums
+comes to: a threshold closer to the rate than that is taken and left to the build.
+The default
 0.65 is in range from k=7 to k=138253; at `-k 6`, where no rate is above 0.6051, it
 takes a smaller `-e`, and below `-k 6` the filter passes nothing at all, so `-k` is
 refused there. A negative F drops nothing and switches the filter off. A `--tree`
@@ -440,9 +441,12 @@ signatures lose over 5 %, the worst 16.9 %), and on its 280 mixtures one of the 
 contaminants reported as a strain at 0.01 % is lost, a row that stood on one read;
 no row is gained.
 
-What a cap buys is not known. No read set at hand shows a gain from one: the
-mixtures are simulated without insertions or deletions, so they read every run as
-the assembly has it, and in the one real sample looked at (SRR061226, a human gut
+What a cap buys was measured for a cap of 8 on simulated reads that carry run-length
+errors (below); for a cap of 6, for real reads and for the 5493 genomes it is not
+known. Neither the validation mixtures nor the one real
+sample looked at shows a gain from one: the mixtures are simulated without
+insertions or deletions, so they read every run as the assembly has it, and in
+that sample (SRR061226, a human gut
 metagenome of 100-base reads, on a multi-species index of 720 references) the 513
 signatures with a run of 7 or more of the three strains reported with one hit a
 signature or more (of eight) collected 0.98 of the hits of their neighbours without
@@ -459,6 +463,22 @@ instead of 13 are left with a family row only). No row of either 280-mixture swe
 is gained or lost; the counts move (60 and 61 of the 280 tables are byte-identical).
 Whether those signatures mislead on real reads was not measured either, and no
 index of the 5493 genomes or of several species was built with a cap of 8.
+
+On simulated reads that carry run-length errors at the rates of real reads of a
+phage, the reads of "Choosing N" under `--run-margin` below, a cap of 8 was measured
+outside the repository (2 December 2026): one *E. coli* genome alone at about 165 to
+185x, 8 genomes. Over the 8 there are 17 false strain rows on the 120-genome tree
+index built without a cap and 8 on the one built with `--max-homopolymer=8` (10 of
+the 17 gone, one new), 65 and 51 on the 1000-genome indexes (15 gone, one new); the
+column "false strain rows left" of the table there has what `--run-margin` leaves of
+the same 17 and 65. The measurement reaches no further. It has no index with a cap
+of 6 and none of the 5493 genomes with a cap; its two indexes with a cap alone were
+built and queried with the tools of commit `b85ff9b`, which is before
+`--run-margin`, and not with the tools as they are; its reads are simulated and, for
+these figures, of one draw of the errors; and the rates of their errors are measured
+ones for runs of up to 7 bases alone: for runs of 8 bases or more, from which a read
+shows the runs of 9 or more that a cap of 8 refuses, they rest on one run of 10
+bases of the phage, interpolated below it and assumed above.
 
 The filter applies wherever signatures are selected, so it covers clustered
 (`--cluster`) builds and every level of a `--tree` build on the same terms.
@@ -757,9 +777,19 @@ signatures drawn from them, 56 references carried no signature of any kind at an
 level, and 10x of pure MG1655 gave an empty table. So beside each node's pool of
 node-unique k-mers the build writes a second pool: the representative's k-mers that
 occur once in it, are carried by at least half the node's members (one of them not
-the representative) and by at most `--node-carriers` genomes outside the node
-(default `min(50, leaves/10)`: 50 on a thousand genomes or more, 12 on 120, 0 on
-8). The node's signatures are selected from the first pool exactly as before; only
+the representative) and, as the build counts them, by at most `--node-carriers`
+genomes outside the node (default `min(50, leaves/10)`: 50 on a thousand genomes or
+more, 12 on 120, 0 on 8). The build's count is an estimate, taken from a counting
+Bloom filter over every genome's distinct k-mers: above the number of genomes that
+hold a k-mer where counters collide, and below it where a genome's own filter took
+the k-mer for one already counted. So a few lines of the level sketches name more
+carriers than the cap: 22 of the 49941 lines that name carriers on the 120 genomes
+(13 to 16, the cap being 12), 130 of 474326 on the 1000 and 160 of 2526497 on the
+5493 (51 to 63 and 51 to 90, the cap being 50). The carriers of a line are not that
+estimate: they are found exactly and written in full, the query counts the signature
+for its node only when each of them is absent, and no wrong row is known to come
+from such a line. The node's signatures are selected from the first pool exactly as
+before; only
 when they fall short of `-c` is the remainder selected from the second, under the
 same margin, entropy and spread rules, and each such signature is recorded with
 its carriers in the level sketch's seventh column. Filling a shortfall rather than
@@ -1348,15 +1378,21 @@ In short: flat for full resolution on a reference set small enough to query
 directly, `--tree` for full resolution with the search narrowed, and `--cluster`
 only when you accept representative-level answers.
 
-**`--max-homopolymer`, `--min-margin` and `--run-margin`.** All three are meant
-to harden signatures against read errors and are described in detail above;
+**`--max-homopolymer`, `--min-margin` and `--run-margin`.** All three are
+described in detail above. `--min-margin` and `--run-margin` harden signatures
+against read errors, and `--max-homopolymer` is meant to;
 `--run-margin` is off by default, and the table under it says what each value
 cost and removed on the validation sets. `--max-homopolymer` is off by
 default and no value is recommended: a cap of 6 costs 3.2 % of the leaf signatures
 of the 120-genome *E. coli* index and one of 39 detections at 0.01 %, far more
-k-mer positions in AT-rich genomes, and no read set has shown what it buys; a cap
+k-mer positions in AT-rich genomes, and neither the validation mixtures nor the one
+real sample looked at has shown what it buys; a cap
 of 8 removes the runs of 9 bases or more alone and gained or lost no row of the 120-
-and 1000-genome sweeps. `--min-margin=2 --strict-margin` is the default for `--tree`
+and 1000-genome sweeps; on simulated reads that carry run-length errors the index
+with a cap of 8 had 8 false strain rows where the one without had 17 on the 120
+genomes, and 51 where it had 65 on the 1000 (one measurement; the section above
+gives it with what it does not reach).
+`--min-margin=2 --strict-margin` is the default for `--tree`
 builds; add it to flat builds too when your references include close relatives,
 since it removes the error-driven cross-hits that otherwise appear at the 0.01–0.1%
 level whenever one relative is abundant.
@@ -1408,17 +1444,26 @@ a thread or memory of its own, ends the run itself with its own line (`libgomp: 
 creation failed: Resource temporarily unavailable`, `libgomp: Out of memory allocating
 16 bytes`) and exit status 1, and nothing of what follows is done then. A file that
 the C++ library cannot open for want of memory is to the tool a file that is not
-there, except where a reference is sized. The run then ends with the line of a file
-that is missing, cannot be written or is not what the build wrote (`Error: reference
-file not found: ...`, `Error: could not write ...`, `Error: <file>: not a uniqsketch
-candidate file`) and exit status 1, with nothing of what follows done; or, where the
+there, except where a reference is sized: there the run ends with the general line,
+for a plain reference as for a gzip one. Elsewhere the run ends with the line of a
+file that is missing, cannot be written or is not what the build wrote (`Error:
+reference file not found: ...`, `Error: could not write ...`, `Error: <file>: not a
+uniqsketch candidate file`) or, where the list of references is opened for its
+names, with `Error: no reference files provided.`, and exit status 1, with nothing
+of what follows done; or, where the
 file is one the build wrote and reads back line by line, the build goes on without
 what was in it and can end with exit status 0 and another index. A tree build of 8
-gzip genomes on one thread opens 99 files so: refused each in turn, it ended with
-the tool's line for 15, with such a line of a file for 59, and completed with the
+gzip genomes on one thread, without `-e` and `--run-margin`, opens 99 files so:
+refused each in turn, it ended with
+the tool's line for 15, with one of these lines for 59, and completed with the
 whole index for 18 and with another for 7, as before (a level sketch or the leaf
 sketch of 0 bytes, or a group sketch, ancestor signatures or a reachability table
-that are not the whole index's). A line of a list, or of a file the build reads
+that are not the whole index's). With `-e 0.9 --run-margin=4` it opens 101,
+`build_params.tsv` once more for the line of each option, and ended in these ways
+for 15, 61, 18 and 7. The same 8 genomes as plain files gave the same counts: there
+the 15 that are opened for a reference's size end with the tool's line as well, 7 of
+them after the tree is written, where the build used to complete with the whole index.
+A line of a list, or of a file the build reads
 back, that the C++ library is refused the room for ends that file there, as if it
 had no more lines, and nothing is said either (a list with a line of 96 MB in a
 process that may have 128 MB: both tools go on with the references before that line
@@ -1427,6 +1472,10 @@ memory it was given cannot be had after all says nothing. A tree build that ends
 with the tool's
 line after it has written its tree leaves `tree_index.tsv`, `build_params.tsv`,
 `leaves.tsv`, the level sketches it has finished and its candidate files in `-f`,
+and from its node levels on a `node_representatives.tsv` that is not whole while
+they last (0 bytes in builds of the rule-stack test's 19 genomes that a limit on the
+address space ended there, December 2026; a build with
+`--node-representative=largest` writes none),
 none of which a query reads without the leaf sketch, and removes the sketch under
 `-o`, its own or an earlier build's, saying so (`uniqsketch: removed <sketch> (-o):
 the tree this build made in <directory> (-f) is not a whole index, ...`): beside that
@@ -1477,9 +1526,14 @@ too close to separate reliably.
 how many distinct signatures carried the hits. Many hits concentrated on one or two
 signatures suggests cross-mapping or a repeat, rather than genuine presence. Raising
 `-s, --rcutoff`, enabling `--solid`, or rebuilding with `--min-margin=2` all reduce
-this class of false positive. `--max-homopolymer` is not known to: the 11 false rows
+this class of false positive. `--max-homopolymer` is not known to do so where the
+reads carry no run-length error: the 11 false rows
 of the 1000- and 5493-genome *E. coli* sweeps rest on 193 signatures, of which 2
-hold a run of 7 bases or more.
+hold a run of 7 bases or more. On simulated reads that carry such errors the index
+with a cap of 8 had 8 false strain rows where the one without had 17 on the 120
+genomes, and 51 where it had 65 on the 1000, in one measurement; the section on the
+option gives it with what it does not reach, and the table under `--run-margin` has
+what that option leaves of the same 17 and 65.
 
 ## Dependencies
 

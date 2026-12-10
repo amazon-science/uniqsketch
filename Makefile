@@ -32,9 +32,10 @@ OPENMP = -fopenmp
 # be replaced whole: the sanitizer job of .github/workflows/ci.yml gives its -O1
 # with CXX and passes OPTFLAGS=-fopenmp, so that no -O3 follows the -O1.
 OPTFLAGS = $(CXXFLAGS) $(OPENMP)
-# At -O1 the seven suites take 13 to 14 s longer to compile than without
-# optimisation and 22 to 25 s less to run; at -O2 they take 28 to 30 s longer to
-# compile and 25 to 27 s less to run (g++ 7.3.1, four CPUs).
+# When -O1 was set for the seven suites (73415d0, 29 November 2026; g++ 7.3.1,
+# four CPUs) they took 13 to 14 s longer to compile at -O1 than without
+# optimisation and 22 to 25 s less to run, and at -O2 28 to 30 s longer to
+# compile and 25 to 27 s less to run. The suites have grown since.
 TESTFLAGS ?= -O1
 PREFIX ?= /usr/local
 
