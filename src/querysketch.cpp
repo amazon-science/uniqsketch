@@ -1225,7 +1225,7 @@ int main(int argc, char* const argv[]) try {
     if (!validateFile(cfg.r1, "read file r1")) die = true;
     if (!cfg.r2.empty() && !validateFile(cfg.r2, "read file r2")) die = true;
     if (!sketchThere(cfg.ref, "sketch reference file")) die = true;
-    // zlib reads plain text and gzip and passes anything else through as it is.
+    // GzInput reads plain text and gzip and passes anything else through as it is.
     for (const std::string* f : {&cfg.r1, &cfg.r2}) {
         const char* format = f->empty() ? nullptr : unsupportedCompression(*f);
         if (format) {

@@ -191,46 +191,33 @@ bool compareFiles(const std::string& path1, const std::string& path2) {
 }
 
 /**
- * Does zlib say that the gzip file open as `fp` is cut short, to a reader that
- * takes `len` bytes a read behind gzbuffer(zbuf) (0: zlib's own size), asks
- * gzerror after every read, as zlib.h has it, and gzErrorAtEnd where the reads
- * end? What a reader of the tools has to say of the same file read the same way.
- * The file is closed.
+ * Does the tools' reader (GzInput.hpp) say that the file open as `fp` did not end
+ * as a gzip stream ends, to a caller that takes `len` bytes a read behind a buffer
+ * of `zbuf` bytes of the file (0: the reader's own size) and asks error() where
+ * the reads end, as the readers of the tools do? The file is closed.
+ *
+ * The tests that sweep the cut points asked zlib's gz functions this and, of a
+ * zlib that could not tell a stream cut where its buffer is full from a whole one
+ * (1.3.2), expected nothing. The reader inflates the file itself, so they expect
+ * the refusal of every cut with every zlib.
  */
-inline bool zlibReportsCut(gzFile fp, unsigned zbuf, unsigned len) {
+inline bool readerReportsCut(GzInput* fp, unsigned zbuf, unsigned len) {
     if (!fp) return false;
-    if (zbuf) gzbuffer(fp, zbuf);
+    if (zbuf) fp->buffer(zbuf);
     std::vector<char> text(len);
+    while (fp->read(text.data(), len) > 0) {}
     int code = Z_OK;
-    while (code == Z_OK && gzread(fp, text.data(), len) > 0) gzerror(fp, &code);
-    if (code == Z_OK) gzErrorAtEnd(fp, &code);
-    gzclose(fp);
+    fp->error(&code);
+    GzInput::close(fp);
     return code != Z_OK;
 }
 
 /**
- * Can this zlib tell a gzip stream cut where its buffer is full from a whole one?
- * `whole` is a complete gzip file: read to its end and asked again, with the
- * end-of-file mark cleared, zlib up to 1.3.1 and zlib-ng say nothing of it, and
- * "unexpected end of file" of a stream cut there. zlib 1.3.2 says that of both,
- * so the tests that sweep the cut points expect nothing of a cut file with it.
- */
-inline bool zlibTellsCutAtFullBuffer(const std::string& whole) {
-    gzFile fp = gzopen(whole.c_str(), "rb");
-    if (!fp) return false;
-    char text[4096];
-    while (gzread(fp, text, sizeof text) > 0) {}
-    gzclearerr(fp);
-    gzread(fp, text, 1);
-    int code = Z_OK;
-    gzerror(fp, &code);
-    gzclose(fp);
-    return code == Z_OK;
-}
-
-/**
  * Where to cut the gzip file `path` of `size` bytes to meet a reader that fills
- * buffers of `fill` bytes of text behind gzbuffer(zbuf) (0: zlib's own size): the
+ * buffers of `fill` bytes of text behind a buffer of `zbuf` bytes of the file (0:
+ * its own size). The loaded zlib's gzread is asked, behind gzbuffer(zbuf), which
+ * is the one place where a gz function is still called for reading: the tools'
+ * reader fills its buffers as the gzread of zlib 1.2.7 did (GzInput.hpp). The
  * length at which zlib has taken the bytes for each of the first `fills` buffers,
  * which is where the file, cut, ends as a buffer is full, the `around` lengths on
  * either side of each, and the file's last `around` lengths. From the longest to

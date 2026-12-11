@@ -30,6 +30,20 @@ target_link_libraries(querysketch PRIVATE ZLIB::ZLIB Threads::Threads)
 
 add_executable(comparesketch src/comparesketch.cpp)
 target_link_libraries(comparesketch PRIVATE ZLIB::ZLIB)
+# comparesketch alone is compiled with GCC's --param inline-unit-growth=25 where
+# the compiler's own value is lower and none is given with CMAKE_CXX_FLAGS, as
+# the Makefile does it and says why: 20 with g++ 7.3.1, which otherwise leaves
+# the step ntHashIterator takes once a k-mer out of the loops over a reference's
+# k-mers; 40 with GCC 10.5, which gets nothing.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND NOT CMAKE_CXX_FLAGS MATCHES "inline-unit-growth")
+    execute_process(COMMAND ${CMAKE_CXX_COMPILER} -Q --help=params
+                    OUTPUT_VARIABLE GCC_PARAMS ERROR_QUIET)
+    if(GCC_PARAMS MATCHES "inline-unit-growth[^0-9\n]*([0-9]+)")
+        if(CMAKE_MATCH_1 LESS 25)
+            target_compile_options(comparesketch PRIVATE --param=inline-unit-growth=25)
+        endif()
+    endif()
+endif()
 
 if(OpenMP_CXX_FOUND)
     target_link_libraries(uniqsketch PRIVATE OpenMP::OpenMP_CXX)

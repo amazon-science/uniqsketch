@@ -25,17 +25,57 @@
 #include "kseq_gz.h"
 
 /**
+ * Why a reference that kseq has read was not read to its end, as scanFasta says it
+ * ("<file>: unexpected end of file (truncated or corrupt file?)"), or an empty
+ * string. kseq ends a gzip file that is cut short or corrupt, and any file, plain
+ * too, that a read error ends (a directory given as a reference), like a complete
+ * one, and the two readers of this header loop while records come.
+ *
+ * --cluster asks it. A build scans the representatives of its clusters and refuses
+ * such a file there (scanFasta), but a member that is not its cluster's
+ * representative is read here and nowhere else: a 40 kb genome cut to half its
+ * bytes was clustered by what was left of it, under the whole genome (19030 of
+ * 39920 k-mer positions in clusters.tsv), and the build ended with exit status 0
+ * and nothing said, with every zlib.
+ */
+inline std::string unreadToEnd(GzInput* fp, const std::string& fPath) {
+    int code = Z_OK;
+    const char* said = fp ? fp->error(&code) : "";
+    if (code == Z_OK) return std::string();
+    const std::string what = *said ? said : "read error";
+    return (what.find(fPath) == 0 ? std::string() : fPath + ": ") + what + " (truncated or corrupt file?)";
+}
+
+/**
+ * Ends the build, with scanFasta's line and exit status, for the first reference
+ * of the list that stands for no cluster and was not read to its end (unreadToEnd).
+ * A representative that was not is left to its scan, which says the same of it, so
+ * that a build that ends before that scan ends as it did (references without a
+ * k-mer: "insufficient k-mer content"). clusters.tsv is written by then, as it is
+ * when the scan of a representative ends the build.
+ */
+inline void refuseUnreadMembers(const std::vector<std::string>& unread, const std::vector<char>& stands) {
+    for (size_t i = 0; i < unread.size(); i++) {
+        if (unread[i].empty() || stands[i]) continue;
+        std::cerr << "Error: " + unread[i] + "\n";
+        exit(EXIT_FAILURE);
+    }
+}
+
+/**
  * Load all k-mer hashes from a FASTA/FASTA.gz reference into a flat vector.
  *
  * @param fPath  Path to a reference file (plain or gzipped).
  * @param nhash  Number of hash functions.
  * @param kmerLen  K-mer length.
+ * @param unread  When given: gets why the file was not read to its end (unreadToEnd).
  * @return Flattened vector of hash values (nhash values per k-mer).
  */
 inline std::vector<uint64_t> clusterLoadKmerHashes(const std::string& fPath,
-                                                   unsigned nhash, unsigned kmerLen) {
+                                                   unsigned nhash, unsigned kmerLen,
+                                                   std::string* unread = nullptr) {
     std::vector<uint64_t> hashes;
-    gzFile fp = gzopen(fPath.c_str(), "r");
+    GzInput* fp = GzInput::open(fPath.c_str());
     kseq_t* ks = kseq_init(fp);
     while (kseq_read(ks) >= 0) {
         std::string seq(ks->seq.s, ks->seq.l);
@@ -49,7 +89,8 @@ inline std::vector<uint64_t> clusterLoadKmerHashes(const std::string& fPath,
         }
     }
     kseq_destroy(ks);
-    gzclose(fp);
+    if (unread) *unread = unreadToEnd(fp, fPath);
+    GzInput::close(fp);
     return hashes;
 }
 
@@ -85,10 +126,11 @@ inline std::vector<std::string> clusterReferencesExact(
     // Pre-compute k-mer hashes for all references
     std::vector<std::vector<uint64_t>> hashSets(n);
     std::vector<std::string> names(n);
+    std::vector<std::string> unread(n);         // why a reference was not read to its end, or empty
 
     #pragma omp parallel for schedule(dynamic)
     for (unsigned i = 0; i < n; i++) {
-        hashSets[i] = clusterLoadKmerHashes(refFiles[i], nhash, kmerLen);
+        hashSets[i] = clusterLoadKmerHashes(refFiles[i], nhash, kmerLen, &unread[i]);
         names[i] = getBaseId(refFiles[i]);
     }
 
@@ -148,6 +190,7 @@ inline std::vector<std::string> clusterReferencesExact(
 
     // Pick representative per cluster: member with the most k-mers
     std::vector<std::string> representatives;
+    std::vector<char> stands(n, 0);             // the reference is its cluster's representative
     std::ofstream clusterOut(clusterFile);
     clusterOut << "cluster_id\trepresentative\tmember\tnum_kmers\n";
 
@@ -163,6 +206,7 @@ inline std::vector<std::string> clusterReferencesExact(
             }
         }
         representatives.push_back(refFiles[repIdx]);
+        stands[repIdx] = 1;
 
         for (unsigned m : members) {
             clusterOut << clusterId << "\t" << names[repIdx] << "\t" << names[m]
@@ -173,6 +217,7 @@ inline std::vector<std::string> clusterReferencesExact(
     // clusters.tsv is the only record of which references a representative stands
     // for: one that could not be written ends the build (closeWritten).
     closeWritten(clusterOut, clusterFile);
+    refuseUnreadMembers(unread, stands);
 
     std::cerr << "Clustering complete: " << n << " references -> "
               << representatives.size() << " clusters\n";
@@ -218,12 +263,14 @@ static constexpr unsigned MINHASH_SKETCH_SIZE = 2000;
  * @param kmerLen  K-mer length.
  * @param s  Sketch size (number of smallest distinct hashes to keep).
  * @param kmerCount  Output: total number of k-mer positions in the reference.
+ * @param unread  When given: gets why the file was not read to its end (unreadToEnd).
+ *                --cluster gives it; a tree build scans every reference it sketches.
  * @return Sorted vector of the s smallest distinct k-mer hashes (every distinct
  *         hash of a reference that has fewer than s).
  */
 inline std::vector<uint64_t> clusterMinhashSketch(const std::string& fPath,
                                                   unsigned kmerLen, unsigned s,
-                                                  size_t& kmerCount) {
+                                                  size_t& kmerCount, std::string* unread = nullptr) {
     std::priority_queue<uint64_t> heap;    // max-heap of the s smallest hashes seen
     std::unordered_set<uint64_t> inHeap;   // current heap contents (<= s), for dedup
     // Counted in a local and stored once at the end. `kmerCount` is the caller's
@@ -231,7 +278,7 @@ inline std::vector<uint64_t> clusterMinhashSketch(const std::string& fPath,
     // thread: incremented in place, once per k-mer, every increment took the line
     // away from the threads working on the neighbouring references.
     size_t counted = 0;
-    gzFile fp = gzopen(fPath.c_str(), "r");
+    GzInput* fp = GzInput::open(fPath.c_str());
     kseq_t* ks = kseq_init(fp);
     while (kseq_read(ks) >= 0) {
         std::string seq(ks->seq.s, ks->seq.l);
@@ -251,7 +298,8 @@ inline std::vector<uint64_t> clusterMinhashSketch(const std::string& fPath,
         }
     }
     kseq_destroy(ks);
-    gzclose(fp);
+    if (unread) *unread = unreadToEnd(fp, fPath);
+    GzInput::close(fp);
     kmerCount = counted;
     std::vector<uint64_t> sketch(inHeap.begin(), inHeap.end());
     std::sort(sketch.begin(), sketch.end());
@@ -506,10 +554,11 @@ inline std::vector<std::string> clusterReferencesMinHash(
     std::vector<std::vector<uint64_t>> sketches(n);
     std::vector<size_t> kmerCount(n, 0);
     std::vector<std::string> names(n);
+    std::vector<std::string> unread(n);         // why a reference was not read to its end, or empty
 
     #pragma omp parallel for schedule(dynamic)
     for (unsigned i = 0; i < n; i++) {
-        sketches[i] = clusterMinhashSketch(refFiles[i], kmerLen, s, kmerCount[i]);
+        sketches[i] = clusterMinhashSketch(refFiles[i], kmerLen, s, kmerCount[i], &unread[i]);
         names[i] = getBaseId(refFiles[i]);
     }
     // A reference with fewer distinct k-mers than the sketch is sketched whole and its
@@ -557,6 +606,7 @@ inline std::vector<std::string> clusterReferencesMinHash(
 
     // Representative per cluster: member with the most k-mers.
     std::vector<std::string> representatives;
+    std::vector<char> stands(n, 0);             // the reference is its cluster's representative
     std::ofstream clusterOut(clusterFile);
     clusterOut << "cluster_id\trepresentative\tmember\tnum_kmers\n";
     unsigned clusterId = 0;
@@ -565,12 +615,14 @@ inline std::vector<std::string> clusterReferencesMinHash(
         for (unsigned m : members)
             if (kmerCount[m] > kmerCount[repIdx]) repIdx = m;
         representatives.push_back(refFiles[repIdx]);
+        stands[repIdx] = 1;
         for (unsigned m : members)
             clusterOut << clusterId << "\t" << names[repIdx] << "\t" << names[m]
                        << "\t" << kmerCount[m] << "\n";
         ++clusterId;
     }
     closeWritten(clusterOut, clusterFile);       // as in clusterReferencesExact
+    refuseUnreadMembers(unread, stands);
 
     std::cerr << "Clustering complete: " << n << " references -> "
               << representatives.size() << " clusters\n";

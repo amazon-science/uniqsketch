@@ -3031,12 +3031,13 @@ void testRecordIndexFormatExit() {
 // 131072 MB, and a filter of 4294967295 bits for each of a million k-mers; the
 // filter of the repeated k-mers of a level, which the level scan asks for and names
 // itself. Last the requests that are not made through operator new, in the same
-// 768 MB: zlib's buffers behind a GzLineReader, which end the run with their name
-// and size where the reader took "out of memory" for a defect of the file; zlib's
-// buffers under kseq, where kseq_read gave -3 and the readers took the file to have
-// ended; and a string of kseq that has to grow, where kseq wrote through the null
-// pointer realloc gave it. The last two are std::bad_alloc now and get the general
-// line (vendor/kseq_gz.h).
+// 768 MB: the buffers of the files' reader (GzInput, which asks for them as zlib's
+// gzread did, and the line calls them zlib's) behind a GzLineReader, which end the
+// run with their name and size where the line reader took "out of memory" for a
+// defect of the file; the same buffers under kseq, where kseq_read gave -3 and the
+// readers took the file to have ended; and a string of kseq that has to grow, where
+// kseq wrote through the null pointer realloc gave it. The last two are
+// std::bad_alloc now and get the general line (vendor/kseq_gz.h).
 //
 // Then the exception that std::terminate's handler is not given in hand
 // (terminateForMemory): one that is still on its way when std::terminate is
@@ -3052,11 +3053,11 @@ void testRecordIndexFormatExit() {
 // is still not one: another exception on the same way, and a std::terminate
 // without any exception on a thread that was refused before.
 //
-// Last zlib that is refused its record of a file it is to open, which gives no
-// file: a GzLineReader, with nothing left, ends the run with the file's name where
-// it read the file as one without a line; kseq_init given no file and ENOMEM is
-// std::bad_alloc, and given no file for another reason it is the reader of a file
-// without a record that it was.
+// Last the files' reader that is refused its record of a file it is to open, which
+// gives no file: a GzLineReader, with nothing left, ends the run with the file's
+// name where it read the file as one without a line; kseq_init given no file and
+// ENOMEM is std::bad_alloc, and given no file for another reason it is the reader
+// of a file without a record that it was.
 //
 // And uncompressedSize, which sizes a filter or a batch by a reference before the
 // reference is read, of a gzip file whose trailer it does not take: one in two
@@ -3064,21 +3065,21 @@ void testRecordIndexFormatExit() {
 // to count that file with, it gave the file's compressed bytes and nothing was
 // said. Each of its three requests that are no exception is refused in a child
 // that has used up 64 MB, and each ends the run: the C library's for the stream,
-// with nothing left (the general line); zlib's for its record of the file, with
-// nothing left but what a stream gives back when it is closed; zlib's for its
-// buffers, with nothing left but that, the record of a file zlib has opened and 2
-// MB, which hold the megabyte the function reads into and not the three of zlib
-// (the lines of a line reader). What is no refusal is the size it was: a stream or
-// a file of zlib's that cannot be opened because the process may open no more
-// files, and a member that zlib cannot inflate.
+// with nothing left (the general line); the reader's for its record of the file,
+// with nothing left but what a stream gives back when it is closed; the reader's
+// for its buffers, with nothing left but that, the record of a file it has opened
+// and 2 MB, which hold the megabyte the function reads into and not the reader's
+// three (the lines of a line reader). What is no refusal is the size it was: a
+// stream or a file of the reader's that cannot be opened because the process may
+// open no more files, and a member that zlib cannot inflate.
 static void memoryTakenBack() { std::cerr << "taken back\n"; }
 static void memoryTakenBackInVain() { endForMemory("what the take-back asked for"); }
 
 // What addressSpaceUsedUp leaves. The C library keeps freed blocks of up to 1032
 // bytes in lists of their exact size (its per-thread cache) and gives them to no
 // request of another size, so a block that this process freed before it forked can
-// still be had by a request of that very size: the record of a stream, zlib's
-// record of a file. Every such size is asked for until nothing comes.
+// still be had by a request of that very size: the record of a stream, the
+// reader's record of a file. Every such size is asked for until nothing comes.
 static void exactSizesUsedUp() {
     static void* volatile kept;         // volatile: the requests are made whether their blocks are used or not
     for (size_t size = 1032; size >= 24; size -= 16)
@@ -3236,8 +3237,8 @@ void testNoMemoryEnding() {
                      "(1048576 MB: 128 bits, -b, for each of 68719476736 k-mers); fewer bits per element (-b) or fewer "
                      "references need less\n");
 
-    // zlib behind a GzLineReader: buffers of 256 MB and of twice that, which the process has no room for. The
-    // reader gave "out of memory" as the file's error, which scanFasta wrote as "(truncated or corrupt file?)".
+    // GzInput behind a GzLineReader: buffers of 256 MB and of twice that, which the process has no room for. The
+    // line reader gave "out of memory" as the file's error, which scanFasta wrote as "(truncated or corrupt file?)".
     const int reader = exitStatusOf([] {
         if (!addressSpaceLimited(768)) _exit(CHECK_LEFT_OUT);
         endOnMemoryFailure("the test; nothing would need less", memoryTakenBack);
@@ -3249,14 +3250,14 @@ void testNoMemoryEnding() {
     assert(reader == (limited ? EXIT_FAILURE : CHECK_LEFT_OUT));
     assert(!limited || said() == "taken back\nError: not enough memory for zlib's buffers for reading mem_ref.fa "
                                  "(786432 kB), in the test; nothing would need less\n");
-    // zlib under kseq, with the same buffers: kseq_read gave -3, "error reading stream", and a reader that loops
+    // GzInput under kseq, with the same buffers: kseq_read gave -3, "error reading stream", and a reader that loops
     // while records come took the file to have ended.
     const int kseqZlib = exitStatusOf([] {
         if (!addressSpaceLimited(768)) _exit(CHECK_LEFT_OUT);
         endOnMemoryFailure("the test; nothing would need less", memoryTakenBack);
-        gzFile fp = gzopen("mem_ref.fa", "r");
+        GzInput* fp = GzInput::open("mem_ref.fa");
         if (!fp) _exit(98);
-        gzbuffer(fp, 256u << 20);
+        fp->buffer(256u << 20);
         kseq_t* record = kseq_init(fp);
         _exit(kseq_read(record) == -3 ? 97 : 96);
     }, err);
@@ -3267,7 +3268,7 @@ void testNoMemoryEnding() {
     const int kseqGrows = exitStatusOf([] {
         if (!addressSpaceLimited(768)) _exit(CHECK_LEFT_OUT);
         endOnMemoryFailure("the test; nothing would need less", memoryTakenBack);
-        gzFile fp = gzopen("mem_ref.fa", "r");
+        GzInput* fp = GzInput::open("mem_ref.fa");
         kstring_t text;
         text.l = text.m = size_t(512) << 20;
         text.s = static_cast<char*>(std::malloc(text.m));
@@ -3285,7 +3286,7 @@ void testNoMemoryEnding() {
         const int usedUp = exitStatusOf([least] {
             if (!addressSpaceLimited(64)) _exit(CHECK_LEFT_OUT);
             endOnMemoryFailure("the test; nothing would need less", memoryTakenBack);
-            gzFile fp = gzopen("mem_ref.fa", "r");
+            GzInput* fp = GzInput::open("mem_ref.fa");
             if (!fp) _exit(98);
             if (!addressSpaceUsedUp(64, least)) _exit(98);
             kseq_init(fp);
@@ -3355,7 +3356,7 @@ void testNoMemoryEnding() {
     }, 768);
     assert(limited ? exited(byFilter, EXIT_FAILURE) && said() == general : exited(byFilter, CHECK_LEFT_OUT));
     const int byKseq = onItsWay([] {
-        gzFile fp = gzopen("mem_ref.fa", "r");
+        GzInput* fp = GzInput::open("mem_ref.fa");
         kstring_t text;
         text.l = text.m = size_t(512) << 20;
         text.s = static_cast<char*>(std::malloc(text.m));
@@ -3364,8 +3365,8 @@ void testNoMemoryEnding() {
     }, 768);
     assert(limited ? exited(byKseq, EXIT_FAILURE) && said() == general : exited(byKseq, CHECK_LEFT_OUT));
 
-    // zlib refused its record of the file it is to open: gzopen gives no file and errno is ENOMEM. With
-    // nothing left, that is the first request of a GzLineReader, which read the file as one without a line.
+    // The reader refused its record of the file it is to open: GzInput::open gives no file and errno is ENOMEM.
+    // With nothing left, that is the first request of a GzLineReader, which read the file as one without a line.
     const int unopened = exitStatusOf([] {
         if (!addressSpaceLimited(64)) _exit(CHECK_LEFT_OUT);
         endOnMemoryFailure("the test; nothing would need less", memoryTakenBack);
@@ -3377,7 +3378,7 @@ void testNoMemoryEnding() {
     assert(unopened == (limited ? EXIT_FAILURE : CHECK_LEFT_OUT));
     assert(!limited || said() == "taken back\nError: not enough memory for zlib to open mem_ref.fa, in the test; nothing "
                                  "would need less\n");
-    // kseq is given the file by its reader. No file and ENOMEM, as gzopen leaves them: std::bad_alloc, the
+    // kseq is given the file by its reader. No file and ENOMEM, as GzInput::open leaves them: std::bad_alloc, the
     // general line. No file for any other reason is the reader's to tell: kseq reads no record from it.
     const int noFile = handled([] {
         errno = ENOMEM;
@@ -3386,7 +3387,7 @@ void testNoMemoryEnding() {
     });
     assert(noFile == EXIT_FAILURE && said() == general);
     const int notOpened = handled([] {
-        gzFile fp = gzopen("mem_no_such_file.fa", "r");
+        GzInput* fp = GzInput::open("mem_no_such_file.fa");
         if (fp || errno == ENOMEM) _exit(98);
         kseq_t* record = kseq_init(fp);
         _exit(kseq_read(record) < 0 ? 0 : 97);
@@ -3402,7 +3403,7 @@ void testNoMemoryEnding() {
     assert(lineNotOpened == 0 && said().empty());
 
     // uncompressedSize of a gzip file in two members, the second empty: its last four bytes state 0, which is
-    // not taken, and the file is counted through zlib. With room for it the count is its text.
+    // not taken, and the file is counted through GzInput. With room for it the count is its text.
     const std::string members = "mem_members.fa.gz", membersText = ">seq\n" + randDNA(300, 7171) + "\n";
     {
         gzFile z = gzopen(members.c_str(), "wb");
@@ -3423,15 +3424,17 @@ void testNoMemoryEnding() {
     });
     assert(staleErrno == 0 && said().empty());
     // The function's three requests, each refused in turn with the address space used up: the C library's
-    // record of the stream the first and the last bytes are read through, zlib's record of the file, and
-    // zlib's buffers at the first read. Each has its line, after the take-back, and each case below leaves
+    // record of the stream the first and the last bytes are read through, the reader's record of the file
+    // (GzInput::open), and the reader's buffers at the first read. Each has its line, after the take-back
+    // (the reader's two keep the words they had while zlib made those requests), and each case below leaves
     // the function what the request before it needs and no more. Which request the function's run reaches
     // before one is refused depends on the heap the toolchain leaves it (the suite's own allocations, the
-    // C++ library's): with g++ 7.3.1 and GCC 10.5 and 11.2 each case ends with the line of its request;
-    // with Clang (11.1 here, 18 on the CI) the third ends with the first's line, the stream's record being
-    // refused there before zlib asks for its buffers. So every case takes any of the three lines, and what
-    // each holds is that a refusal inside the function ends the run with one of its lines, after the
-    // take-back, and not with the size it gave before (its compressed bytes, exit 96) or a count (97).
+    // C++ library's): with g++ 7.3.1 and GCC 10.5 each case ends with the line of its request. While zlib
+    // made the last two requests it was so with GCC 11.2 as well, and with Clang (11.1 here, 18 on the CI)
+    // the third ended with the first's line, the stream's record being refused there before the buffers
+    // were asked for; those two compilers have not run the case since. So every case takes any of the three
+    // lines, and what each holds is that a refusal inside the function ends the run with one of its lines,
+    // after the take-back, and not with the size it gave before (its compressed bytes, exit 96) or a count (97).
     const std::string zlibOpen = "taken back\nError: not enough memory for zlib to open mem_members.fa.gz, in the test; "
                                  "nothing would need less\n";
     const std::string zlibBuffers = "taken back\nError: not enough memory for zlib's buffers for reading mem_members.fa.gz "
@@ -3451,8 +3454,8 @@ void testNoMemoryEnding() {
     }, err);
     assert(unsizedStream == (limited ? EXIT_FAILURE : CHECK_LEFT_OUT));
     assert(!limited || sizingEnded());
-    // zlib refused its record of the file. A stream that is open while the rest is used up, and closed then,
-    // gives back what the function's stream takes, and no more: gzopen is the next to ask.
+    // The reader refused its record of the file. A stream that is open while the rest is used up, and closed then,
+    // gives back what the function's stream takes, and no more: GzInput::open is the next to ask.
     const int unsizedOpen = exitStatusOf([&] {
         std::ifstream held(members, std::ios::binary);
         if (!addressSpaceLimited(64)) _exit(CHECK_LEFT_OUT);
@@ -3464,26 +3467,26 @@ void testNoMemoryEnding() {
     }, err);
     assert(unsizedOpen == (limited ? EXIT_FAILURE : CHECK_LEFT_OUT));
     assert(!limited || sizingEnded());
-    // zlib refused its buffers, a megabyte and two, at the first read. Given back before the call: a stream, a
-    // file zlib has opened and not read, and 2 MB, in which the function has its own megabyte to read into and
-    // zlib has not its three. Nothing was counted, and the size was the compressed bytes again.
+    // The reader refused its buffers, a megabyte and two, at the first read. Given back before the call: a stream,
+    // a file the reader has opened and not read, and 2 MB, in which the function has its own megabyte to read into
+    // and the reader has not its three. Nothing was counted, and the size was the compressed bytes again.
     const int unsizedRead = exitStatusOf([&] {
         std::ifstream held(members, std::ios::binary);
-        const gzFile opened = gzopen(members.c_str(), "rb");
+        GzInput* const opened = GzInput::open(members.c_str());
         void* const megabytes = std::malloc(size_t(2) << 20);
         if (!addressSpaceLimited(64)) _exit(CHECK_LEFT_OUT);
         endOnMemoryFailure("the test; nothing would need less", memoryTakenBack);
         if (!held.is_open() || !opened || !megabytes || !addressSpaceUsedUp(64, 16)) _exit(98);
         exactSizesUsedUp();
         held.close();
-        gzclose(opened);
+        GzInput::close(opened);
         std::free(megabytes);
         _exit(uncompressedSize(members) == membersBytes ? 97 : 96);
     }, err);
     assert(unsizedRead == (limited ? EXIT_FAILURE : CHECK_LEFT_OUT));
     assert(!limited || sizingEnded());
     // What is not a refusal is the size it was, and the run goes on. A process that may open no more files:
-    // the stream is not opened, and with one more to open, zlib's file is not (too many open files, both).
+    // the stream is not opened, and with one more to open, the reader's file is not (too many open files, both).
     for (const int more : {0, 1}) {
         const int noMoreFiles = handled([&members, membersBytes, more] {
             const int next = dup(STDERR_FILENO);
@@ -3511,13 +3514,13 @@ void testNoMemoryEnding() {
         std::string header, sequence, line;
         lines.getline(header);
         while (lines.getline(line)) sequence += line;
-        gzFile fp = gzopen("mem_ref.fa", "r");
+        GzInput* fp = GzInput::open("mem_ref.fa");
         kseq_t* record = kseq_init(fp);
         assert(!lines.failed() && header == ">seq" && sequence == randDNA(300, 7171));
         assert(kseq_read(record) == 300 && sequence == record->seq.s && std::string(record->name.s) == "seq");
         assert(kseq_read(record) == -1);
         kseq_destroy(record);
-        gzclose(fp);
+        GzInput::close(fp);
     }
     std::remove("mem_ref.fa");
 
@@ -4197,9 +4200,148 @@ void testClusterReferencesExact() {
     std::cerr << "PASSED: Test exact clustering\n";
 }
 
+// The two readers of the clustering (clusterMinhashSketch, clusterLoadKmerHashes)
+// loop while kseq gives them records, and kseq ends a gzip file that is cut short
+// or corrupt like a complete one. A reference that --cluster puts under another is
+// read by them and by nothing after them: cut to half its bytes it was clustered by
+// what was left of it, and the build ended with exit status 0 and nothing said,
+// whatever zlib was loaded. Each hands back how the file ended, in scanFasta's
+// words (unreadToEnd), and nothing for a whole file, a plain one and a path that
+// cannot be opened. The clustering ends the build for the first such reference
+// that stands for no cluster, when clusters.tsv is written (refuseUnreadMembers):
+// by MinHash and exactly, exit status 1 and that one line, the table with the
+// reference under the genome it is a part of. A cut file that stands for its
+// cluster is left to the scan of the representatives, and so is every leaf of a
+// tree build, which sketches its references without that question
+// (buildHierarchicalTree) and counts their k-mers through kseq: the scan of the
+// leaves that every tree build makes ends it, with the same line. The endings are
+// taken in child processes, so main() runs this test before any that leaves an
+// OpenMP team behind.
+void testClusteringNamesCutMember() {
+    std::cerr << "START: Test the clustering names a gzip reference that is cut short and stands for no cluster... \t";
+    const unsigned k = 21;
+    const std::string err = "clcut_stderr.txt", table = "clcut_clusters.tsv";
+    const std::string cutLine = "clcut_part.fa.gz: unexpected end of file (truncated or corrupt file?)";
+    const auto slurp = [](const std::string& path) {
+        std::ifstream in(path, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), {});
+    };
+    writeFasta("clcut_A.fa", randDNA(6000, 901));
+    writeFasta("clcut_B.fa", randDNA(6000, 902));
+    const std::string text = slurp("clcut_A.fa");
+    {
+        gzFile z = gzopen("clcut_whole.fa.gz", "wb");
+        assert(z && gzwrite(z, text.data(), static_cast<unsigned>(text.size())) == static_cast<int>(text.size()));
+        assert(gzclose(z) == Z_OK);
+    }
+    const std::string bytes = slurp("clcut_whole.fa.gz");
+    assert(bytes.size() > 1000 && bytes.size() < text.size());
+    const auto firstBytes = [&bytes](size_t n) {
+        std::ofstream o("clcut_part.fa.gz", std::ios::binary);
+        o.write(bytes.data(), static_cast<std::streamsize>(n));
+    };
+    {
+        std::string bad = bytes;                            // the whole member with another CRC-32
+        bad[bad.size() - 8] = static_cast<char>(bad[bad.size() - 8] ^ 1);
+        std::ofstream o("clcut_bad.fa.gz", std::ios::binary);
+        o << bad;
+    }
+
+    // What the readers hand back.
+    const auto reason = [k](const std::string& path, bool minhash) {
+        std::string why = "not asked";
+        size_t positions = 0;
+        if (minhash) clusterMinhashSketch(path, k, 2000, positions, &why);
+        else clusterLoadKmerHashes(path, 1, k, &why);
+        return why;
+    };
+    for (const bool minhash : {true, false}) {
+        for (const char* whole : {"clcut_A.fa", "clcut_whole.fa.gz", "clcut_no_such_file.fa.gz"}) assert(reason(whole, minhash).empty());
+        assert(reason("clcut_bad.fa.gz", minhash) == "clcut_bad.fa.gz: incorrect data check (truncated or corrupt file?)");
+        for (const size_t n : {bytes.size() - 1, bytes.size() - 8, bytes.size() / 2, size_t(11)}) {
+            firstBytes(n);
+            assert(reason("clcut_part.fa.gz", minhash) == cutLine);
+        }
+    }
+
+    // The ending: for the first reference that has a reason and stands for no cluster, and for no other.
+    const std::vector<std::string> reasons = {"", "x.fa.gz: why", "y.fa.gz: why", "z.fa.gz: why"};
+    assert(exitStatusOf([&] { refuseUnreadMembers(reasons, {0, 1, 0, 0}); }, err) == EXIT_FAILURE);
+    assert(slurp(err) == "Error: y.fa.gz: why\n");
+    assert(exitStatusOf([&] { refuseUnreadMembers(reasons, {1, 1, 1, 1}); }, err) == 0 && slurp(err).empty());
+
+    // The clustering, with sketches that hold every k-mer of these references: half of A's gzip bytes are a
+    // part of A and no k-mer of B's.
+    firstBytes(bytes.size() / 2);
+    const auto clustered = [&](const std::vector<std::string>& files, bool exact) {
+        std::remove(table.c_str());
+        return exitStatusOf([&] {
+            if (exact) clusterReferencesExact(files, 100, k, 5, 128, 20000, table);
+            else clusterReferencesMinHash(files, 100, k, table, 100000);
+            std::cerr << "clustered\n";
+        }, err);
+    };
+    const auto endsWith = [](const std::string& all, const std::string& end) {
+        return all.size() >= end.size() && all.compare(all.size() - end.size(), end.size(), end) == 0;
+    };
+    const auto errorLines = [](const std::string& all) {
+        size_t lines = 0;
+        for (size_t at = all.find("Error"); at != std::string::npos; at = all.find("Error", at + 1)) ++lines;
+        return lines;
+    };
+    for (const bool exact : {false, true}) {
+        // Between A, under which it is clustered, and B.
+        assert(clustered({"clcut_A.fa", "clcut_part.fa.gz", "clcut_B.fa"}, exact) == EXIT_FAILURE);
+        assert(endsWith(slurp(err), "Error: " + cutLine + "\n") && errorLines(slurp(err)) == 1);
+        assert(slurp(err).find("clustered") == std::string::npos && slurp(err).find("Clustering complete") == std::string::npos);
+        assert(slurp(table).find("\tclcut_A\tclcut_part\t") != std::string::npos);
+        // The whole file in its place.
+        assert(clustered({"clcut_A.fa", "clcut_whole.fa.gz", "clcut_B.fa"}, exact) == 0);
+        assert(endsWith(slurp(err), "clusters\nclustered\n") && errorLines(slurp(err)) == 0);
+        assert(slurp(table).find("\tclcut_A\tclcut_whole\t") != std::string::npos);
+        // The cut file as the one member of its cluster: the function returns, and the scan is the next to read it.
+        assert(clustered({"clcut_part.fa.gz", "clcut_B.fa"}, exact) == 0);
+        assert(endsWith(slurp(err), "clusters\nclustered\n") && errorLines(slurp(err)) == 0);
+        assert(slurp(table).find("\tclcut_part\tclcut_part\t") != std::string::npos);
+    }
+
+    // A tree build of the three: the tree is made and the k-mers are counted, and the scan of the leaves ends it.
+    const std::vector<std::string> leaves = {"clcut_A.fa", "clcut_part.fa.gz", "clcut_B.fa"};
+    mkdir("clcut_idx", 0777);
+    const int treeBuild = exitStatusOf([&] {
+        const std::vector<TreeNode> tree = buildHierarchicalTree(leaves, {100}, k, 1, 16, 100000, "clcut_idx/tree_index.tsv", 100000);
+        std::cerr << "tree of " << tree.size() << " nodes\n";
+        UniqSketchConfig cfg;
+        cfg.kmerLen = k;
+        cfg.outdir = "clcut_idx";
+        cfg.outfile = "clcut_idx/sketch_uniq.tsv";
+        cfg.refstat = "clcut_idx/db_uniq_count.tsv";
+        cfg.numRef = static_cast<unsigned>(leaves.size());
+        size_t total = 0;
+        getCardinality(total, cfg.dbfSize, cfg.sbfSize, cfg.kmerLen, cfg.threads, leaves);
+        if (!resolveBloomSizes(total, cfg.dbfSize, cfg.sbfSize)) _exit(98);
+        std::cerr << "counted\n";
+        BloomFilter dbf(cfg.m1(), cfg.nhash1, cfg.kmerLen);
+        identifyUniqKmers(cfg, leaves, dbf);
+        std::cerr << "scanned\n";
+    }, err);
+    assert(treeBuild == EXIT_FAILURE);
+    assert(endsWith(slurp(err), "Error: " + cutLine + "\n") && errorLines(slurp(err)) == 1);
+    assert(slurp(err).find("\ntree of ") != std::string::npos && slurp(err).find("\ncounted\n") != std::string::npos);
+    assert(slurp(err).find("scanned") == std::string::npos);
+
+    const int removed = system("rm -rf clcut_idx");
+    assert(removed == 0);
+    for (const std::string& f : {std::string("clcut_A.fa"), std::string("clcut_B.fa"), std::string("clcut_whole.fa.gz"),
+                                 std::string("clcut_part.fa.gz"), std::string("clcut_bad.fa.gz"), table, err})
+        std::remove(f.c_str());
+    std::cerr << "PASSED: Test the clustering names a gzip reference that is cut short and stands for no cluster\n";
+}
+
 int main() {
     testRecordIndexFormatExit();     // first: it forks, and has to while the process has one thread
     testNoMemoryEnding();            // and this one, whose endings are taken in child processes
+    testClusteringNamesCutMember();  // and this one
     testLeaveNoPartialIndex();
     testLoadTree();
     testTreeDefect();

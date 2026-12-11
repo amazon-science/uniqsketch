@@ -184,7 +184,7 @@ int main(int argc, char** argv) {
 
     if (!validateFiles(refSet1, "reference file (list 1)")) exit(EXIT_FAILURE);
     if (!validateFiles(refSet2, "reference file (list 2)")) exit(EXIT_FAILURE);
-    // zlib reads plain text and gzip and passes anything else through as it is: a
+    // GzInput reads plain text and gzip and passes anything else through as it is: a
     // bzip2, xz or zip reference was read as a text without a header line and got
     // rows of zeros, with exit status 0. Refused as uniqsketch refuses them.
     {

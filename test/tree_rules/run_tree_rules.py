@@ -90,7 +90,7 @@ with a read that has the run one base off towards the relative's length, a
 strain row of the relative, is recorded as it is, and what has to hold whatever
 signatures a build selects is held beside it (run_length_checks). Nothing is
 committed but the generators and the expectations; the whole run takes
-about 22 s.
+about 28 s.
 
 Four stages, so that a failure says what moved:
   INDEX  the index holds the structures the samples rely on (read from the index
@@ -110,8 +110,10 @@ Four stages, so that a failure says what moved:
          that names a file the build reads, which has to be refused with that
          file as it was and nothing written; what a flat build says of a reference
          that it leaves without a signature, with --run-margin and without it;
-         what a tree build says of those it leaves without a leaf signature; and
-         what a tree build with --run-margin selects for H6 and H7 (the block
+         what a tree build says of those it leaves without a leaf signature;
+         what a tree build with --run-margin selects for H6 and H7; and gzip
+         input, whole, cut short and with bytes behind its last member, which the
+         three tools have to read alike whatever zlib is loaded (the block
          before main(); main() of a tool is in no suite).
 A failed INDEX check means the build changed and the samples no longer test what
 they claim; the ROWS and RULE failures that follow it are consequences.
@@ -238,9 +240,11 @@ import itertools
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import threading
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -4879,14 +4883,14 @@ def cli_compare_inputs(bindir, work, G):
 
 
 def cli_build_unreadable(bindir, work):
-    """CLI: a build names a gzip reference that zlib cannot read to its end, and does not take it for want of memory.
+    """CLI: a build names a gzip reference that cannot be read to its end, and does not take it for want of memory.
 
     The file cut to half its bytes and the one with bytes inverted (cli_inputs), each with genome U, in a flat build
-    and in a tree build into a copy of the index's directory with the earlier leaf sketch as -o. zlib's answer is a
-    defect of the file: one line that names the file and ends "(truncated or corrupt file?)", exit status 1. It is
-    not the answer zlib gives when it is refused memory, which ends the run with "not enough memory" and, tree
-    made, takes the sketch under -o back: a reader that took any error of zlib's for that one would say so here.
-    comparesketch is held to the same by cli_compare_inputs.
+    and in a tree build into a copy of the index's directory with the earlier leaf sketch as -o. What the files'
+    reader says is a defect of the file: one line that names the file and ends "(truncated or corrupt file?)", exit
+    status 1. It is not what it says when it is refused memory, which ends the run with "not enough memory" and,
+    tree made, takes the sketch under -o back: a line reader that took any error of the files' reader for that one
+    would say so here. comparesketch is held to the same by cli_compare_inputs.
     """
     flat = [o for o in BUILD if not o.startswith(("--tree", "--node-carriers"))]
     for kind in ("cut", "corrupt"):
@@ -4919,6 +4923,406 @@ def cli_build_unreadable(bindir, work):
               "index: exit status 1 and one line, \"Error: %s/%s.fa.gz: ... (truncated or corrupt file?)\"; no line says "
               "\"not enough memory\" and none that the sketch under -o was removed" % (kind, CLI, kind),
               all(ok for ok, _ in ends), "; ".join(("" if ok else "NOT SO: ") + what for ok, what in ends))
+
+
+def cli_cluster_member_unreadable(bindir, work):
+    """CLI: --cluster names a reference it cannot read to its end though the file stands for no cluster.
+
+    --cluster scans the representative of each cluster and no other member. Genome D cut to half its gzip bytes
+    and D with bytes inverted (cli_inputs) hold a part of D's k-mers and are clustered under D, between D and U: read
+    by the clustering alone, which loops while records come, each was taken for what was left of it (cut: 19030 of
+    D's 39920 k-mer positions in clusters.tsv), and the build ended with exit status 0 and nothing said, whatever
+    zlib was loaded. The clustering asks its reader how each file ended: exit status 1 and scanFasta's line, with
+    clusters.tsv written (the member under D) and no sketch, by MinHash and with --exact.
+
+    The question is the reader's error, so it holds for a file that a read error ends as well, gzip or plain. A
+    directory given as a reference is one: its read fails, and it has no k-mer. With --exact it is clustered under
+    D, and the build ended with exit status 0 and a sketch of D and U; now it ends as above, with the words of the
+    read error. (By MinHash a reference without a k-mer stands for a cluster of its own, where its scan refused
+    the directory before as it does now.)
+    """
+    flat = [o for o in BUILD if not o.startswith(("--tree", "--node-carriers"))]
+    for kind in ("cut", "corrupt"):
+        ends = []
+        for mode, options in (("minhash", ["--cluster=30000"]), ("exact", ["--cluster=30000", "--exact"])):
+            name = "cluster_member_%s_%s" % (kind, mode)
+            out = os.path.join(CLI, name)
+            shutil.rmtree(os.path.join(work, out), ignore_errors=True)
+            os.makedirs(os.path.join(work, out))
+            with open(os.path.join(work, CLI, name + ".txt"), "w") as fh:
+                fh.write("genomes/D.fa\n%s/%s.fa.gz\ngenomes/U.fa\n" % (CLI, kind))
+            sketch = os.path.join(out, "sketch_uniq.tsv")
+            log = os.path.join(work, CLI, name + ".log")
+            rc = run([os.path.join(bindir, "uniqsketch")] + flat + options + ["-t", "2", "-o", sketch, "-f", out + "/outdir", "-r",
+                      out + "/db.tsv", "@%s/%s.txt" % (CLI, name)], work, log)
+            with open(log, errors="replace") as fh:
+                got = [line for line in fh.read().splitlines() if line.startswith("Error")]
+            named = len(got) == 1 and got[0].startswith("Error: %s/%s.fa.gz: " % (CLI, kind)) and \
+                got[0].endswith(" (truncated or corrupt file?)")
+            table = os.path.join(work, out, "outdir", "clusters.tsv")
+            member = os.path.exists(table) and any(r[1:3] == ["D", kind] for r in tsv(table, 1))
+            written = os.path.exists(os.path.join(work, sketch))
+            ends.append((rc == 1 and named and member and not written,
+                         "%s: exit %d, %d Error line(s): %s; clusters.tsv %s; %s" %
+                         (mode, rc, len(got), " | ".join(got)[:200], "has %s under D" % kind if member else "has no %s under D" % kind,
+                          "a sketch is written" if written else "no sketch")))
+        check("CLI", "-", "uniqsketch --cluster with %s.fa.gz between genome D, under which it is clustered, and U, by MinHash "
+              "and with --exact: exit status 1 and one line, \"Error: %s/%s.fa.gz: ... (truncated or corrupt file?)\", "
+              "clusters.tsv written and no sketch" % (kind, CLI, kind),
+              all(ok for ok, _ in ends), "; ".join(("" if ok else "NOT SO: ") + what for ok, what in ends))
+    name = "cluster_member_directory_exact"
+    out = os.path.join(CLI, name)
+    shutil.rmtree(os.path.join(work, out), ignore_errors=True)
+    os.makedirs(os.path.join(work, out))
+    os.makedirs(os.path.join(work, CLI, "directory.fa"), exist_ok=True)
+    with open(os.path.join(work, CLI, name + ".txt"), "w") as fh:
+        fh.write("genomes/D.fa\n%s/directory.fa\ngenomes/U.fa\n" % CLI)
+    sketch = os.path.join(out, "sketch_uniq.tsv")
+    log = os.path.join(work, CLI, name + ".log")
+    rc = run([os.path.join(bindir, "uniqsketch")] + flat + ["--cluster=30000", "--exact", "-t", "2", "-o", sketch, "-f",
+              out + "/outdir", "-r", out + "/db.tsv", "@%s/%s.txt" % (CLI, name)], work, log)
+    with open(log, errors="replace") as fh:
+        got = [line for line in fh.read().splitlines() if line.startswith("Error")]
+    line = "Error: %s/directory.fa: %s (truncated or corrupt file?)" % (CLI, os.strerror(errno.EISDIR))
+    table = os.path.join(work, out, "outdir", "clusters.tsv")
+    member = os.path.exists(table) and any(r[1:] == ["D", "directory", "0"] for r in tsv(table, 1))
+    written = os.path.exists(os.path.join(work, sketch))
+    check("CLI", "-", "uniqsketch --cluster --exact with a directory, directory.fa, between genome D, under which it is "
+          "clustered without a k-mer, and U: exit status 1 and one line, \"%s\", clusters.tsv written and no sketch" % line,
+          rc == 1 and got == [line] and member and not written,
+          "exit %d, %d Error line(s): %s; clusters.tsv %s; %s" %
+          (rc, len(got), " | ".join(got)[:200], "has the directory under D" if member else "has no directory under D",
+           "a sketch is written" if written else "no sketch"))
+
+
+GZIP = CLI + "/gzip"       # under WORKDIR: the files of cli_gzip_input, a directory a shape, each under its plain copy's name
+KSEQ_BUFFER = 8192         # bytes of a file the tools' reader takes at a time where none are named: a reference of comparesketch
+SCAN_BUFFER = 1 << 20      # and where a megabyte is: a scan of uniqsketch, the read pass of querysketch. Text waits in twice as many
+
+
+def gzip_member(text, size=None, level=6):
+    """One gzip member of `text`: ten bytes of header, zlib's deflate stream at `level` (0: stored blocks), the
+    CRC-32 and the length. With `size`, a comment in the header makes the member exactly that many bytes."""
+    packer = zlib.compressobj(level, zlib.DEFLATED, -15)
+    stream = packer.compress(text) + packer.flush()
+    comment = b"" if size is None else b"c" * (size - len(stream) - 19) + b"\0"
+    member = b"\x1f\x8b\x08" + (b"\x10" if comment else b"\0") + b"\0\0\0\0\0\x03" + comment + stream + \
+        struct.pack("<II", zlib.crc32(text) & 0xFFFFFFFF, len(text) & 0xFFFFFFFF)
+    assert size is None or len(member) == size, "%d bytes of text make a member of %d, not of %d" % (len(text), len(member), size)
+    return member
+
+
+def taken_for_text(member, text_bytes):
+    """The bytes of a gzip member that inflate has taken when it has handed over `text_bytes` of text: the file cut
+    there ends as a buffer of that many bytes of text is full."""
+    unpacker = zlib.decompressobj(31)
+    assert len(unpacker.decompress(member, text_bytes)) == text_bytes
+    return len(member) - len(unpacker.unconsumed_tail)
+
+
+def many_bases(n, seed):
+    """`n` bases of gen_fixture's generator, 32 from each of its numbers where rand_dna takes one: the megabytes
+    that fill the buffers of a scan and of the read pass, made in a fraction of a second."""
+    rng = gen_fixture.Rng(seed)
+    four = ["".join("ACGT"[(b >> s) & 3] for s in (0, 2, 4, 6)) for b in range(256)]
+    return "".join(four[b] for _ in range((n + 31) // 32) for b in rng.next().to_bytes(8, "little"))[:n]
+
+
+def fasta_of_size(name, seq, total):
+    """FASTA text of exactly `total` bytes: one record, the first bases of `seq` in lines of 70, as many as there
+    is room for, under a header line that takes the bytes left over."""
+    lines = (total - len(name) - 2) // 71
+    assert len(seq) >= 70 * lines
+    body = "".join(seq[i:i + 70] + "\n" for i in range(0, 70 * lines, 70))
+    rest = total - len(name) - 2 - len(body)
+    return (">" + name + (" " + "x" * (rest - 1) if rest else "") + "\n" + body).encode()
+
+
+def reads_of_size(seq, total, fastq=False):
+    """Reads of 150 bases of `seq`, 37 bases apart, as FASTA or FASTQ text of exactly `total` bytes: the header
+    line of the last read takes the bytes left over."""
+    out, size = [], 0
+    for i in itertools.count():
+        at = (i * 37) % (len(seq) - 150)
+        head = ("@r%d" if fastq else ">r%d") % i
+        body = seq[at:at + 150] + ("\n+\n" + "I" * 150 if fastq else "") + "\n"
+        left = total - size - (len(head) + 1 + len(body))
+        if left < len(head) + 1 + len(body) + 8:            # no room for one more read: this is the last
+            assert left >= 0
+            out.append(head + (" " + "x" * (left - 1) if left else "") + "\n" + body)
+            return "".join(out).encode()
+        out.append(head + "\n" + body)
+        size += len(head) + 1 + len(body)
+
+
+def cli_gzip_input(bindir, work, G):
+    """CLI: gzip input as the tools' own reader reads it (GzInput.hpp), whatever zlib is loaded.
+
+    The tools read gzip files through zlib's gz functions and asked those how a file had ended. The zlib they were
+    validated with (1.2.7) answers exactly; zlib 1.3.2 took most files that are cut short for whole ones that are
+    shorter and refused whole ones whose bytes end where its buffer is full. The reader inflates the file itself
+    and is held here through the three tools, on files of which every byte but the deflate streams is written
+    here. A reference is given to comparesketch as the one genome of LIST1 and of LIST2 beside the pair D and U,
+    and to a flat build of uniqsketch beside U; reads are given to a tree query of the index.
+
+    Whole files, which have to give what their plain copies give (the table, the sketch, the rows) with exit
+    status 0 and nothing said of the file:
+      - bytes that end where the reader's buffer of the file is full and text that ends where its buffer of text
+        is: 24576 bytes with 65536 of text behind 8192 (comparesketch); a megabyte with 196608, and two with four
+        megabytes of text, behind a megabyte (uniqsketch, querysketch);
+      - the text in four members, an empty member behind them, as block gzip ends its files, and 100 zero bytes
+        behind that, which are passed over.
+    Files cut short, which have to end the run with exit status 1 and the one line of such a file, nothing written:
+      - read files cut to half their bytes, FASTQ and FASTA, as --r1 and as --r2: until now no command line held
+        that querysketch refuses one;
+      - a cut where the buffer of the file is full (8192 bytes of a reference of comparesketch, a megabyte of a
+        reference of uniqsketch and of a read file), and where the buffer of text is (the bytes inflate takes for
+        16384 bytes of text, and for two megabytes): there the gzread of zlib 1.2.7 says nothing by itself;
+      - a file in stored blocks cut where a block ends behind whole records, which no parser can tell from a
+        whole file: FASTQ reads, and a reference;
+      - a reference that the first reader of a build does not ask about: a leaf of a --tree-file build, and the
+        representative of a cluster of its own with --cluster. The scan that follows refuses it.
+    Files that begin 1f 8b and hold no member, 1f 8b 08 00 before zeros and 1f 8b before FASTA text: gzip, and
+    refused with inflate's words (zlib 1.3.2 reads the second as text).
+    And what follows a first member (the three checks of cli_after_member).
+    """
+    top = os.path.join(work, GZIP)
+    shutil.rmtree(top, ignore_errors=True)
+    os.makedirs(top)
+    flat = [o for o in BUILD if not o.startswith(("--tree", "--node-carriers"))]
+    dest = ["-t", "2", "-o", "@OUT@/sketch_uniq.tsv", "-f", "@OUT@/outdir", "-r", "@OUT@/db.tsv"]
+
+    def put(shape, name, data):
+        """The file cli/gzip/<shape>/<name>: its path from WORKDIR."""
+        os.makedirs(os.path.join(top, shape), exist_ok=True)
+        with open(os.path.join(top, shape, name), "wb") as fh:
+            fh.write(data)
+        return "%s/%s/%s" % (GZIP, shape, name)
+
+    def errors(said):
+        return [line for line in said.splitlines() if line.startswith("Error")]
+
+    def compared(name, path, side):
+        """comparesketch with the file as the one genome of LIST1 or of LIST2: exit status, "Error" lines, table."""
+        with open(os.path.join(top, name + ".txt"), "w") as fh:
+            fh.write(path + "\n")
+        lists = ["%s/%s.txt" % (GZIP, name), PAIR]
+        name = "gzip_%s_compare_%s" % (name, side)
+        rc, said, _ = cli_run(bindir, work, name, "comparesketch", ["-t", "2", "-k%d" % KMER, "-o", "@OUT@/sim.tsv"] +
+                              (lists if side == "LIST1" else lists[::-1]))
+        return rc, errors(said), cli_file(work, name, "sim.tsv")
+
+    def built(name, path, options=None, others=("genomes/U.fa",)):
+        """A build of uniqsketch (a flat one unless options are given) with the file: exit status, "Error" lines, sketch."""
+        name = "gzip_%s_build" % name
+        rc, said, _ = cli_run(bindir, work, name, "uniqsketch", (flat if options is None else options) + dest + [path] + list(others))
+        return rc, errors(said), cli_file(work, name, "sketch_uniq.tsv")
+
+    def queried(name, path, r2=None):
+        """A tree query of the index with the file as --r1: exit status, "Error" lines, table."""
+        name = "gzip_%s_query" % name
+        rc, said, _ = cli_run(bindir, work, name, "querysketch", ["-t", "2", "--tree=idx/outdir", "--ref", "idx/sketch_uniq.tsv",
+                                                                   "--r1", path, "--out", "@OUT@/out.tsv"] + (["--r2", r2] if r2 else []))
+        return rc, errors(said), cli_file(work, name, "out.tsv")
+
+    def as_plain(got, plain, what):
+        """A run that has to give what the run on the plain copy gave: (ok, words)."""
+        ok = plain[0] == 0 and plain[2] and got == plain
+        return ok, "%s: exit %d, %s, %s" % (what, got[0], " | ".join(got[1])[:200] or "no Error line", "nothing written" if not got[2] else
+                                           "what the plain copy gives" if got[2] == plain[2] else "not what the plain copy gives")
+
+    def refused(got, path, why, what, query=False):
+        """A run that has to end with the one line of a file that is not read to its end: (ok, words)."""
+        line = "Error: %s: %s (%struncated or corrupt file?)" % (path, why, "unreadable, " if query else "")
+        return got[0] == 1 and got[1] == [line] and not got[2], "%s: exit %d, %s, %s" % (
+            what, got[0], " | ".join(got[1])[:300] or "no Error line", "nothing written" if not got[2] else "%d bytes written" % len(got[2]))
+
+    def said_of(ends):
+        return "; ".join(("" if ok else "NOT SO: ") + what for ok, what in ends)
+
+    cut = "unexpected end of file"
+    with open(os.path.join(work, "genomes", "D.fa"), "rb") as fh:
+        d_fasta = fh.read()
+    with open(os.path.join(work, "reads", "S01_X2.fq"), "rb") as fh:
+        fastq = fh.read()
+    rows = fastq.split(b"\n")
+    records = [b"\n".join(rows[i:i + 4]) + b"\n" for i in range(0, len(rows) - 3, 4)]
+    as_fasta = b"".join(b">" + rows[i][1:] + b"\n" + rows[i + 1] + b"\n" for i in range(0, len(rows) - 3, 4))
+
+    # Whole files at full buffers, and in members with zero bytes behind them.
+    texts = {"F": fasta_of_size("F", G["D"] + G["X2"], 4 * 2 * KSEQ_BUFFER), "S": fasta_of_size("S", many_bases(200000, 131), 3 << 16),
+             "M": fasta_of_size("M", many_bases(4200000, 132), 2 * 2 * SCAN_BUFFER),
+             "R": reads_of_size(G["X2"], 2 * 2 * SCAN_BUFFER), "Q": reads_of_size(G["X2"], 3 << 16, fastq=True)}
+    sizes = {"F": 3 * KSEQ_BUFFER, "S": SCAN_BUFFER, "M": 2 * SCAN_BUFFER, "R": 2 * SCAN_BUFFER, "Q": SCAN_BUFFER}
+    full, members = [], []
+    for name, tool in (("F", "comparesketch"), ("S", "uniqsketch"), ("M", "uniqsketch"), ("R", "querysketch"), ("Q", "querysketch")):
+        text = texts[name]
+        ext = ".fq" if name == "Q" else ".fa"
+        runs = [(", in " + side, lambda case, path, side=side: compared(case, path, side)) for side in ("LIST1", "LIST2")] \
+            if tool == "comparesketch" else [("", built if tool == "uniqsketch" else queried)]
+        whole = put("full", name + ext + ".gz", gzip_member(text, sizes[name]))
+        quarter = len(text) // 4 + 13
+        parts = None if name in "MR" else put("members", name + ext + ".gz", b"".join(
+            gzip_member(text[i:i + quarter]) for i in range(0, len(text), quarter)) + gzip_member(b"") + bytes(100))
+        for side, run_it in runs:
+            plain = run_it("plain_" + name, put("plain", name + ext, text))
+            full.append(as_plain(run_it("full_" + name, whole), plain, "%s%s, %d bytes with %d of text" % (tool, side, sizes[name], len(text))))
+            if parts:
+                members.append(as_plain(run_it("members_" + name, parts), plain, tool + side))
+    check("CLI", "-", "a whole gzip file whose bytes end where the reader's buffer of the file is full and whose text ends where "
+          "its buffer of text is, as a reference of comparesketch and of uniqsketch and as the reads of querysketch: exit status "
+          "0, nothing said of the file, and the table, the sketch and the rows of its plain copy", all(ok for ok, _ in full), said_of(full))
+    check("CLI", "-", "a whole gzip file in four members with an empty member and 100 zero bytes behind them, through the three "
+          "tools: exit status 0, nothing said of the file, and the table, the sketch and the rows of its plain copy",
+          all(ok for ok, _ in members), said_of(members))
+
+    # Read files cut to half their bytes.
+    ends = []
+    for name, reads in (("reads.fq.gz", fastq), ("reads.fa.gz", as_fasta)):
+        member = gzip_member(reads)
+        path = put("half", name, member[:len(member) // 2])
+        ends.append(refused(queried("half_" + name.split(".")[1], path), path, cut, "%s as --r1" % name, True))
+        if name == "reads.fq.gz":
+            ends.append(refused(queried("half_fq_r2", "reads/S01_X2.fq", path), path, cut, "%s as --r2 beside the whole reads" % name, True))
+    check("CLI", "-", "querysketch with a gzip read file cut to half its bytes, FASTQ and FASTA: exit status 1 and the one line "
+          "\"Error: <file>: unexpected end of file (unreadable, truncated or corrupt file?)\", no table", all(ok for ok, _ in ends), said_of(ends))
+
+    # Cut where a buffer is full.
+    ends = []
+    member = gzip_member(d_fasta)
+    for where, n in (("at %d bytes" % KSEQ_BUFFER, KSEQ_BUFFER), ("at %d bytes of text" % (2 * KSEQ_BUFFER), taken_for_text(member, 2 * KSEQ_BUFFER))):
+        path = put("at_%d" % n, "D.fa.gz", member[:n])
+        for side in ("LIST1", "LIST2"):
+            ends.append(refused(compared("at_%d" % n, path, side), path, cut, "comparesketch, in %s, cut %s" % (side, where)))
+    member = gzip_member(texts["M"])
+    for where, n in (("at %d bytes" % SCAN_BUFFER, SCAN_BUFFER), ("at %d bytes of text" % (2 * SCAN_BUFFER), taken_for_text(member, 2 * SCAN_BUFFER))):
+        path = put("at_%d" % n, "M.fa.gz", member[:n])
+        ends.append(refused(built("at_%d" % n, path), path, cut, "uniqsketch, cut %s (%d of %d bytes)" % (where, n, len(member))))
+    member = gzip_member(texts["R"], level=0)
+    for where, n in (("at %d bytes" % SCAN_BUFFER, SCAN_BUFFER), ("at %d bytes of text" % (2 * SCAN_BUFFER), taken_for_text(member, 2 * SCAN_BUFFER))):
+        path = put("at_%d" % n, "R.fa.gz", member[:n])
+        ends.append(refused(queried("at_%d" % n, path), path, cut, "querysketch, cut %s (%d of %d bytes)" % (where, n, len(member)), True))
+    check("CLI", "-", "a gzip file cut where the reader's buffer of the file is full, and where its buffer of text is, as a "
+          "reference of comparesketch and of uniqsketch and as the reads of querysketch: exit status 1 and the one line "
+          "\"Error: <file>: unexpected end of file (...truncated or corrupt file?)\", nothing written", all(ok for ok, _ in ends), said_of(ends))
+
+    # Stored blocks, cut where a block ends: what is left is whole records, and whole lines.
+    def stored_blocks(pieces, keep):
+        """A gzip member of `pieces`, a stored block each (a full flush behind it), cut behind the first `keep`."""
+        packer = zlib.compressobj(0, zlib.DEFLATED, -15)
+        out = b"\x1f\x8b\x08\0\0\0\0\0\0\x03"
+        for piece in pieces[:keep]:
+            out += packer.compress(piece) + packer.flush(zlib.Z_FULL_FLUSH)
+        return out
+
+    ends = []
+    path = put("block_end", "reads.fq.gz", stored_blocks([b"".join(records[i:i + 200]) for i in range(0, len(records), 200)], 6))
+    ends.append(refused(queried("block_end", path), path, cut, "querysketch, FASTQ reads cut behind six blocks of 200 records", True))
+    lines = d_fasta.splitlines(True)
+    path = put("block_end", "D.fa.gz", stored_blocks([b"".join(lines[i:i + 100]) for i in range(0, len(lines), 100)], 3))
+    ends.append(refused(built("block_end", path), path, cut, "uniqsketch, a reference cut behind three blocks of 100 lines"))
+    for side in ("LIST1", "LIST2"):
+        ends.append(refused(compared("block_end", path, side), path, cut, "comparesketch, the same reference in %s" % side))
+    check("CLI", "-", "a gzip file in stored blocks cut where a block ends, so that whole records and whole lines are left, as "
+          "the reads of querysketch and as a reference of uniqsketch and of comparesketch: exit status 1 and the one line "
+          "\"Error: <file>: unexpected end of file (...truncated or corrupt file?)\", nothing written", all(ok for ok, _ in ends), said_of(ends))
+
+    # A reference that the first reader of a build asks nothing about: the scan that follows refuses it.
+    ends = []
+    half = gzip_member(d_fasta)
+    path = put("leaf", "D.fa.gz", half[:len(half) // 2])
+    with open(os.path.join(work, "list.txt")) as fh:
+        listed = fh.read().replace("genomes/D.fa\n", path + "\n")
+    with open(os.path.join(top, "leaf.txt"), "w") as fh:
+        fh.write(listed)
+    got = built("leaf", "@%s/leaf.txt" % GZIP, BUILD + ["--tree-file=" + TREE_FILE_ARG], ())
+    ends.append(refused(got, path, cut, "a leaf of a --tree-file build%s" % ("" if path in listed else " (NOT in the list)")))
+    for mode, options in (("MinHash", ["--cluster=1500"]), ("--exact", ["--cluster=1500", "--exact"])):
+        got = built("alone_" + mode.strip("-"), path, flat + options)
+        table = cli_file(work, "gzip_alone_%s_build" % mode.strip("-"), "outdir/clusters.tsv") or b""
+        stands = b"\tD\tD\t" in table and b"\tU\tU\t" in table
+        ok, what = refused(got, path, cut, "--cluster by %s with the file and U, a cluster each%s" % (mode, "" if stands else " (NOT so in clusters.tsv)"))
+        ends.append((ok and stands, what))
+    check("CLI", "-", "uniqsketch with a gzip reference cut to half its bytes that the first reader of the build asks nothing "
+          "about, a leaf of a --tree-file build and the representative of a cluster of its own with --cluster: the scan that "
+          "follows ends the build, exit status 1 and the one line \"Error: <file>: unexpected end of file (truncated or corrupt "
+          "file?)\", no sketch", all(ok for ok, _ in ends), said_of(ends))
+
+    # No member behind 1f 8b.
+    ends = []
+    for shape, data, why in (("zeros", b"\x1f\x8b\x08\0" + bytes(100), "invalid stored block lengths"),
+                             ("text", b"\x1f\x8b" + d_fasta, "unknown compression method")):
+        path = put("no_member_" + shape, "D.fa.gz", data)
+        for side in ("LIST1", "LIST2"):
+            ends.append(refused(compared("no_member_" + shape, path, side), path, why, "comparesketch, 1f 8b before %s, in %s" % (shape, side)))
+        ends.append(refused(built("no_member_" + shape, path), path, why, "uniqsketch, 1f 8b before %s" % shape))
+        ends.append(refused(queried("no_member_" + shape, path), path, why, "querysketch, 1f 8b before %s" % shape, True))
+    check("CLI", "-", "a file that begins 1f 8b and holds no gzip member, 1f 8b 08 00 before zeros and 1f 8b before FASTA text, "
+          "through the three tools: exit status 1 and the one line \"Error: <file>: invalid stored block lengths (...truncated "
+          "or corrupt file?)\" or \"Error: <file>: unknown compression method (...)\", nothing written", all(ok for ok, _ in ends), said_of(ends))
+
+    cli_after_member(put, compared, built, queried, as_plain, said_of, d_fasta, fastq, G)
+
+
+def cli_after_member(put, compared, built, queried, as_plain, said_of, d_fasta, fastq, G):
+    """CLI: what follows the first member of a gzip file and begins no member is passed over, with all behind it.
+
+    As the gzread of zlib 1.2.7 has it: behind a member, 1f 8b begins the next member; anything else ends the
+    text, and nothing behind it is read. The tools asked that library how a file had ended by reading once more,
+    and that read made it load a buffer of the file: where a first member was followed by bytes that are no
+    member up to exactly the place of that load, and there by bytes that begin 1f 8b, those bytes were inflated. A
+    member cut short there was refused, and so was one with a wrong CRC-32 when the library came to its end in that
+    read: by uniqsketch and querysketch here, and by comparesketch when the member's text is shorter than 16384
+    bytes, which that of this fixture is not. A whole one was more text, less the byte the question had read,
+    to a reader that asked on: the line reader of uniqsketch did, behind a last line without its line feed, and the
+    build ended with exit status 0 and another index (genome U behind genome D, beside U: no signature of U). The
+    same bytes one byte further on were passed over. The tools' reader passes them over wherever they stand.
+
+    Held on a first member with zero bytes behind it up to where the next buffer of the file begins: 8192 bytes a
+    buffer for a reference of comparesketch, a megabyte for a scan of uniqsketch and for the read pass of
+    querysketch. There: the first half of a member, a member with another CRC-32, and a whole member, of genome U
+    behind genome D and of reads of D behind reads of X2; the whole member one byte further on, where the tools
+    passed it over before; and the whole member behind a first member whose text lacks its last line feed. Each
+    file has to give what the plain text of its first member gives, with exit status 0 and nothing said of it.
+
+    That place (`begins`) is the next multiple of the buffer behind the member, where the library loaded behind a
+    member that does not end in the last two bytes of a buffer. It loaded elsewhere too, and none of that is made
+    here: one byte before a multiple when the member ends one byte before a buffer's end (at 16383 behind a member
+    of 8191 bytes); at 8192 bytes in a reference of uniqsketch, whose pass for the first header line reads 8192
+    bytes a buffer (a whole member there, behind a member of comment lines alone without the last line feed, was
+    read on as text and refused as a sequence before the first header line); and, for uniqsketch behind text
+    without its last line feed, at the load after that one as well. The tools' reader looks at no such place.
+    """
+    u_fasta = (">U\n" + "".join(G["U"][i:i + 70] + "\n" for i in range(0, len(G["U"]), 70))).encode()
+    for tool, buffer, first, second in (("comparesketch", KSEQ_BUFFER, d_fasta, u_fasta), ("uniqsketch", SCAN_BUFFER, d_fasta, u_fasta),
+                                        ("querysketch", SCAN_BUFFER, fastq, reads_of_size(G["D"], 60000, fastq=True))):
+        member, behind = gzip_member(first), gzip_member(second)
+        begins = ((len(member) + 2) // buffer + 1) * buffer
+        assert first.endswith(b"\n") and not first.endswith(b"\n\n")
+        bare = gzip_member(first[:-1])
+        bare_begins = ((len(bare) + 2) // buffer + 1) * buffer
+        name = "reads.fq.gz" if tool == "querysketch" else "D.fa.gz"
+        runs = [(side, lambda case, path, side=side: compared(case, path, side)) for side in ("LIST1", "LIST2")] \
+            if tool == "comparesketch" else [("", built if tool == "uniqsketch" else queried)]
+        ends = []
+        for side, run_it in runs:
+            plain = run_it("after_plain_" + tool, "reads/S01_X2.fq" if tool == "querysketch" else "genomes/D.fa")
+            for what, at, data in (("the first half of a member", begins, behind[:len(behind) // 2]),
+                                   ("a member with another CRC-32", begins, behind[:-8] + bytes([behind[-8] ^ 1]) + behind[-7:]),
+                                   ("a whole member", begins, behind), ("a whole member one byte further on", begins + 1, behind)):
+                shape = "after_%s_%s" % (tool, what.replace(" ", "_").replace("-", "_"))
+                path = put(shape, name, member + bytes(at - len(member)) + data)
+                ends.append(as_plain(run_it(shape, path), plain, (side + ": " if side else "") + what))
+            shape = "after_%s_no_last_line_feed" % tool
+            plain = run_it(shape + "_plain", put(shape + "_plain", name[:-3], first[:-1]))
+            path = put(shape, name, bare + bytes(bare_begins - len(bare)) + behind)
+            ends.append(as_plain(run_it(shape, path), plain, (side + ": " if side else "") + "a whole member behind text without its last line feed"))
+        check("CLI", "-", "%s with a gzip file of one member, zero bytes behind it up to where the reader's next buffer of the "
+              "file begins (%d bytes a buffer), and there bytes that begin 1f 8b, the first half of a member, a member with "
+              "another CRC-32 and a whole member, that one also behind text that lacks its last line feed: passed over with "
+              "the zeros, as the whole member is one byte further on: exit status 0, nothing said of the file, and what the "
+              "plain text of the first member gives" % (tool, buffer),
+              all(ok for ok, _ in ends), "the member ends at %d, the next buffer begins at %d; %s" % (len(member), begins, said_of(ends)))
 
 
 def cli_query_sketches(bindir, work):
@@ -5272,10 +5676,11 @@ def cli_no_memory(bindir, work):
       and 32 MB above the least limit under which the tool starts (found here, to 256 kB) and on to 128
       MB above it, up to the first limit that lets the build complete: once with the fixture's genomes
       and once with gzip copies of them, which zlib inflates. The build's memory ends where the limit
-      falls: at the counter, at a filter, at zlib's buffers for a reference, at a container. In each of
+      falls: at the counter, at a filter, at the buffers of a reference's reader (the line calls them
+      zlib's), at a container. In each of
       these runs the build ends with exit status 1 and one line "Error: not enough memory for ..."; one
       that ends before its tree is made leaves the earlier index as it was, and one that ends after it
-      leaves no sketch under -o and says that it removed it (a reference's reader that zlib left without
+      leaves no sketch under -o and says that it removed it (a reference's reader that was left without
       its buffers ended with "out of memory (truncated or corrupt file?)" and left the sketch). One run
       at least has to end after its tree. The run that the limit lets complete ends the walk, and what
       it built has to be the whole index, file for file: a request that is refused may end a run and
@@ -5284,8 +5689,8 @@ def cli_no_memory(bindir, work):
 
     These are a dozen or so limits on one thread, megabytes apart. They do not show that every request
     ends so: where a refusal falls moves with the limit by less than a rung is wide and, on more threads,
-    from run to run (a request refused in a region with the exception on its way, zlib refused the file
-    it opens: the unit suites hold those, testNoMemoryEnding).
+    from run to run (a request refused in a region with the exception on its way, the files' reader
+    refused its record of the file it opens: the unit suites hold those, testNoMemoryEnding).
 
     The limit is Linux's to keep; tools that cannot start under it (the sanitizers reserve their address
     space at start) are left out, and the last three as well where a limit of 1 MB does not keep the tool
@@ -5592,6 +5997,8 @@ def cli_checks(bindir, work, G, R, reads, far):
     cli_seeded_bytes(bindir, work, G)
     cli_compare_inputs(bindir, work, G)
     cli_build_unreadable(bindir, work)
+    cli_cluster_member_unreadable(bindir, work)
+    cli_gzip_input(bindir, work, G)
     cli_sketch_names_input(bindir, work)
     cli_no_memory(bindir, work)
 

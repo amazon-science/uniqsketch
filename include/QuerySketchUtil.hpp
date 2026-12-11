@@ -554,8 +554,8 @@ void queryReads(const QuerySketchConfig& cfg, const std::vector<std::string>& sa
     std::vector<std::thread> readers;
     for (const std::string& path : sampleFiles) {
         readers.emplace_back([&, path] {
-            gzFile fp = gzopen(path.c_str(), "r");
-            if (fp) gzbuffer(fp, 1 << 20);
+            GzInput* fp = GzInput::open(path.c_str());
+            if (fp) fp->buffer(1 << 20);
             kseq_t* ks = kseq_init(fp);
             bool fastq = false;         // a record with a quality line has been read: the file is FASTQ
             bool withQuality = true;    // the last record read had one
@@ -574,11 +574,11 @@ void queryReads(const QuerySketchConfig& cfg, const std::vector<std::string>& sa
                     const int rc = static_cast<int>(kseq_read(ks));
                     if (rc < 0) {
                         // -1 is the end of the file, -2 a record without (all of) its
-                        // quality line, -3 a read error. zlib ends a gzip stream that
-                        // was cut short like a complete one and says so only when
+                        // quality line, -3 a read error. A gzip stream that was cut
+                        // short ends like a complete one and the file says so only when
                         // asked. The reads up to there used to be counted as the sample.
                         int zcode = Z_OK;
-                        const char* zmsg = fp ? gzErrorAtEnd(fp, &zcode) : "cannot open";
+                        const char* zmsg = fp ? fp->error(&zcode) : "cannot open";
                         const bool zfailed = !fp || (zcode != Z_OK && zcode != Z_STREAM_END);
                         // A FASTQ file that ends inside a record. kseq gives -2 only once
                         // it has read the '+' line. A record cut before that, in its name
@@ -592,7 +592,7 @@ void queryReads(const QuerySketchConfig& cfg, const std::vector<std::string>& sa
                         // FASTA file, cut or not, is read as before.
                         const bool cut = rc == -1 && fastq && (!withQuality || ks->last_char != 0);
                         if (rc != -1 || zfailed || cut) {
-                            // zlib's message names the file itself.
+                            // The file's message names the file itself, as zlib's did.
                             std::string what = zfailed && zmsg && *zmsg ? std::string(zmsg) :
                                                (rc == -2 || cut) ? std::string("incomplete or malformed FASTQ record") : std::string("read error");
                             if (what.find(path) != 0) what = path + ": " + what;
@@ -615,7 +615,7 @@ void queryReads(const QuerySketchConfig& cfg, const std::vector<std::string>& sa
                 cvFull.notify_one();
             }
             kseq_destroy(ks);
-            gzclose(fp);
+            GzInput::close(fp);
         });
     }
 

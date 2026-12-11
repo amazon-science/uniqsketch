@@ -886,8 +886,8 @@ void testSampleWithoutKmers(QuerySketchConfig cfg) {
 
 // A gzip read file cut where zlib's buffer becomes full, at each 2 MB of text behind
 // the gzbuffer of the read pass, ended the pass like a complete file that is
-// shorter: zlib had not gone back to the stream, and gzerror said nothing
-// (gzErrorAtEnd). FASTA reads, which nothing else shows to be cut: 4.6 MB of them,
+// shorter: zlib's gzread had not gone back to the stream, and gzerror said nothing
+// (GzInput.hpp). FASTA reads, which nothing else shows to be cut: 4.6 MB of them,
 // cut where the buffer is full for the first and for the second time, at the 8 bytes
 // on either side of each, and at each of the file's last 8 bytes. The pass ends the
 // process on such a file, so each one is read in a child process, forked while this
@@ -944,13 +944,12 @@ void testReadFileCutAtFullBuffer(QuerySketchConfig cfg) {
         part << in.rdbuf();
         bytes = static_cast<size_t>(part.tellp());
     }
-    const bool tells = zlibTellsCutAtFullBuffer("cutreads.fa.gz");
     const std::vector<size_t> cuts = cutsAtFullBuffers("cutreads.fa.gz", bytes, 1 << 20, 2 << 20, 2, 8);
     assert(cuts.size() == 8 + 2 * 17);
     for (size_t n : cuts) {                                             // from the longest to the shortest
         assert(truncate("cutreads_part.fa.gz", static_cast<off_t>(n)) == 0);
         const int ended = pass("cutreads_part.fa.gz");
-        assert(ended == 1 || !tells);
+        assert(ended == 1);
     }
 
 #ifdef _OPENMP

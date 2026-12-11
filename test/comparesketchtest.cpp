@@ -696,10 +696,7 @@ void testReferenceDefects() {
     std::vector<uint64_t> part;
     const std::string cut = read("cmp_cut.fa.gz", &part);
     assert(part.size() < plain.size());
-    // A zlib that has forgotten the error of a cut stream when it is asked (1.3.2)
-    // leaves nothing to name the file for: it is compared as it was before.
-    assert((cut.find("cmp_cut.fa.gz: ") == 0 && cut.find(" (truncated or corrupt file?)") != std::string::npos) ||
-           !zlibTellsCutAtFullBuffer("cmp_ok.fa.gz"));
+    assert(cut.find("cmp_cut.fa.gz: ") == 0 && cut.find(" (truncated or corrupt file?)") != std::string::npos);
     assert(cut.find("cmp_cut.fa.gz", 1) == std::string::npos);                  // named once
     assert(warned.empty());                                                     // it holds k-mers, cut or not
     {
@@ -709,8 +706,8 @@ void testReferenceDefects() {
     }
 
     // The same wherever the cut falls. kseq reads 16384 bytes at a time, and a stream
-    // cut where that buffer becomes full ended like a complete one: zlib had not gone
-    // back to it (gzErrorAtEnd). A genome of 61 kb, cut where the buffer is full for
+    // cut where that buffer becomes full ended like a complete one: zlib's gzread had
+    // not gone back to it (GzInput.hpp). A genome of 61 kb, cut where the buffer is full for
     // the first, the second and the third time, at the 12 bytes on either side of
     // each, and at each of the file's last 12 bytes. No k-mer is hashed: a k beyond
     // the genome, which a file that is read to its end is then warned of, not named.
@@ -738,12 +735,11 @@ void testReferenceDefects() {
             copy << in.rdbuf();
             bytes = static_cast<size_t>(copy.tellp());
         }
-        const bool tells = zlibTellsCutAtFullBuffer("cmp_long.fa.gz");
         const std::vector<size_t> cuts = cutsAtFullBuffers("cmp_long.fa.gz", bytes, 0, 16384, 3, 12);
         assert(cuts.size() >= 12);
         for (size_t n : cuts) {                                         // from the longest to the shortest
             assert(truncate("cmp_long_cut.fa.gz", static_cast<off_t>(n)) == 0);
-            assert(readAsCut("cmp_long_cut.fa.gz") || !tells);
+            assert(readAsCut("cmp_long_cut.fa.gz"));
         }
     }
 

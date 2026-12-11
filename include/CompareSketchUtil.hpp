@@ -127,7 +127,7 @@ std::string unusableOptions(const CompareSketchConfig& cfg) {
 std::vector<uint64_t> loadKmerHashes(const std::string& fPath,
                                      unsigned nhash, unsigned kmerLen) {
     std::vector<uint64_t> hashes;
-    gzFile fp = gzopen(fPath.c_str(), "r");
+    GzInput* fp = GzInput::open(fPath.c_str());
     kseq_t* ks = kseq_init(fp);
     while (kseq_read(ks) >= 0) {
         std::string seq(ks->seq.s, ks->seq.l);
@@ -141,7 +141,7 @@ std::vector<uint64_t> loadKmerHashes(const std::string& fPath,
         }
     }
     kseq_destroy(ks);
-    gzclose(fp);
+    GzInput::close(fp);
     return hashes;
 }
 
@@ -234,9 +234,9 @@ void sortHashes(std::vector<uint64_t>& hashes, std::vector<uint64_t>& scratch) {
 }
 
 /**
- * A reference as the comparison reads it, kseq over zlib, with what the two leave
+ * A reference as the comparison reads it, kseq over GzInput, with what the two leave
  * unsaid. kseq passes over whatever stands before the first header line, and ends
- * a file like a complete one when zlib could not read it to its end; zlib hands
+ * a file like a complete one when it could not be read to its end; GzInput hands
  * over what a gzip stream cut short still held and says so only when asked. The
  * comparison asked neither, so with exit status 0:
  *   - a gzip reference cut to half its bytes was a shorter genome (19030 k-mer
@@ -252,7 +252,7 @@ void sortHashes(std::vector<uint64_t>& hashes, std::vector<uint64_t>& scratch) {
  */
 struct ReferenceFile {
     std::string path;
-    gzFile fp;
+    GzInput* fp;
     kseq_t* ks;
     int first = -1;             // the first character that is no white space, byte order mark or comment; -1: none
     size_t firstLine = 1;       // the line it stands in
@@ -260,8 +260,8 @@ struct ReferenceFile {
     size_t records = 0;         // sequences read
     size_t longest = 0;         // bases of the longest of them
 
-    explicit ReferenceFile(const std::string& fPath) : path(fPath), fp(gzopen(fPath.c_str(), "r")) {
-        // What the file starts with is asked of zlib before kseq skips to the first
+    explicit ReferenceFile(const std::string& fPath) : path(fPath), fp(GzInput::open(fPath.c_str())) {
+        // What the file starts with is asked of it before kseq skips to the first
         // '>' or '@' wherever it stands. What holds no sequence is passed over, as
         // kseq passes over it and as these files were compared before: white space,
         // a UTF-8 byte order mark, and comment lines, which begin with ';' (the
@@ -269,27 +269,27 @@ struct ReferenceFile {
         // passed over to the end of its line, a '>' or '@' in it included. The
         // character of a header line is handed back for kseq to find.
         if (fp) {
-            first = gzgetc(fp);
+            first = fp->getc();
             for (;;) {
                 if (first == ';' || first == '#') {
-                    while (first != -1 && first != '\n') first = gzgetc(fp);
+                    while (first != -1 && first != '\n') first = fp->getc();
                 } else if (first == 0xEF) {
-                    if (gzgetc(fp) != 0xBB || gzgetc(fp) != 0xBF) break;
-                    first = gzgetc(fp);
+                    if (fp->getc() != 0xBB || fp->getc() != 0xBF) break;
+                    first = fp->getc();
                 } else if (first != -1 && std::isspace(first)) {
                     if (first == '\n') ++firstLine;
-                    first = gzgetc(fp);
+                    first = fp->getc();
                 } else {
                     break;
                 }
             }
-            if (first == '>' || first == '@') gzungetc(first, fp);
+            if (first == '>' || first == '@') fp->ungetc(first);
         }
         ks = kseq_init(fp);
     }
     ~ReferenceFile() {
         kseq_destroy(ks);
-        if (fp) gzclose(fp);
+        GzInput::close(fp);
     }
     ReferenceFile(const ReferenceFile&) = delete;
     ReferenceFile& operator=(const ReferenceFile&) = delete;
@@ -311,16 +311,15 @@ struct ReferenceFile {
     std::string defect() const {
         if (!fp) return path + ": cannot be opened";
         // kseq_read ends on -1 at the end of the file, -2 on a FASTQ record without
-        // (all of) its quality line, -3 on a read error; zlib ends a gzip stream cut
-        // short like a complete one and keeps the error for gzerror, which has to be
-        // asked twice for a stream cut where kseq's buffer was full (gzErrorAtEnd).
+        // (all of) its quality line, -3 on a read error; a gzip stream cut short
+        // ends like a complete one and the file keeps the error (GzInput::error).
         int zcode = Z_OK;
-        const char* zmsg = gzErrorAtEnd(fp, &zcode);
+        const char* zmsg = fp->error(&zcode);
         const bool zfailed = zcode != Z_OK && zcode != Z_STREAM_END;
         if (last != -1 || zfailed) {
             std::string what = zfailed && zmsg && *zmsg ? std::string(zmsg) :
                                last == -2 ? std::string("incomplete or malformed FASTQ record") : std::string("read error");
-            if (what.find(path) != 0) what = path + ": " + what;       // zlib's message names the file itself
+            if (what.find(path) != 0) what = path + ": " + what;       // the file's message names the file itself
             return what + " (truncated or corrupt file?)";
         }
         // Text that kseq would pass over on its way to the first '>' or '@': sequence
