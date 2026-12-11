@@ -15,73 +15,24 @@
 #include <string>
 #include <vector>
 
+#include "GzInput.hpp"
+
 // A translation unit that defines UNIQSKETCH_READERS_END_FOR_MEMORY before its
 // includes, as uniqsketch and comparesketch do, has a GzLineReader that ends the
-// run when zlib is refused the memory to open its file with or the memory of its
-// buffers, and an uncompressedSize that ends it when the file cannot be opened or
-// counted for want of memory (MemoryUtil.hpp says why and what else that name
-// changes). Without it this header is what it was, token for token: querysketch
-// does not define it and is the same binary.
+// run when its file (GzInput) is refused the memory to open it with or the memory
+// of its buffers, and an uncompressedSize that ends it when the file cannot be
+// opened or counted for want of memory (MemoryUtil.hpp says why and what else that
+// name changes). querysketch does not define it.
 #ifdef UNIQSKETCH_READERS_END_FOR_MEMORY
 #include <cerrno>
 #include "MemoryUtil.hpp"
 #endif
 
 /**
- * gzerror for a file that has been read until gzread returned 0: zlib's error code
- * into *code and its message, the question asked again where zlib did not look.
- *
- * zlib inflates until the buffer it fills is full, and goes back to the file only
- * for a buffer that is not. A gzip stream cut where its bytes run out as that
- * buffer becomes full is therefore not seen to be incomplete: the next gzread
- * finds the file at its end, returns 0, and gzerror says Z_OK, as for a complete
- * file that is shorter. The buffer is zlib's own when the read is smaller than it
- * (twice the gzbuffer size: every 2 MB of text behind gzbuffer(1 << 20)) and the
- * reader's otherwise (kseq's 16384 bytes), and the stream has such a cut point,
- * or up to four neighbouring ones, at each multiple: 2 of the 12910 bytes a 40 kb
- * genome compresses to and, of the 1.4 MB of an E. coli genome, 377 read through
- * kseq and 2 through the 2 MB buffer. With the end-of-file mark cleared one more
- * gzread sends zlib back to the stream, which is then "unexpected end of file"
- * (Z_BUF_ERROR) when it is cut and nothing when it is complete.
- *
- * zlib 1.3.2 gives that answer for a complete file as well (it begins the next
- * gzip stream before it looks for input) and drops it at the next gzread, where
- * zlib up to 1.3.1 and zlib-ng keep it. So the answer counts only when it is
- * still there after one more gzread. With zlib 1.3.2 the cut at a full buffer is
- * not recognised: nothing that library says tells it from a complete file.
- * That look has one test only: a run of the suites with zlib 1.3.2 preloaded.
- *
- * The first answer is taken as zlib gives it, and with zlib 1.3.2 it is wrong
- * both ways. That library has dropped the error of a cut by the read after the
- * one that met it, so a file cut short is read as complete unless that read
- * handed over no text: 12706 of the 12755 lengths the gzip of 40000 bytes of
- * FASTA can be cut to, where zlib 1.2.7 and 1.3.1 leave none. And it gives the
- * error unasked, on the read that returns 0, for a complete file whose bytes end
- * where zlib's input buffer is full and whose text ends where the buffer zlib
- * fills is (24576 bytes of gzip with 65536 of text through kseq; 2 MiB with
- * 4 MiB behind gzbuffer(1 << 20)): every reader that asks here refuses that file
- * as cut, comparesketch among them since it asks. Counting this answer, too,
- * only when it outlasts one more gzread takes that file, and with it the 49
- * cuts that are still refused. What tells the two apart is the stream's own
- * end (inflate, or the trailer), which no gz function hands out.
- */
-inline const char* gzErrorAtEnd(gzFile fp, int* code) {
-    const char* said = gzerror(fp, code);
-    if (*code != Z_OK) return said;
-    char more;
-    gzclearerr(fp);
-    gzread(fp, &more, 1);
-    said = gzerror(fp, code);
-    if (*code != Z_BUF_ERROR) return said;
-    gzread(fp, &more, 1);
-    return gzerror(fp, code);
-}
-
-/**
  * Line reader over a plain or gzip-compressed file, with std::getline's
  * contract: a line is the bytes up to a '\n' (not included), the last line
  * needs no newline, an empty line is a line, and getline() is false only at
- * the end of the file with nothing read. zlib reads a file that is not gzip
+ * the end of the file with nothing read. GzInput reads a file that is not gzip
  * as it is, so one code path serves both.
  *
  * Every reference scanner reads through this. Before, they read with
@@ -94,23 +45,23 @@ inline const char* gzErrorAtEnd(gzFile fp, int* code) {
 class GzLineReader {
 public:
     /**
-     * `zbuf` is zlib's buffer, which it fills from the file before the first line
-     * comes back: a megabyte for a file that is read to its end, less for one of
-     * which only the first lines are wanted (headerLineDefect).
+     * `zbuf` is the buffer the file is read into (GzInput::buffer), which is filled
+     * before the first line comes back: a megabyte for a file that is read to its
+     * end, less for one of which only the first lines are wanted (headerLineDefect).
      */
 #ifndef UNIQSKETCH_READERS_END_FOR_MEMORY
-    explicit GzLineReader(const std::string& path, unsigned zbuf = 1 << 20) : fp_(gzopen(path.c_str(), "rb")) {
+    explicit GzLineReader(const std::string& path, unsigned zbuf = 1 << 20) : fp_(GzInput::open(path.c_str())) {
 #else
     explicit GzLineReader(const std::string& path, unsigned zbuf = 1 << 20) : fp_(openedOrEnd(path)) {
 #endif
-        if (fp_) gzbuffer(fp_, zbuf);
+        if (fp_) fp_->buffer(zbuf);
 #ifdef UNIQSKETCH_READERS_END_FOR_MEMORY
         path_ = path;
         zbuf_ = zbuf;
 #endif
     }
     ~GzLineReader() {
-        if (fp_) gzclose(fp_);
+        GzInput::close(fp_);
     }
     GzLineReader(const GzLineReader&) = delete;
     GzLineReader& operator=(const GzLineReader&) = delete;
@@ -120,10 +71,11 @@ public:
 
     /**
      * True when reading stopped on an error rather than at the end of the file: a
-     * gzip stream cut short (zlib hands over what decompressed, then reports
+     * gzip stream cut short (what decompressed is handed over, then the file is
      * Z_BUF_ERROR), corrupt data, or a path that cannot be read. getline() is
      * false from then on, exactly as at the end of a file, so a caller that does
-     * not ask reads a truncated file as a short one; error() is zlib's message.
+     * not ask reads a truncated file as a short one; error() is GzInput's message,
+     * in zlib's words.
      */
     bool failed() const { return !error_.empty(); }
     const std::string& error() const { return error_; }
@@ -148,27 +100,27 @@ public:
 
 private:
 #ifdef UNIQSKETCH_READERS_END_FOR_MEMORY
-    // gzopen, or the end of the run when zlib is refused its record of the file: it gives no file then, as
+    // The file opened, or the end of the run when its record is refused: there is no file then, as
     // for a path that cannot be opened, with errno at ENOMEM. A reader without a file gives no line and no
     // error, so every caller that had not asked whether the file was opened (they ask of a path they have
     // seen to be there) read the file as one that holds nothing. errno is looked at here, before the
     // reader's own requests can change it.
-    static gzFile openedOrEnd(const std::string& path) {
-        const gzFile fp = gzopen(path.c_str(), "rb");
+    static GzInput* openedOrEnd(const std::string& path) {
+        GzInput* const fp = GzInput::open(path.c_str());
         if (!fp && errno == ENOMEM) endForMemoryOfOpening(path.c_str());
         return fp;
     }
 #endif
     bool fill() {
         if (!fp_) return false;
-        int n = gzread(fp_, buf_.data(), static_cast<unsigned>(buf_.size()));
+        int n = fp_->read(buf_.data(), static_cast<unsigned>(buf_.size()));
         if (n <= 0) {
             int code = Z_OK;
-            const char* msg = gzErrorAtEnd(fp_, &code);
+            const char* msg = fp_->error(&code);
 #ifdef UNIQSKETCH_READERS_END_FOR_MEMORY
-            // zlib asks for its two buffers, `zbuf` and twice `zbuf` bytes, and for the state of its
-            // inflate when it is first read from, and says Z_MEM_ERROR ("out of memory") when it is
-            // refused them. That is no defect of the file, which is what every caller makes of error():
+            // The two buffers, `zbuf` and twice `zbuf` bytes, and the state of zlib's inflate are asked
+            // for when the file is first read from, and it is Z_MEM_ERROR ("out of memory") when they are
+            // refused. That is no defect of the file, which is what every caller makes of error():
             // the run ends for want of memory, with what the tool takes back.
             if (code == Z_MEM_ERROR) endForMemoryOfReader(path_.c_str(), 3 * static_cast<size_t>(zbuf_));
 #endif
@@ -180,7 +132,7 @@ private:
         return true;
     }
 
-    gzFile fp_;
+    GzInput* fp_;
     std::string error_;
     std::vector<char> buf_ = std::vector<char>(1 << 16);
     size_t pos_ = 0, len_ = 0;
@@ -209,7 +161,7 @@ private:
  * 0.28 % still state a size that is taken, 25 MB at most, five times the genome;
  * with the 1032 to 1 that a deflate stream can reach it was 16 to 20 % of them,
  * and up to 1.7 GB. A file that is not taken at its word is counted by
- * decompressing, as far as zlib reads it: a whole file that compresses better
+ * decompressing, as far as it can be read: a whole file that compresses better
  * than 16 to 1 (runs of N, of one base) gives its size that way, read once more.
  *
  * A whole file can state a size that is not its own: the trailer is the last
@@ -228,17 +180,18 @@ private:
  * it was that much too small and nothing was said. A tree build went on and ended
  * with exit status 0. In such a build of 8 phages on one thread, each phage a gzip
  * file in members of up to 60000 bytes of text with an empty last one, which is
- * bgzip's layout, zlib opens 126 files and 15 of them here: with one of those
- * refused the build chose 94297 node candidates for 94321 at -c500 and wrote a
- * level sketch with 4 other signatures at -c5000. Three requests are refused so,
- * none of them an exception: the C library's for its record of the stream that the
- * first and the last bytes are read through (fopen gives none and errno is ENOMEM;
- * the stream is then one that is not open, which was a file that is not gzip),
- * zlib's for its record of a file it is to count (gzopen gives none, ENOMEM), and
- * zlib's for its buffers when it first reads that file (gzread gives -1 and gzerror
+ * bgzip's layout, zlib opened 126 files and 15 of them here, the files GzInput
+ * opens now: with one of those refused the build chose 94297 node candidates for
+ * 94321 at -c500 and wrote a level sketch with 4 other signatures at -c5000.
+ * Three requests are refused so, none of them an exception: the C library's for
+ * its record of the stream that the first and the last bytes are read through
+ * (fopen gives none and errno is ENOMEM; the stream is then one that is not open,
+ * which was a file that is not gzip), that for the record of a file that is to be
+ * counted (GzInput::open gives none, ENOMEM, as gzopen did), and that for its
+ * buffers when the file is first read (the read gives -1 and the error is
  * Z_MEM_ERROR; nothing was counted). In a translation unit that defines
  * UNIQSKETCH_READERS_END_FOR_MEMORY each ends the run: the first with the tool's
- * general line, the two of zlib with the lines of a GzLineReader.
+ * general line, the two others with the lines of a GzLineReader.
  */
 inline size_t uncompressedSize(const std::string& path) {
     struct stat st;
@@ -257,30 +210,30 @@ inline size_t uncompressedSize(const std::string& path) {
     in.read(reinterpret_cast<char*>(t), 4);
     size_t isize = t[0] | (size_t(t[1]) << 8) | (size_t(t[2]) << 16) | (size_t(t[3]) << 24);
     if (in && isize >= compressed && isize <= 16 * compressed) return isize;
-    gzFile fp = gzopen(path.c_str(), "rb");
+    GzInput* fp = GzInput::open(path.c_str());
 #ifdef UNIQSKETCH_READERS_END_FOR_MEMORY
     if (!fp && errno == ENOMEM) endForMemoryOfOpening(path.c_str());
 #endif
     if (!fp) return compressed;
-    gzbuffer(fp, 1 << 20);
+    fp->buffer(1 << 20);
     std::vector<char> buf(1 << 20);
     size_t total = 0;
-    for (int n; (n = gzread(fp, buf.data(), static_cast<unsigned>(buf.size()))) > 0;) total += static_cast<size_t>(n);
+    for (int n; (n = fp->read(buf.data(), static_cast<unsigned>(buf.size()))) > 0;) total += static_cast<size_t>(n);
 #ifdef UNIQSKETCH_READERS_END_FOR_MEMORY
-    // The megabyte of gzbuffer above and twice that, as zlib asks for them. Any other error of zlib's is the
+    // The megabyte of the buffer above and twice that, as the reader asks for them. Any other error is the
     // file's, as before: what was read of it is its count.
     int code = Z_OK;
-    gzerror(fp, &code);
+    fp->error(&code);
     if (code == Z_MEM_ERROR) endForMemoryOfReader(path.c_str(), 3 * (static_cast<size_t>(1) << 20));
 #endif
-    gzclose(fp);
+    GzInput::close(fp);
     return total ? total : compressed;
 }
 
 /**
  * The compression format of a file the tools cannot read, from its first bytes:
  * "bzip2", "xz" or "zip"; nullptr for anything else (plain text and gzip, which
- * zlib reads, included). zlib passes what is not gzip through as it is, so such
+ * GzInput reads, included). It passes what is not gzip through as it is, so such
  * a file was read as text that holds no sequence: a query of bzip2 reads gave an
  * empty table and exit status 0. Only a regular file is looked at: reading the
  * first bytes of a pipe (reads given as <(zcat ...)) would take them from it.

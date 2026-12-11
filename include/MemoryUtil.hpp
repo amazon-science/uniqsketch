@@ -57,12 +57,14 @@
  * Two kinds of request are not made through operator new, and neither is an
  * exception by itself. The readers ask the C library. kseq.h does not look at what
  * malloc and realloc give it and read on with a null pointer, a segmentation
- * fault. zlib says Z_MEM_ERROR when it is refused its buffers, which the tools
- * read as a defect of the file: "<reference>: out of memory (truncated or corrupt
- * file?)", exit status 1 and nothing taken back. And zlib that is refused its
- * record of a file it is to open gives no file (gzopen returns null and errno is
- * ENOMEM), which the readers that do not look at what gzopen gives them, and a
- * GzLineReader, read as a file that holds nothing: the build went on as if the
+ * fault. The reader of the files (GzInput.hpp, which asks as zlib's gz functions
+ * did before it) says Z_MEM_ERROR when it is refused its buffers or zlib the
+ * state of its inflate, which the tools read as a defect of the file:
+ * "<reference>: out of memory (truncated or corrupt file?)", exit status 1 and
+ * nothing taken back. And refused its record of a file it is to open it gives no
+ * file (GzInput::open returns null and errno is ENOMEM), which the readers that
+ * do not look at what they are given there, and a GzLineReader, read as a file
+ * that holds nothing: the build went on as if the
  * reference held no sequence where it was read so, said nothing and ended with
  * exit status 0 and another index (3 of 336 tree builds of 8 gzip genomes on 4
  * threads, in 113152 to 116224 kB of address space: two counted 595968 distinct
@@ -70,26 +72,27 @@
  * sketch, one has a level sketch of 2368 signatures for 2494).
  * In a translation unit that defines UNIQSKETCH_READERS_END_FOR_MEMORY before its
  * includes, as uniqsketch and comparesketch do, the three end as the other
- * requests do: kseq's requests, what zlib is refused under kseq and a file that
- * kseq is given and that zlib could not open for want of memory are
+ * requests do: kseq's requests, what the reader is refused under kseq and a file
+ * that kseq is given and that could not be opened for want of memory are
  * std::bad_alloc, thrown as operator new has it thrown (vendor/kseq_gz.h), and a
- * GzLineReader that zlib leaves without its file or without its buffers ends the
+ * GzLineReader that is left without its file or without its buffers ends the
  * run with their name (endForMemoryOfOpening, endForMemoryOfReader, called in
- * FileUtil.hpp). querysketch does not define it and its readers are what they
- * were, token for token.
+ * FileUtil.hpp). querysketch does not define it, and its readers end none of
+ * the three so.
  *
  * uncompressedSize is no reader, and it is refused as they are. It sizes a filter
  * of a genome's k-mers or a batch by a reference before the reference is read,
  * and gives the bytes of the file where it cannot open or read it. So it did when
  * memory was refused: to the C library for its record of the stream that the
  * first and the last bytes of the file are read through (fopen gives none, errno
- * is ENOMEM), or, where a gzip file is counted through zlib because its trailer
- * is not taken (one in several members, as bgzip writes), to zlib for its record
- * of the file or for its buffers. A gzip file is about a third of its text, what
- * was sized by it was that much too small, and nothing was said: a tree build
- * went on, ended with exit status 0 and could have written another index
- * (FileUtil.hpp has the case). With the same name defined the three end the run:
- * the stream with the general line, zlib's two with the lines of a GzLineReader.
+ * is ENOMEM), or, where a gzip file is counted through GzInput because its
+ * trailer is not taken (one in several members, as bgzip writes), to that reader
+ * for its record of the file or for its buffers. A gzip file is about a third of
+ * its text, what was sized by it was that much too small, and nothing was said:
+ * a tree build went on, ended with exit status 0 and could have written another
+ * index (FileUtil.hpp has the case). With the same name defined the three end the
+ * run: the stream with the general line, the reader's two with the lines of a
+ * GzLineReader.
  *
  * And the OpenMP runtime asks for itself. When libgomp is refused a thread or
  * memory of its own it writes its own line ("libgomp: Thread creation failed:
@@ -187,8 +190,9 @@ inline bool& memoryRefusedHere() {
  * the thread and throws what operator new throws, so nothing else changes: a
  * request made with std::nothrow still gives a null pointer. The requests of the
  * tools that are not operator new's and throw std::bad_alloc themselves call the
- * handler in the same place (kseq's and zlib's under it, vendor/kseq_gz.h; the
- * blocked Bloom filter's, vendor/BlockedBloomFilter.hpp), so they are marked too.
+ * handler in the same place (kseq's and the file reader's under it,
+ * vendor/kseq_gz.h; the blocked Bloom filter's, vendor/BlockedBloomFilter.hpp),
+ * so they are marked too.
  */
 inline void memoryRefused() {
     memoryRefusedHere() = true;
@@ -262,11 +266,13 @@ inline void endOnMemoryFailure(const char* general, void (*takeBack)() = nullptr
 }
 
 /**
- * The end of a run in which zlib was refused the memory it reads a file with: the
- * two buffers behind gzbuffer(zbuf), `bytes` of them together (zlib asks for them,
- * and for the state of its inflate, at the first read). The line names them and
- * the file and goes on with the tool's general one, which says what would need
- * less. It is put together without a request for memory, like endForMemory's.
+ * The end of a run in which the memory a file is read with was refused: the two
+ * buffers behind GzInput::buffer(zbuf), `bytes` of them together, or the state of
+ * zlib's inflate, which works from the one into the other (all asked for at the
+ * first read). The line names them and the file and goes on with the tool's
+ * general one, which says what would need less. It calls them zlib's, as it did
+ * while zlib's gzread asked for them: the same bytes at the same read. It is put
+ * together without a request for memory, like endForMemory's.
  */
 [[noreturn]] inline void endForMemoryOfReader(const char* path, size_t bytes) {
     char what[1800];
@@ -276,10 +282,11 @@ inline void endOnMemoryFailure(const char* general, void (*takeBack)() = nullptr
 }
 
 /**
- * The end of a run in which zlib was refused the memory to open a file with: its
- * record of the file, which gzopen asks for before it opens it. gzopen gives no
- * file then and leaves errno at ENOMEM, which is all that tells this from a path
- * that cannot be opened, and a reader that went on read a file that holds nothing.
+ * The end of a run in which the memory to open a file with was refused: the
+ * record of the file, which GzInput::open asks for before it opens it, as zlib's
+ * gzopen did (and the line still says zlib). It gives no file then and leaves
+ * errno at ENOMEM, which is all that tells this from a path that cannot be
+ * opened, and a reader that went on read a file that holds nothing.
  * The line names the file and goes on with the tool's general one, like
  * endForMemoryOfReader's.
  */

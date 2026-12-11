@@ -121,7 +121,7 @@ make test
 ```
 Both run the seven unit suites and the tree query's rule-stack test (`test/tree_rules/`), which builds a
 small synthetic tree index with the freshly built binaries and checks 275 queries against
-`test/tree_rules/expected.tsv`; that test needs `python3` and takes about 22 s on the validation
+`test/tree_rules/expected.tsv`; that test needs `python3` and takes about 28 s on the validation
 machine (g++ 7.3.1, four OpenMP threads, idle).
 
 ## Quick Start
@@ -1408,9 +1408,11 @@ FASTQ when gzipped and 0.5 s when plain, however many threads hash; with the
 hashing beside it, the read pass over two such files took 4.1–4.2 s gzipped and
 1.5 s plain at 32 threads on a 120-genome index. Linking against
 [zlib-ng](https://github.com/zlib-ng/zlib-ng) in compat mode (or `LD_PRELOAD`ing
-it) decompresses 1.5× faster and took a gzipped query of 3 M reads from 5.4 s to
-4.0 s at 32 threads; the output is the same. Threads waiting for input sleep, so a
-32-thread query no longer costs 32 threads of CPU.
+it) decompressed 1.5× faster and took a gzipped query of 3 M reads from 5.4 s to
+4.0 s at 32 threads, with the same output, when it was measured (October 2026);
+the tools read gzip through zlib's `gzread` then. They call the library's
+`inflate` themselves now, and zlib-ng has not been tried since. Threads waiting
+for input sleep, so a 32-thread query no longer costs 32 threads of CPU.
 
 ## Troubleshooting
 
@@ -1429,8 +1431,10 @@ k-mer of the references, rounded up to a power of two, so 2 GB on 120 *E. coli*
 genomes, 16 GB on 5493 and 32 GB on 300 genomes of 300 species;
 `--node-carriers=0` builds without it and without those signatures. Or it is a Bloom
 filter: in a build `-b` bits for each distinct k-mer, in a comparison `-b` bits for
-each of `-g` elements, once for every thread. Or what zlib needs to open a reference or
-to read it (`... for zlib to open <file>, in the build; ...`, `... for zlib's buffers
+each of `-g` elements, once for every thread. Or what the reading of a reference
+needs, the record of the file it opens and the buffers it reads and inflates through;
+the two lines call them zlib's, as they did while zlib's own functions asked for them
+(`... for zlib to open <file>, in the build; ...`, `... for zlib's buffers
 for reading <file> (3072 kB), in the build; ...`). Any other request of the tool's own
 code, the sequence a reference is read into included, gets the general line (`... for
 the build; fewer bits per element (-b), ...`), on whatever thread it is refused.

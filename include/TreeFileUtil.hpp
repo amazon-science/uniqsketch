@@ -46,7 +46,7 @@
  */
 inline size_t countKmerPositions(const std::string& fPath, unsigned kmerLen) {
     size_t counted = 0;
-    gzFile fp = gzopen(fPath.c_str(), "r");
+    GzInput* fp = GzInput::open(fPath.c_str());
     kseq_t* ks = kseq_init(fp);
     while (kseq_read(ks) >= 0) {
         size_t run = 0;                    // characters with a seed since the last one without
@@ -56,7 +56,7 @@ inline size_t countKmerPositions(const std::string& fPath, unsigned kmerLen) {
         }
     }
     kseq_destroy(ks);
-    gzclose(fp);
+    GzInput::close(fp);
     return counted;
 }
 

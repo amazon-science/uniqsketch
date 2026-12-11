@@ -2424,10 +2424,11 @@ void testStatedGzipSize() {
     std::cerr << "PASSED: Test uncompressedSize takes a stated size of up to 16 times the file's bytes\n";
 }
 
-// A gzip stream cut where the buffer zlib fills becomes full reads like a whole file
-// that is shorter: the next gzread returns 0 and gzerror says nothing. gzErrorAtEnd
-// asks again, and GzLineReader asks through it. The cut points are swept: every byte
-// of a small stream behind a small buffer, and for GzLineReader, whose zlib buffer
+// A gzip stream cut where the buffer its text is inflated into becomes full read
+// like a whole file that is shorter through zlib's gzread: the next read returned 0,
+// and what gzerror then said depended on the zlib (GzInput.hpp). The tools' reader
+// says it of every cut, and GzLineReader asks it. The cut points are swept: every
+// byte of a small stream behind a small buffer, and for GzLineReader, whose buffer
 // holds 2 MB of text, the bytes around each 2 MB of a 4.4 MB file and its last ones.
 void testGzipCutAtFullBuffer() {
     std::cerr << "START: Test a gzip stream cut where a read buffer fills is recognised... \t";
@@ -2440,24 +2441,23 @@ void testGzipCutAtFullBuffer() {
         }
         return text;
     };
-    // Every cut of a 14 kb stream behind a zlib buffer of 1024 bytes of text, which
-    // fills thirteen times: read 256 bytes at a time it is zlib's buffer that fills,
-    // 2048 at a time the reader's. The cut stream is handed to zlib in a pipe. From
-    // its fourth byte on it is gzip to every zlib.
+    // Every cut of a 14 kb stream behind a buffer of 1024 bytes of text, which fills
+    // thirteen times: read 256 bytes at a time it is that buffer that fills, 2048 at
+    // a time the caller's. The cut stream is handed to the reader in a pipe. From its
+    // second byte on it is gzip.
     writeGzip("gzcut.gz", sequence(200, 7));
     const std::string bytes = slurp("gzcut.gz");
-    const bool tells = zlibTellsCutAtFullBuffer("gzcut.gz");
     const auto firstBytes = [&bytes](size_t n) {
         int ends[2];
         assert(pipe(ends) == 0);
         assert(write(ends[1], bytes.data(), n) == static_cast<ssize_t>(n));
         close(ends[1]);
-        return gzdopen(ends[0], "rb");
+        return GzInput::over(ends[0], "gzcut.gz");
     };
     assert(bytes.size() > 3000 && bytes.size() < 8000);                 // what a pipe holds
     for (unsigned len : {256u, 2048u}) {
-        assert(!zlibReportsCut(firstBytes(bytes.size()), 512, len));    // the whole stream
-        for (size_t n = 4; n < bytes.size(); n++) assert(zlibReportsCut(firstBytes(n), 512, len) || !tells);
+        assert(!readerReportsCut(firstBytes(bytes.size()), 512, len));  // the whole stream
+        for (size_t n = 2; n < bytes.size(); n++) assert(readerReportsCut(firstBytes(n), 512, len));
     }
 
     // GzLineReader on 62000 lines, 4.4 MB: cut where zlib's buffer is full for the
@@ -2485,11 +2485,371 @@ void testGzipCutAtFullBuffer() {
         assert(truncate("gzcut_part.gz", static_cast<off_t>(n)) == 0);
         GzLineReader r("gzcut_part.gz");
         for (std::string l; r.getline(l);) {}
-        assert(r.failed() || !tells);
+        assert(r.failed());
     }
 
     for (const char* f : {"gzcut.gz", "gzcut_part.gz", "gzcut_large.gz"}) std::remove(f);
     std::cerr << "PASSED: Test a gzip stream cut where a read buffer fills is recognised\n";
+}
+
+// FASTA text of `bytes` bytes (four at least): a header line and lines of 70 bases.
+static std::string fastaOfBytes(size_t bytes, unsigned seed) {
+    std::string text = ">g\n";
+    unsigned x = seed;
+    for (size_t col = 0; text.size() + 1 < bytes;) {
+        if (col == 70) { text += '\n'; col = 0; continue; }
+        x = x * 1103515245u + 12345u;
+        text += "ACGT"[(x >> 16) & 3];
+        ++col;
+    }
+    return text + '\n';
+}
+
+// One gzip member of which every byte is written here, the same whatever zlib is loaded: the header (with a
+// comment field of `pad` bytes when `pad` is not 0), the text in stored blocks of 1000 bytes, its CRC-32 and
+// its length. 10 + (pad + 1) + 5 a block + the text + 8 bytes.
+static std::string storedGzipMember(const std::string& text, size_t pad = 0) {
+    const auto le32 = [](unsigned long v) {
+        std::string s;
+        for (int i = 0; i < 4; i++) s += static_cast<char>((v >> (8 * i)) & 0xff);
+        return s;
+    };
+    std::string m("\x1f\x8b\x08", 3);
+    m += pad ? '\x10' : '\0';
+    m += std::string(5, '\0') + '\x03';
+    if (pad) m += std::string(pad, 'c') + '\0';
+    size_t at = 0;
+    do {
+        const size_t n = std::min<size_t>(1000, text.size() - at);
+        m += at + n == text.size() ? '\x01' : '\0';
+        for (const size_t v : {n, ~n}) { m += static_cast<char>(v & 0xff); m += static_cast<char>((v >> 8) & 0xff); }
+        m += text.substr(at, n);
+        at += n;
+    } while (at < text.size());
+    return m + le32(crc32(0L, reinterpret_cast<const Bytef*>(text.data()), static_cast<uInt>(text.size()))) + le32(text.size());
+}
+
+// Where a gzip stream ends is the reader's to tell (GzInput.hpp): it inflates the
+// file itself, and a member is whole when inflate has read and checked its trailer.
+// The gz functions of zlib, through which the tools read before, answer for the
+// library that is loaded: zlib 1.3.2 handed a file cut short over as a complete one
+// (12706 of the 12755 lengths the gzip of a 40 kb reference can be cut to) and
+// refused complete files whose bytes end where its buffer is full. So the reader is
+// held on files of which this test writes every byte, in stored blocks, the same
+// whatever zlib is loaded: at EVERY length each can be cut to, behind a small buffer
+// and in kseq's reads through a pipe, and at 1159 of them through GzLineReader. A length inside a
+// member, from the member's second byte on, is a file cut short. The end of a
+// member is not, nor are bytes after the last member that begin no member (the first
+// byte of a next member among them: one byte tells nothing), nor a file of no byte
+// or of one. The files: one member; two; a member and an empty one, as block gzip
+// ends; a member and five bytes; and a member of 3584 bytes with 3072 of text, whose
+// end is where the buffer of the file's bytes (512), that of its text (1024) and the
+// caller's (2048) are full at once. And the answer is the reader's from the read on
+// that finds the file's end, while text may still wait: held at every cut of the
+// first file, read a byte at a time with a question after each.
+void testGzipEndToldByTheReader() {
+    std::cerr << "START: Test the reader tells where a gzip stream ends, at every cut of every shape... \t";
+    const auto fasta = fastaOfBytes;
+    struct Shape {
+        std::string bytes, text;
+        std::vector<std::pair<size_t, size_t>> members;         // where each begins and ends
+    };
+    const auto shape = [](const std::vector<std::string>& texts, const std::string& after, size_t pad) {
+        Shape s;
+        for (const std::string& t : texts) {
+            const std::string m = storedGzipMember(t, pad);
+            s.members.emplace_back(s.bytes.size(), s.bytes.size() + m.size());
+            s.bytes += m;
+            s.text += t;
+        }
+        s.bytes += after;
+        return s;
+    };
+    const std::string text = fasta(3000, 3), full = fasta(3072, 4);
+    const std::vector<Shape> shapes = {shape({text}, "", 0), shape({text.substr(0, 1700), text.substr(1700)}, "", 0),
+                                       shape({text, ""}, "", 0), shape({text}, std::string(5, '\0'), 0), shape({full}, "", 473)};
+    assert(text.size() == 3000 && full.size() == 3072 && shapes[4].bytes.size() == 3584 && shapes[2].bytes.size() == shapes[0].bytes.size() + 23);
+    const auto cutShort = [](const Shape& s, size_t n) {
+        for (const auto& m : s.members)
+            if (n > m.first + 1 && n < m.second) return true;
+        return false;
+    };
+    const auto firstBytes = [](const std::string& bytes, size_t n) {
+        int ends[2];
+        assert(pipe(ends) == 0);
+        assert(write(ends[1], bytes.data(), n) == static_cast<ssize_t>(n));
+        close(ends[1]);
+        return GzInput::over(ends[0], "gzend.gz");
+    };
+    size_t cuts = 0;
+    for (const Shape& s : shapes) {
+        // The whole file is its text, and the reader's answer stays whatever is read or asked after it.
+        {
+            GzInput* in = firstBytes(s.bytes, s.bytes.size());
+            assert(in);
+            in->buffer(512);
+            std::string got(s.text.size() + 1, '\0');
+            int code = Z_OK;
+            assert(in->read(&got[0], static_cast<unsigned>(got.size())) == static_cast<int>(s.text.size()));
+            assert(got.compare(0, s.text.size(), s.text) == 0 && *in->error(&code) == '\0' && code == Z_OK);
+            GzInput::close(in);
+            in = firstBytes(s.bytes, s.members[0].second - 1);              // the first member less its last byte
+            assert(in);
+            for (int asked = 0; asked < 3; asked++) {
+                while (in->read(&got[0], 100) > 0) {}
+                assert(std::string(in->error(&code)) == "gzend.gz: unexpected end of file" && code == Z_BUF_ERROR);
+            }
+            GzInput::close(in);
+        }
+        // Every length, in a pipe: behind a buffer of 512 bytes read 256 and 2048 bytes at a time, and as kseq reads.
+        for (size_t n = 0; n <= s.bytes.size(); n++) {
+            const bool cut = cutShort(s, n);
+            cuts += cut;
+            for (unsigned len : {256u, 2048u}) assert(readerReportsCut(firstBytes(s.bytes, n), 512, len) == cut);
+            assert(readerReportsCut(firstBytes(s.bytes, n), 0, 16384) == cut);
+        }
+        // Through GzLineReader, a file cut for each length, from the longest to the shortest: the 12 lengths on
+        // either side of each end of a member and every sixteenth of the others. It fails on the files cut short
+        // and on no other, with the file named, and the whole file is its lines.
+        { std::ofstream o("gzend.gz", std::ios::binary); o << s.bytes; }
+        for (size_t n = s.bytes.size();; n--) {
+            bool read = n % 16 == 0;
+            for (const auto& m : s.members)
+                for (const size_t end : {m.first, m.second}) read = read || (n + 12 >= end && n <= end + 12);
+            if (read) {
+                assert(truncate("gzend.gz", static_cast<off_t>(n)) == 0);
+                GzLineReader r("gzend.gz");
+                std::string lines;
+                for (std::string l; r.getline(l);) lines += l + "\n";
+                assert(r.failed() == cutShort(s, n));
+                assert(!r.failed() || r.error() == "gzend.gz: unexpected end of file");
+                assert(n < s.members.back().second || lines == s.text);
+            }
+            if (n == 0) break;
+        }
+    }
+    // The answer is given by the read for which the reader comes to the end of the file, not by the one for which
+    // the caller comes to the end of the text, and no read or question after it takes it back. Every cut of the
+    // file of one member, read a byte at a time behind a buffer of 64 bytes, so that its text is inflated 128
+    // bytes at a time: the cut is told with the first byte of the text's last 128 or fewer, a read that is filled
+    // while text still waits, and with the read that returns 0 only when the text is a multiple of 128 bytes.
+    for (size_t n = 2; n < shapes[0].bytes.size(); n++) {
+        GzInput* in = firstBytes(shapes[0].bytes, n);
+        assert(in);
+        in->buffer(64);
+        size_t text = 0, told = std::string::npos;      // bytes handed over: in all, and before the read that was told first
+        char byte;
+        int code = Z_OK, last;
+        do {
+            last = in->read(&byte, 1);
+            in->error(&code);
+            if (told == std::string::npos && code == Z_BUF_ERROR) told = text;
+            assert(code == (told == std::string::npos ? Z_OK : Z_BUF_ERROR));
+            if (last > 0) ++text;
+        } while (last > 0);
+        assert(last == 0 && told == text - text % 128);
+        GzInput::close(in);
+    }
+    assert(cuts == 3031 + 3052 + 3052 + 3031 + 3582);   // of 15772 lengths: a cutShort that calls none cut would pass the lines above
+    std::remove("gzend.gz");
+    std::cerr << "PASSED: Test the reader tells where a gzip stream ends, at every cut of every shape\n";
+}
+
+// What the reader keeps of the gzread of zlib 1.2.7 (GzInput.hpp), on which the
+// tools were validated and which a later zlib does not keep in all of it. Held on
+// files of which this test writes every byte, each read in five ways: behind a
+// buffer of 512 bytes a byte, 256 and 2048 bytes at a time, as kseq reads (16384
+// behind the reader's own 8192) and as GzLineReader does (65536 behind a megabyte).
+//   - A file that does not begin 1f 8b is its bytes, at lengths around the buffers.
+//   - A file that begins 1f 8b is gzip whatever follows, and a member that inflate
+//     refuses is -1 from the read that meets it and from every read after it, with
+//     Z_DATA_ERROR and inflate's words behind the file's name: a wrong method, header
+//     flags that are reserved, a block of no type, a stored block with a wrong
+//     length, a wrong CRC-32, a wrong length, 1f 8b 08 00 before zeros and 1f 8b
+//     before text. What earlier reads handed over is the beginning of the text.
+//   - Behind a member, 1f 8b begins the next: its text follows, a cut one hands
+//     over what it held and is "unexpected end of file", a corrupt one is an error.
+//   - Behind a member, anything else is passed over with all that follows it, and
+//     the file is not read beyond the buffer in which the member ended, however
+//     often the reader is asked. So it is too where what follows the padding begins
+//     1f 8b at the first byte of the next buffer, be it a member that is cut,
+//     corrupt or whole: the tools asked how a file had ended by reading once more
+//     (gzErrorAtEnd), which looked at that one place and at no other, refused a
+//     file for what stood there and gave a whole member there on as more text.
+//   - A byte that getc() gave is put back by ungetc() and read again, as
+//     comparesketch does with the first character of a header line.
+//   - A path that cannot be opened is no reader, with open's errno, and a directory
+//     is a read error with strerror's words.
+void testReaderKeepsWhatGzreadGave() {
+    std::cerr << "START: Test the reader on plain text, corrupt members, what follows the last member and a byte put back... \t";
+    const char* const path = "gzkeep.gz";
+    const auto put = [path](const std::string& bytes) {
+        std::ofstream o(path, std::ios::binary);
+        o << bytes;
+        o.close();
+        assert(o);
+    };
+    // The file read to its end, `len` bytes at a time behind a buffer of `zbuf` bytes (0: the reader's own): its
+    // text, what the last read returned, the reader's answer, and how far the file itself was read. The answer
+    // is the reader's state: a read and a question more change neither.
+    struct Read {
+        std::string text, said;
+        int last = 0, code = Z_OK;
+        size_t taken = 0;
+    };
+    const auto readAll = [path](unsigned zbuf, unsigned len) {
+        Read r;
+        const int fd = open(path, O_RDONLY);
+        assert(fd >= 0);
+        GzInput* in = GzInput::over(fd, path);
+        assert(in);
+        if (zbuf) in->buffer(zbuf);
+        std::vector<char> piece(len);
+        while ((r.last = in->read(piece.data(), len)) > 0) r.text.append(piece.data(), static_cast<size_t>(r.last));
+        r.said = in->error(&r.code);
+        int again = Z_OK;
+        assert(in->read(piece.data(), len) == r.last && in->getc() == -1);
+        assert(r.said == in->error(&again) && again == r.code);
+        r.taken = static_cast<size_t>(lseek(fd, 0, SEEK_CUR));
+        GzInput::close(in);
+        return r;
+    };
+    const std::vector<std::pair<unsigned, unsigned>> ways = {{512, 1}, {512, 256}, {512, 2048}, {0, 16384}, {1 << 20, 1 << 16}};
+    const auto whole = [](const Read& r, const std::string& text) {
+        return r.text == text && r.last == 0 && r.code == Z_OK && r.said.empty();
+    };
+
+    // Plain text.
+    const std::string body = fastaOfBytes(5000, 5);
+    std::vector<std::string> plain = {std::string(1, '\x1f'), std::string("\x1f\x8c", 2) + body.substr(0, 700),
+                                      std::string("\x8b\x1f", 2) + body.substr(0, 700), std::string(3000, '\0')};
+    for (const size_t n : {0u, 1u, 2u, 3u, 511u, 512u, 513u, 1023u, 1024u, 1025u, 2047u, 2048u, 2049u, 5000u}) plain.push_back(body.substr(0, n));
+    for (const std::string& text : plain) {
+        put(text);
+        for (const auto& way : ways) {
+            const Read r = readAll(way.first, way.second);
+            assert(whole(r, text) && r.taken == text.size());
+        }
+    }
+
+    // Members that inflate refuses. The bytes of a member of three stored blocks: 10 of the header, then a
+    // block's first byte (its type), its length and the complement of that; the last 8 are the CRC-32 and the length.
+    const std::string text = fastaOfBytes(3000, 3), member = storedGzipMember(text);
+    assert(member.size() == 3033 && member[10] == '\0' && member[13] == '\x17');
+    const auto with = [](std::string bytes, size_t at, char byte) {
+        bytes[at] = byte;
+        return bytes;
+    };
+    const std::string wrongCrc = with(member, member.size() - 8, static_cast<char>(member[member.size() - 8] ^ 1));
+    struct Refused {
+        std::string bytes;
+        const char* why;
+        size_t before;                  // bytes of text that reads before the refusal may hand over, at most
+    };
+    const std::vector<Refused> refused = {
+        {with(member, 2, '\x07'), "unknown compression method", 0},
+        {with(member, 3, '\xe0'), "unknown header flags set", 0},
+        {with(member, 10, '\x06'), "invalid block type", 0},
+        {with(member, 13, '\0'), "invalid stored block lengths", 0},
+        {wrongCrc, "incorrect data check", text.size()},
+        {with(member, member.size() - 4, static_cast<char>(member[member.size() - 4] ^ 1)), "incorrect length check", text.size()},
+        {std::string("\x1f\x8b\x08\0", 4) + std::string(100, '\0'), "invalid stored block lengths", 0},
+        {std::string("\x1f\x8b", 2) + text, "unknown compression method", 0},
+        {member + with(member, 2, '\x07'), "unknown compression method", text.size()},
+        {member + wrongCrc, "incorrect data check", 2 * text.size()},
+    };
+    for (const Refused& f : refused) {
+        put(f.bytes);
+        for (const auto& way : ways) {
+            const Read r = readAll(way.first, way.second);
+            assert(r.last == -1 && r.code == Z_DATA_ERROR && r.said == std::string(path) + ": " + f.why);
+            assert(r.text.size() <= f.before && (text + text).compare(0, r.text.size(), r.text) == 0);
+        }
+    }
+
+    // Behind a member: the next member, whole and cut (its first 100 bytes hold 85 of text).
+    for (const auto& way : ways) {
+        put(member + member);
+        assert(whole(readAll(way.first, way.second), text + text));
+        put(member + member.substr(0, 100));
+        const Read r = readAll(way.first, way.second);
+        assert(r.text == text + text.substr(0, 85) && r.last == 0 && r.code == Z_BUF_ERROR);
+        assert(r.said == std::string(path) + ": unexpected end of file");
+    }
+
+    // Behind a member: bytes that begin no member, and behind those a member, cut, corrupt and whole, one and
+    // two bytes behind the first, and where the next buffer of the file begins, a byte before it and a byte
+    // behind it. The file is its first member, and nothing of it is read from where that buffer begins.
+    for (const auto& way : ways) {
+        const size_t size = way.first ? way.first : 8192;
+        const size_t next = (member.size() / size + 1) * size;
+        for (const std::string& behind : {member.substr(0, 100), wrongCrc, member}) {
+            for (const size_t at : {member.size() + 1, member.size() + 2, next - 1, next, next + 1}) {
+                const std::string bytes = member + std::string(at - member.size(), '\0') + behind;
+                put(bytes);
+                const Read r = readAll(way.first, way.second);
+                assert(whole(r, text) && r.taken == std::min(next, bytes.size()));
+            }
+        }
+    }
+
+    // A byte put back. Behind what comparesketch passes over the header line is read whole; of a byte that
+    // was the file's first there is room for that one and no other; the file's last byte is read again.
+    for (const bool gzip : {false, true}) {
+        const std::string lead = " \n\t\n", record = ">g\nACGT\n";
+        char got[32];
+        int code = Z_OK;
+        put(gzip ? storedGzipMember(lead + record) : lead + record);
+        GzInput* in = GzInput::open(path);
+        assert(in);
+        int c = in->getc();
+        size_t passed = 0;
+        for (; c != -1 && c != '>'; c = in->getc()) ++passed;
+        assert(c == '>' && passed == lead.size() && in->ungetc(c) == '>');
+        assert(in->read(got, sizeof got) == static_cast<int>(record.size()) && record.compare(0, record.size(), got, record.size()) == 0);
+        assert(in->getc() == -1 && *in->error(&code) == '\0' && code == Z_OK);
+        GzInput::close(in);
+
+        put(gzip ? storedGzipMember(record) : record);
+        in = GzInput::open(path);
+        assert(in);
+        assert(in->getc() == '>' && in->ungetc('>') == '>' && in->ungetc('x') == -1 && in->ungetc(-1) == -1);
+        for (const char expected : record) assert(in->getc() == expected);
+        assert(in->getc() == -1 && in->ungetc('\n') == '\n' && in->getc() == '\n' && in->getc() == -1);
+        assert(*in->error(&code) == '\0' && code == Z_OK);
+        GzInput::close(in);
+    }
+    put("");
+    {
+        GzInput* in = GzInput::open(path);
+        int code = Z_BUF_ERROR;
+        assert(in && in->getc() == -1 && in->ungetc(-1) == -1 && in->getc() == -1);
+        assert(*in->error(&code) == '\0' && code == Z_OK);
+        GzInput::close(in);
+    }
+    put(wrongCrc);
+    {
+        GzInput* in = GzInput::open(path);
+        int code = Z_OK;
+        assert(in && in->getc() == -1 && in->ungetc('>') == -1 && in->getc() == -1);
+        assert(in->error(&code) == std::string(path) + ": incorrect data check" && code == Z_DATA_ERROR);
+        GzInput::close(in);
+    }
+
+    // No file, and a directory.
+    std::remove(path);
+    errno = 0;
+    assert(GzInput::open(path) == nullptr && errno == ENOENT);
+    GzInput::close(nullptr);
+    {
+        GzInput* in = GzInput::open(".");
+        char got[16];
+        int code = Z_OK;
+        assert(in && in->read(got, sizeof got) == -1 && in->getc() == -1);
+        assert(in->error(&code) == std::string(".: ") + std::strerror(EISDIR) && code == Z_ERRNO);
+        GzInput::close(in);
+    }
+    std::cerr << "PASSED: Test the reader on plain text, corrupt members, what follows the last member and a byte put back\n";
 }
 
 // compareFiles (TestUtil.hpp) is what the golden-file assertions of this suite and
@@ -3358,6 +3718,8 @@ int main() {
     testOptionValue();
     testStatedGzipSize();
     testGzipCutAtFullBuffer();
+    testGzipEndToldByTheReader();
+    testReaderKeepsWhatGzreadGave();
     testCompareFiles();
     testSelectionShareCap();
 

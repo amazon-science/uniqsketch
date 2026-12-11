@@ -58,8 +58,19 @@ uniqsketch:$(uniqsketch_SOURCES) | bin_dir
 querysketch:$(querysketch_SOURCES) | bin_dir
 	$(CXX) $(OPTFLAGS) $(OWNFLAGS) $(INCLUDEPATH) $(CPPFLAGS) $(STD) -o bin/$@ $^ $(LDFLAGS) $(LIBPATH)
 
+# comparesketch alone is compiled with GCC's --param inline-unit-growth=25 where
+# the compiler's own value is lower: 20 with g++ 7.3.1, which gets it; 40 with
+# GCC 10.5, which gets nothing, as Clang does, which has no such parameter (the
+# compiler is asked, with -Q --help=params). At 20, g++ 7.3.1 left the step that
+# ntHashIterator takes once a k-mer out of the two loops over a reference's
+# k-mers (CompareSketchUtil.hpp) from the commit on that compiles the tools' own
+# reader of their files (GzInput.hpp) into the unit, and comparesketch took 5 to
+# 8 % longer. 25 is what the unit could grow by before that reader was in it. It
+# stands before OPTFLAGS, so a value given with CXXFLAGS is the one that holds.
+COMPARE_GROWTH = $(shell $(CXX) -Q --help=params 2>/dev/null | awk '/inline-unit-growth/ { for (i = 2; i <= NF; i++) if ($$i ~ /^[0-9]+$$/) { if ($$i < 25) print "--param inline-unit-growth=25"; exit } }')
+
 comparesketch:$(comparesketch_SOURCES) | bin_dir
-	$(CXX) $(OPTFLAGS) $(OWNFLAGS) $(INCLUDEPATH) $(CPPFLAGS) $(STD) -o bin/$@ $^ $(LDFLAGS) $(LIBPATH)
+	$(CXX) $(COMPARE_GROWTH) $(OPTFLAGS) $(OWNFLAGS) $(INCLUDEPATH) $(CPPFLAGS) $(STD) -o bin/$@ $^ $(LDFLAGS) $(LIBPATH)
 
 # Runs the partitioned group scan against the serial one, so it needs OpenMP.
 uniqsketchtest: test/uniqsketchtest.cpp
@@ -97,7 +108,7 @@ e2etest: test/e2etest.cpp
 # seven others, with two thresholds, with one and with two that part them alike,
 # and two of those seven with two more, with two thresholds and with three,
 # makes seven copies of each of those five from its files, and checks 275
-# queries against test/tree_rules/expected.tsv (about 22 s; needs python3; the
+# queries against test/tree_rules/expected.tsv (about 28 s; needs python3; the
 # two other genomes are for the builds with --run-margin). Its last stage runs
 # command lines of all three tools that main() has to refuse.
 # The tools are file targets here, so they are rebuilt only when a source is

@@ -162,14 +162,14 @@ inline bool getCardinalityDense(size_t& kmerNum, size_t& dbsize, size_t& sbsize,
         for (unsigned k = 0; k < kList.size(); k++) {
             totKmer[k] = 0;
         }
-        gzFile fp = gzopen(inFiles[file_i].c_str(), "r");
+        GzInput* fp = GzInput::open(inFiles[file_i].c_str());
         kseq_t* record = kseq_init(fp);
         while (kseq_read(record) >= 0) {
             std::string seq(record->seq.s, record->seq.l);
             ntRead(seq, kList, t_Counter, totKmer);
         }
         kseq_destroy(record);
-        gzclose(fp);
+        GzInput::close(fp);
         for (unsigned k = 0; k < kList.size(); k++) {
             #pragma omp atomic
             totalKmers[k] += totKmer[k];
@@ -210,7 +210,7 @@ inline CardinalitySample ntSample(const std::string& file, unsigned kmerLen) {
     const size_t rBuck = static_cast<size_t>(1) << opt::rBits;
     const unsigned sMask = (static_cast<size_t>(1) << (opt::sBits - 1)) - 1;
     CardinalitySample out;
-    gzFile fp = gzopen(file.c_str(), "r");
+    GzInput* fp = GzInput::open(file.c_str());
     kseq_t* record = kseq_init(fp);
     while (kseq_read(record) >= 0) {
         std::string seq(record->seq.s, record->seq.l);
@@ -227,7 +227,7 @@ inline CardinalitySample ntSample(const std::string& file, unsigned kmerLen) {
         }
     }
     kseq_destroy(record);
-    gzclose(fp);
+    GzInput::close(fp);
     std::sort(out.slots.begin(), out.slots.end());
     return out;
 }
