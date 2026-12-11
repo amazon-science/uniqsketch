@@ -836,9 +836,9 @@ inline double hitsPerSignature(size_t count, size_t sigsTotal) {
  * four stored validation sweeps the lowest ratio is 0.645 and four rows are below
  * 0.73 (1 % quantile 0.88 or better in each sweep); that call scored 0.035, the
  * family-level erm(B) call that began the
- * repeat investigation would have scored 0.02. A read-limited call is safe: at
- * lambda << 1 the expectation is the count itself, and distinct reads hit
- * distinct signatures, so the ratio is about 1 however few reads there are.
+ * repeat investigation would have scored 0.02. A read-limited call is safe
+ * where its reads hit distinct signatures: at lambda << 1 the expectation is
+ * the count itself, so the ratio is then about 1 however few reads there are.
  *
  * @return observed / expected distinct signatures hit, or 1 when nothing was hit
  *         (the caller's count threshold decides that case).
@@ -1046,7 +1046,7 @@ void generateTreeQueryResult(const QuerySketchConfig& cfg, std::vector<unsigned>
     // query lists them on stderr (they make 95 family rows with the floor off),
     // and the largest is at 0.277. That control is of indexes of one species. On
     // an index of 670 references of several species, queried in review with 565
-    // samples that hold organisms which are no references, alone and beside
+    // samples, 493 of which hold an organism that is no reference, alone or beside
     // references, five family calls that the floor withheld at 0.303 to 0.499
     // are at 0.500 to 0.614 and are reported, among 528 family rows that name no
     // reference of their sample where there were 523: reads of Chlamydia suis hit
@@ -1328,9 +1328,9 @@ void generateQueryResult(const QuerySketchConfig& cfg, std::vector<unsigned>& sk
     // hold the genome at all, and neither the count nor the read total shows it.
     // breadthRatio compares the distinct signatures hit against the number the
     // count would have spread over were the genome present, so a call carried by
-    // few reads is not penalised for covering few signatures: at low counts the
-    // expectation is the count itself and the ratio stays near 1 however little
-    // evidence there is. Withheld references are named on stderr.
+    // few reads is not penalised for covering few signatures where its reads hit
+    // distinct signatures: at low counts the expectation is the count itself and
+    // the ratio then stays near 1. Withheld references are named on stderr.
     // The default is the tree query's 0.5, measured on the flat sweeps before it
     // moved off 0: on the 120-genome and 8-phage 280-mixture sets a 0.5 floor
     // withheld no row at all (560 outputs byte-identical), and on the SRR061226

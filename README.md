@@ -1173,9 +1173,11 @@ four stored validation sweeps the lowest ratio is 0.645, and four rows are below
 a human gut metagenome with no *Escherichia* in it covered a 785-bp insertion of one
 *E. coli* genome at 137×, hit its 80 signatures there 2732 times, and scored 0.035.
 Withheld calls are listed on stderr with their numbers; `--tree-breadth=0` reports
-them. A read-limited call is not affected: at λ ≪ 1 the expectation is the count
-itself and distinct reads hit distinct signatures, so the ratio is about 1 however few
-reads there are. A family row is held to the same floor, judged against the signatures
+them. A read-limited call is not affected where its reads hit distinct signatures: at
+λ ≪ 1 the expectation is the count itself, so the ratio is then about 1 however few
+reads there are. Reads that lie over the same signatures lower it: the lowest true row
+measured (below) has 26 hits of 2 reads on 14 signatures. A family row is held to the
+same floor, judged against the signatures
 a member carries rather than the node's total: a node's signatures are its
 representative's, a member carries part of them (`ancestor_signatures.tsv` records how
 many), and a present member can hit only that part, so the expectation is computed for
@@ -1198,8 +1200,8 @@ ratio. The reads of those ten genomes have 216 family calls withheld on the thre
 stored indexes, counted as the query lists them on stderr (they make 95 family rows
 with the floor off), and the largest is now at 0.277. That control is of indexes of
 one species. On an index of several the floor has less room: on 670 references of a
-multi-species set (measured in review, with 565 samples that hold organisms which
-are no references, alone and beside references) five family calls that the floor
+multi-species set (measured in review, with 565 samples, 493 of which hold an organism
+that is no reference, alone or beside references) five family calls that the floor
 withheld at 0.303 to 0.499 are at 0.500 to 0.614 and are reported, among 528 family
 rows that name no reference of their sample where there were 523. Two are the
 2-member *Chlamydia trachomatis* row for reads of *C. suis* at 10× (1543 of the 3857
@@ -1209,6 +1211,42 @@ two the 8-member row that holds the nearest relative of a *C. trachomatis* strai
 that is no reference, and one a 2-member *E. coli* row on 49 reads in a sample of 20
 other species. Inside the species, family rows are also protected by the build's repeat
 exclusion (see [uniqsketch](#uniqsketch-1)).
+
+Three higher floors were measured outside the repository (10 December 2026): the 565
+samples above, 46 samples on the 720-genome index of several species and the four
+validation sweeps were queried at the default and with `--tree-breadth` at 0.52, 0.53
+and 0.54. At the default the six sets have 3879 true rows; rows that name no reference
+of their sample are 13 strain rows in the sweeps and, on the 565 samples, 3226 strain
+rows beside the 528 family rows. The three floors withhold no true row that the
+default reports and change no table of the sweeps and of the 720 genomes; the default
+itself withholds 14 strain calls and 7 family calls that name a reference of their
+sample (the highest at 0.431), and each of the three floors withholds the same ones.
+On the 565 samples the floors withhold 169, 229 and 305 of the 3226 strain rows (100,
+149 and 198 of them in the 23 samples that hold organisms that are no references at
+2.4 to 3.0×; in the samples of the 14 simulations named below that hold them under
+0.77× the floors withhold 3, 3 and 6 of 1331 such rows, and in those that hold them at
+6.5× or more 0, 0 and 3 of 63) and four of the five calls above; the 528 family rows
+become 510, 495 and 495, of which 8, 12 and 18 are new, each in the place of a row
+that the floor withholds; rows that name no reference stay in 373, 373 and 372 of the
+375 samples that have one. The lowest true row, a family row of 26 hits on 14
+signatures by 2 reads on the 720 genomes, is at 0.5499, so that the floors lie 0.030,
+0.020 and 0.010 under it; the same reads give 0.5500 on the 670 references, and every
+other true row is at 0.636 or above. That margin is of one row: one more hit on its 14
+signatures would put it at 0.5299 and two more at 0.5114 (computed, not measured), and
+a call whose signatures are each hit twice, which a floor of 0.5 never withholds, is
+under 0.52, 0.53 and 0.54 while it hits less than about 3.9, 5.9 and 7.8 % of the
+signatures it is judged against. The measurement reaches no further: its reads are all
+simulated, and no real sample was queried at these floors; no true row of the six sets
+has few of its signatures hit and each of them twice, as the two mates of a short
+fragment or a read and its duplicate would hit them, and where a strain row stands on
+the two mates of one pair (28 rows) no signature is hit by both; organisms that are no
+references were queried on one index, and its 565 samples are not separate cases (14
+simulations at up to 12 depths, 9 of them also beside references, and 56 pairs of 8
+genomes at 5 shares make 553 of them); it has no other floor; and it was made with the
+querysketch of commit `5393010`, before the tools read gzip input with a reader of
+their own, and not with the tools as they are (at the default these give the same 1731
+tables on the six sets, byte for byte; the three floors were not run with them). The
+default is 0.5, and no other value is recommended.
 
 The same test applies to flat queries as `--breadth=F`, also 0.5 by default. What it
 catches there is a reference that is wrong or oddly rendered in a single window: a
